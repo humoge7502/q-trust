@@ -12,15 +12,22 @@ import {
   getMigration,
   getOrgSummary,
 } from "../services/verify.js";
-import { isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, publicClient, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
+import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, publicClient, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
 import { requireApiKey } from "../middleware/auth.js"; // REG-18: prevent unauthenticated compute amplification
 import { fetchWithRetry } from "../services/upstream.js";
 import {
   embeddedPlannerEnabled,
   planEmbedded,
+  planObjectiveEmbedded,
   plannerErrorResponse,
   plannerHealth,
 } from "../services/planner-embedded.js";
+import { evidenceStore, verifyChain } from "../services/evidence-store.js";
+import { scanHistoryStore } from "../services/scan-history-store.js";
+import {
+  certificationIssuerIdentity,
+  certificationPolicySummary,
+} from "../services/certification.js";
 import {
   RevocationAnchorAbi,
   PolicyCommitmentAbi,
@@ -176,6 +183,127 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
       const mapped = plannerErrorResponse(err);
       return reply.status(mapped.status).send(mapped.body);
     }
+  });
+
+  app.post("/v1/plan/objective", { preHandler: requireApiKey }, async (request, reply) => {
+    const body = request.body as {
+      cbom?: Record<string, unknown>;
+      deps?: unknown;
+      beam_width?: number;
+      daily_rate?: number;
+    };
+    if (!body?.cbom || !Array.isArray((body.cbom as any).assets) || !(body.cbom as any).assets.length) {
+      return reply.status(400).send({ error: "cbom.assets (non-empty array) is required" });
+    }
+    const payload = {
+      cbom: body.cbom,
+      deps: body.deps,
+      beam_width: body.beam_width,
+      daily_rate: body.daily_rate,
+    };
+
+    if (!embeddedPlannerEnabled() && !body.deps && body.daily_rate === undefined) {
+      try {
+        const res = await fetchWithRetry(`${PLANNER_URL}/v1/plan/objective`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(PLANNER_API_KEY ? { "x-api-key": PLANNER_API_KEY } : {}),
+          },
+          body: JSON.stringify({ cbom: body.cbom, beam_width: body.beam_width ?? 64 }),
+        }, { attempts: 2, timeoutMs: 25_000 });
+        if (res.ok) return res.json();
+      } catch {
+        // Fall through to embedded objective solver
+      }
+    }
+
+    try {
+      return await planObjectiveEmbedded(payload);
+    } catch (err) {
+      request.log.error({ err }, "Embedded objective planner failed");
+      const mapped = plannerErrorResponse(err);
+      return reply.status(mapped.status).send(mapped.body);
+    }
+  });
+
+  app.get("/v1/trust-ledger", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+  }, async () => {
+    const contractEntries = Object.entries(CONTRACTS).map(([name, address]) => ({
+      name,
+      address,
+      configured: !isZeroAddress(address),
+    }));
+    const configuredCount = contractEntries.filter((c) => c.configured).length;
+
+    let issuer: Record<string, unknown> | null = null;
+    try {
+      issuer = certificationIssuerIdentity() as unknown as Record<string, unknown>;
+    } catch {
+      issuer = null;
+    }
+
+    let evidenceChain: {
+      mode: string;
+      length: number;
+      valid: boolean;
+      reason: string | null;
+      latest_entries: unknown[];
+    } = {
+      mode: evidenceStore.mode,
+      length: 0,
+      valid: true,
+      reason: null,
+      latest_entries: [],
+    };
+    try {
+      const entries = await evidenceStore.list();
+      const check = verifyChain(entries);
+      evidenceChain = {
+        mode: evidenceStore.mode,
+        length: entries.length,
+        valid: check.valid,
+        reason: check.reason ?? null,
+        latest_entries: entries.slice(-20).reverse(),
+      };
+    } catch {
+      evidenceChain.valid = false;
+      evidenceChain.reason = "evidence_store_unavailable";
+    }
+
+    let scanStats = { totalScans: 0, totalFindings: 0, persistent: scanHistoryStore.mode === "postgres" };
+    try {
+      const s = await scanHistoryStore.stats();
+      scanStats = {
+        totalScans: s.totalScans,
+        totalFindings: s.totalFindings,
+        persistent: scanHistoryStore.mode === "postgres",
+      };
+    } catch {
+      // keep zero defaults if store is unreachable
+    }
+
+    const explorerUrl = CHAIN.blockExplorers?.default?.url ?? "https://sepolia.basescan.org";
+
+    return {
+      chain: {
+        id: CHAIN.id,
+        name: CHAIN.name,
+        explorer_url: explorerUrl,
+      },
+      contracts: {
+        total_protocol_contracts: 11,
+        app_wired_contracts: contractEntries.length,
+        configured_count: configuredCount,
+        registries: contractEntries,
+      },
+      issuer,
+      policies: certificationPolicySummary(),
+      evidence_chain: evidenceChain,
+      scan_stats: scanStats,
+      timestamp: new Date().toISOString(),
+    };
   });
 
   // Public, cheap model liveness. Loads (and SHA-256 verifies) the ONNX session

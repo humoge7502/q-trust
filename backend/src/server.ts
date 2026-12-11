@@ -176,9 +176,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   if (scannerProxy) {
     server.addHook("preHandler", async (request, reply) => {
       const path = request.url.split("?")[0] ?? "";
-      // Repository ingestion is served by the hosted scanner service (or the
-      // local archive fallback), never by the operator tunnel.
-      if (path === "/v1/scan/repo") {
+      // Repository ingestion and snippet scanning run in-process (or via the
+      // hosted scanner service), never through the operator tunnel.
+      if (path === "/v1/scan/repo" || path === "/v1/scan/snippet") {
         return;
       }
       if (

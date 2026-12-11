@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   alternates: { canonical: "/pricing" },
 };
 
-const SALES_EMAIL = "humoge7502.security@gmail.com";
+const SALES_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "security@qtrust.dev";
 const mailto = (subject: string) =>
   `mailto:${SALES_EMAIL}?subject=${encodeURIComponent(subject)}`;
 

@@ -25,6 +25,7 @@ const columns = [
       { label: "Dashboard", href: "/dashboard" },
       { label: "Vendor portal", href: "/vendors" },
       { label: "Verify", href: "/v" },
+      { label: "Trust ledger", href: "/ledger" },
       { label: "Certification", href: "/certify" },
       { label: "Evidence", href: "/evidence" },
       { label: "Pricing", href: "/pricing" },

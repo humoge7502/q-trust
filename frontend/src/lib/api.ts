@@ -564,6 +564,151 @@ export function scanRepository<TFinding = Record<string, unknown>>(payload: {
   return apiPostJson("/v1/scan/repo", payload);
 }
 
+/** Scan a pasted code snippet in-process (no filesystem or GitHub archive needed). */
+export function scanSnippet<TFinding = Record<string, unknown>>(payload: {
+  code: string;
+  filename?: string;
+  language?: string;
+}): Promise<{
+  target: string;
+  scanType: "snippet";
+  language: string;
+  linesScanned: number;
+  findings: TFinding[];
+  detector?: Record<string, unknown>;
+  timestamp: string;
+}> {
+  return apiPostJson("/v1/scan/snippet", payload);
+}
+
+export interface ObjectiveLaneStep {
+  rank: number;
+  asset_id: string;
+  algorithm: string;
+  host?: string;
+  criticality?: string;
+  pqc_ready?: boolean;
+  duration_days: number;
+  completion_day: number;
+  exposure_weight: number;
+  why?: {
+    qrd_share: number;
+    smith_ratio: number;
+    unlocks: number;
+    neighbor_swap_delta_qrd: number | null;
+  };
+}
+
+export interface ObjectivePlanLane {
+  strategy: string;
+  description: string;
+  total_qrd: number;
+  qrd_ratio_vs_optimal: number;
+  makespan_days: number;
+  schedule: ObjectiveLaneStep[];
+}
+
+export interface ParetoFrontierPoint {
+  parallel_tracks: number;
+  makespan_days: number;
+  total_qrd: number;
+  estimated_cost_usd: number;
+  qrd_reduction_pct: number;
+}
+
+export interface ObjectivePlanResponse {
+  objective: string;
+  sim_spec_version: string;
+  planner_mode?: string;
+  solver?: string;
+  honesty_note: string;
+  n_assets: number;
+  qrd_optimal: number;
+  plans: ObjectivePlanLane[];
+  pareto_frontier?: ParetoFrontierPoint[];
+}
+
+/** Request an outcome-optimized migration plan + Pareto trade-off frontier. */
+export function fetchObjectivePlan(payload: {
+  cbom: Record<string, unknown>;
+  deps?: { edges?: Array<[number, number]> };
+  beam_width?: number;
+  daily_rate?: number;
+}): Promise<ObjectivePlanResponse> {
+  return apiPostJson<ObjectivePlanResponse>("/v1/plan/objective", payload);
+}
+
+export interface EvidenceLedgerEntry {
+  version: string;
+  data: {
+    scanResultHash?: string;
+    scanTarget?: string;
+    findingsCount?: number;
+    timestamp?: string;
+    [key: string]: unknown;
+  };
+  integrityHash: string;
+  previousHash: string;
+  chainIndex: number;
+}
+
+export interface TrustLedgerSnapshot {
+  chain: { id: number; name: string; explorer_url: string };
+  contracts: {
+    total_protocol_contracts: number;
+    app_wired_contracts: number;
+    configured_count: number;
+    registries: Array<{ name: string; address: string; configured: boolean }>;
+  };
+  issuer: {
+    schema: string;
+    issuer: string;
+    verification_method: string;
+    public_key_multibase: string;
+    key_fingerprint: string;
+    key_history?: Array<{
+      issuer: string;
+      key_fingerprint: string;
+      valid_from: string;
+      valid_until: string | null;
+      status: "active" | "retired" | "compromised";
+    }>;
+  } | null;
+  policies: Array<{ id: string; version: string; description: string; max_validity_days: number }>;
+  evidence_chain: {
+    mode: string;
+    length: number;
+    valid: boolean;
+    reason: string | null;
+    latest_entries: EvidenceLedgerEntry[];
+  };
+  scan_stats: {
+    totalScans: number;
+    totalFindings: number;
+    persistent: boolean;
+  };
+  timestamp: string;
+}
+
+/** Fetch protocol-wide public trust ledger snapshot. */
+export function fetchTrustLedger(init?: RequestInit): Promise<TrustLedgerSnapshot> {
+  return apiGetJson<TrustLedgerSnapshot>("/v1/trust-ledger", init);
+}
+
+/** Fetch recent append-only evidence chain entries with verification status. */
+export function fetchEvidenceLedger(limit = 30, init?: RequestInit): Promise<{
+  mode: string;
+  valid: boolean;
+  reason: string | null;
+  failedIndex: number | null;
+  chainLength: number;
+  entries: EvidenceLedgerEntry[];
+  timestamp: string;
+}> {
+  const endpoint = "/v1/evidence/ledger";
+  return apiGetJson(`${endpoint}?limit=${limit}`, init);
+}
+
 /** Subscribe to webhook notifications. */
 export function subscribeWebhook(
   address: string,

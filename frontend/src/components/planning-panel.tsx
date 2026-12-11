@@ -8,7 +8,13 @@
  * get the GNN-ranked migration order + a deadline feasibility schedule.
  */
 import { useMemo, useState } from "react";
-import { ApiError, fetchMigrationPlan, OperatorKeyRequiredError } from "@/lib/api";
+import {
+  ApiError,
+  fetchMigrationPlan,
+  fetchObjectivePlan,
+  OperatorKeyRequiredError,
+  type ObjectivePlanResponse,
+} from "@/lib/api";
 import { OperatorAccessInline } from "@/components/operator-access";
 import { PanelTitle } from "@/components/ui/panel";
 import { StatusPill } from "@/components/ui/status-pill";
@@ -72,6 +78,8 @@ export function PlanningPanel() {
   const [deadline, setDeadline] = useState("");
   const [state, setState] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [plan, setPlan] = useState<PlanResult | null>(null);
+  const [objectivePlan, setObjectivePlan] = useState<ObjectivePlanResponse | null>(null);
+  const [objectiveLoading, setObjectiveLoading] = useState(false);
   const [error, setError] = useState<{ kind: "invalid" | "unavailable"; detail: string } | null>(
     null,
   );
@@ -109,6 +117,30 @@ export function PlanningPanel() {
       }
       setError(describeFailure(err));
       setState("error");
+    }
+  }
+
+  async function runObjective() {
+    if (!cbom) {
+      setState("error");
+      setError({ kind: "invalid", detail: "That CBOM is not valid JSON. Fix the syntax and try again." });
+      return;
+    }
+    setError(null);
+    setOperatorEndpoint(null);
+    setObjectiveLoading(true);
+    try {
+      const result = await fetchObjectivePlan({ cbom });
+      setObjectivePlan(result);
+    } catch (err) {
+      if (err instanceof OperatorKeyRequiredError) {
+        setOperatorEndpoint(err.endpoint);
+        return;
+      }
+      setError(describeFailure(err));
+      setState("error");
+    } finally {
+      setObjectiveLoading(false);
     }
   }
 
@@ -151,9 +183,17 @@ export function PlanningPanel() {
           />
         </label>
         <button
+          type="button"
+          onClick={() => void runObjective()}
+          disabled={state === "loading" || objectiveLoading}
+          className="ml-auto rounded-lg border border-qtrust-600/40 bg-card px-3.5 py-2 text-micro font-semibold text-qtrust-600 transition hover:border-qtrust-600 hover:bg-qtrust-600/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-qtrust-600 disabled:pointer-events-none disabled:opacity-50"
+        >
+          {objectiveLoading ? "Optimizing…" : "Pareto & outcome plan"}
+        </button>
+        <button
           onClick={() => void run()}
-          disabled={state === "loading"}
-          className="ml-auto rounded-lg bg-qtrust-600 px-4 py-2 text-micro font-semibold text-white transition hover:bg-qtrust-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-qtrust-600 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+          disabled={state === "loading" || objectiveLoading}
+          className="rounded-lg bg-qtrust-600 px-4 py-2 text-micro font-semibold text-white transition hover:bg-qtrust-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-qtrust-600 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
         >
           {state === "loading" ? "Planning…" : "Generate plan"}
         </button>
@@ -188,6 +228,8 @@ export function PlanningPanel() {
           <div className="h-8 w-full rounded bg-neutral-surface" />
         </div>
       ) : null}
+
+      {objectivePlan ? <ObjectiveParetoView objective={objectivePlan} /> : null}
     </div>
   );
 }
@@ -301,6 +343,143 @@ function PlanView({ plan }: { plan: PlanResult }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+function ObjectiveParetoView({ objective }: { objective: ObjectivePlanResponse }) {
+  const optimalLane = objective.plans.find((p) => p.strategy === "outcome_optimal") ?? objective.plans[0];
+  const doctrineLane = objective.plans.find((p) => p.strategy === "doctrine_formula");
+  const qrdSavedPct =
+    doctrineLane && doctrineLane.total_qrd > 0
+      ? Math.round(((doctrineLane.total_qrd - objective.qrd_optimal) / doctrineLane.total_qrd) * 1000) / 10
+      : 0;
+
+  return (
+    <div
+      className="mt-6 space-y-5 border-t border-border pt-5"
+      data-testid="objective-pareto-result"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <p className="font-mono text-label font-semibold uppercase tracking-[0.18em] text-qtrust-600">
+            Outcome &amp; Pareto frontier · {objective.sim_spec_version}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">{objective.honesty_note}</p>
+        </div>
+        {qrdSavedPct > 0 ? (
+          <StatusPill tone="success">{qrdSavedPct}% less QRD vs doctrine</StatusPill>
+        ) : null}
+      </div>
+
+      {/* Strategy comparison cards */}
+      <div className="grid gap-3 sm:grid-cols-3">
+        {objective.plans.map((lane) => {
+          const isOpt = lane.strategy === "outcome_optimal";
+          return (
+            <div
+              key={lane.strategy}
+              className={`rounded-xl border p-3.5 ${
+                isOpt ? "border-qtrust-600/40 bg-canvas" : "border-border bg-canvas-raised"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-micro font-semibold uppercase tracking-[0.14em] text-foreground">
+                  {lane.strategy.replaceAll("_", " ")}
+                </span>
+                <StatusPill tone={isOpt ? "success" : "neutral"}>
+                  {lane.qrd_ratio_vs_optimal.toFixed(3)}×
+                </StatusPill>
+              </div>
+              <p className="mt-2 font-mono text-xl font-semibold text-foreground tabular-nums">
+                {lane.total_qrd.toFixed(1)}{" "}
+                <span className="text-micro font-normal text-muted-foreground">QRD</span>
+              </p>
+              <p className="mt-1 text-micro text-muted-foreground">
+                Makespan {lane.makespan_days}d · {lane.description}
+              </p>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Pareto frontier across parallel migration tracks */}
+      {objective.pareto_frontier && objective.pareto_frontier.length > 0 ? (
+        <div>
+          <h4 className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+            Pareto trade-off: risk vs speed vs cost
+          </h4>
+          <div className="mt-2 overflow-x-auto rounded-xl border border-border">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-border bg-canvas text-label uppercase tracking-[0.12em] text-muted-foreground">
+                  <th className="px-3 py-2 font-semibold">Parallel tracks</th>
+                  <th className="px-3 py-2 font-semibold">Makespan</th>
+                  <th className="px-3 py-2 font-semibold">Total QRD</th>
+                  <th className="px-3 py-2 font-semibold">Risk reduction</th>
+                  <th className="px-3 py-2 font-semibold">Est. budget</th>
+                </tr>
+              </thead>
+              <tbody>
+                {objective.pareto_frontier.map((pt) => (
+                  <tr key={pt.parallel_tracks} className="border-b border-border last:border-0">
+                    <td className="px-3 py-2 font-mono font-semibold text-foreground">
+                      {pt.parallel_tracks}× team{pt.parallel_tracks > 1 ? "s" : ""}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-foreground tabular-nums">
+                      {pt.makespan_days}d
+                    </td>
+                    <td className="px-3 py-2 font-mono text-foreground tabular-nums">
+                      {pt.total_qrd.toFixed(1)}
+                    </td>
+                    <td className="px-3 py-2">
+                      <StatusPill tone={pt.qrd_reduction_pct > 0 ? "success" : "neutral"}>
+                        -{pt.qrd_reduction_pct}%
+                      </StatusPill>
+                    </td>
+                    <td className="px-3 py-2 font-mono text-muted-foreground tabular-nums">
+                      ${pt.estimated_cost_usd.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Per-asset feature attribution */}
+      {optimalLane && optimalLane.schedule.length > 0 ? (
+        <div>
+          <h4 className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+            Why this order? (per-asset attribution)
+          </h4>
+          <ul className="mt-2 space-y-2">
+            {optimalLane.schedule.map((step) => (
+              <li
+                key={step.asset_id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-canvas-raised px-3 py-2 text-micro"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-semibold text-qtrust-600">#{step.rank}</span>
+                  <span className="font-mono text-foreground">{step.asset_id}</span>
+                  <span className="text-muted-foreground">{step.algorithm}</span>
+                </div>
+                {step.why ? (
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-label text-muted-foreground">
+                    <span>QRD share {(step.why.qrd_share * 100).toFixed(1)}%</span>
+                    <span>· Smith w/d {step.why.smith_ratio.toFixed(2)}</span>
+                    {step.why.unlocks > 0 ? <span>· unlocks {step.why.unlocks}</span> : null}
+                    {step.why.neighbor_swap_delta_qrd !== null ? (
+                      <span>· swap Δ {step.why.neighbor_swap_delta_qrd >= 0 ? "+" : ""}{step.why.neighbor_swap_delta_qrd}</span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }

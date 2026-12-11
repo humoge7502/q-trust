@@ -1,0 +1,173 @@
+import { describe, expect, it } from "vitest";
+import Fastify from "fastify";
+import { scanCodeSnippet } from "../src/services/snippet-scan.js";
+import { planObjectiveEmbedded } from "../src/services/planner-embedded.js";
+import {
+  certificationIssuerIdentity,
+  issueCertification,
+  verifyCertificationBundle,
+  type CertificationDeps,
+} from "../src/services/certification.js";
+import { registerReadRoutes } from "../src/routes/read.js";
+import { registerScannerRoutes } from "../src/routes/scanner.js";
+
+describe("snippet scanner (POST /v1/scan/snippet)", () => {
+  it("detects classical vulnerabilities and PQC primitives across Solidity and Python", () => {
+    const code = [
+      "contract Bridge {",
+      "  function sig(bytes32 h, uint8 v, bytes32 r, bytes32 s) external pure returns (address) {",
+      "    return ecrecover(h, v, r, s);",
+      "  }",
+      "  // legacy RSA-2048 key + target ML-KEM-768 encapsulation",
+      "}",
+    ].join("\n");
+
+    const res = scanCodeSnippet({ code, filename: "Bridge.sol" });
+    expect(res.language).toBe("solidity");
+    expect(res.linesScanned).toBe(6);
+    const algs = res.findings.map((f) => f.algorithm);
+    expect(algs).toContain("ECDSA-P256");
+    expect(algs).toContain("RSA-2048");
+    expect(algs).toContain("ML-KEM-768");
+    expect(res.detector.model_id).toBe("KRISHNAPURI/q-trust-crypto-detector");
+    expect(res.detector.dataset_id).toBe("KRISHNAPURI/q-trust-datasets");
+  });
+
+  it("serves POST /v1/scan/snippet and GET /v1/evidence/ledger via Fastify", async () => {
+    const app = Fastify({ logger: false });
+    await registerScannerRoutes(app);
+    await app.ready();
+
+    const scanRes = await app.inject({
+      method: "POST",
+      url: "/v1/scan/snippet",
+      payload: {
+        filename: "tls.py",
+        code: "key = rsa.generate_private_key(public_exponent=65537, key_size=2048)",
+      },
+    });
+    expect(scanRes.statusCode).toBe(200);
+    expect(scanRes.json().findings.length).toBeGreaterThanOrEqual(1);
+
+    const ledgerRes = await app.inject({ method: "GET", url: "/v1/evidence/ledger" });
+    expect(ledgerRes.statusCode).toBe(200);
+    expect(ledgerRes.json().valid).toBe(true);
+    expect(Array.isArray(ledgerRes.json().entries)).toBe(true);
+
+    await app.close();
+  });
+});
+
+describe("objective Pareto planner (POST /v1/plan/objective)", () => {
+  it("computes exact DP optimal QRD, why-attribution, and Pareto frontier", async () => {
+    const plan = await planObjectiveEmbedded({
+      cbom: {
+        assets: [
+          { asset_id: "slow-low", algorithm: "AES-128", key_size: 128, criticality: "Low", pqc_ready: false },
+          { asset_id: "fast-crit", algorithm: "RSA-2048", key_size: 2048, criticality: "Critical", pqc_ready: false },
+          { asset_id: "med-high", algorithm: "ECDSA-P256", key_size: 256, criticality: "High", pqc_ready: false },
+        ],
+      },
+      daily_rate: 1000,
+    });
+
+    expect(plan.solver).toBe("exact_subset_dp");
+    expect(plan.sim_spec_version).toBe("qrd-sim/1.0");
+    const plans = plan.plans as Array<{ strategy: string; total_qrd: number; schedule: Array<{ asset_id: string; why?: unknown }> }>;
+    const optimal = plans.find((p) => p.strategy === "outcome_optimal")!;
+    const doctrine = plans.find((p) => p.strategy === "doctrine_formula")!;
+    expect(optimal.total_qrd).toBeLessThanOrEqual(doctrine.total_qrd);
+    expect(optimal.schedule[0]!.why).toBeDefined();
+
+    const pareto = plan.pareto_frontier as Array<{ parallel_tracks: number; makespan_days: number; total_qrd: number }>;
+    expect(pareto.length).toBe(3);
+    expect(pareto[2]!.makespan_days).toBeLessThanOrEqual(pareto[0]!.makespan_days);
+    expect(pareto[2]!.total_qrd).toBeLessThanOrEqual(pareto[0]!.total_qrd);
+  });
+
+  it("exposes POST /v1/plan/objective and GET /v1/trust-ledger", async () => {
+    const app = Fastify({ logger: false });
+    await registerReadRoutes(app);
+    await app.ready();
+
+    const objRes = await app.inject({
+      method: "POST",
+      url: "/v1/plan/objective",
+      payload: {
+        cbom: {
+          assets: [
+            { asset_id: "a1", algorithm: "RSA-2048", key_size: 2048, criticality: "Critical", pqc_ready: false },
+            { asset_id: "a2", algorithm: "AES-256", key_size: 256, criticality: "Low", pqc_ready: true },
+          ],
+        },
+      },
+    });
+    expect(objRes.statusCode).toBe(200);
+    expect(objRes.json().qrd_optimal).toBeGreaterThan(0);
+
+    const trustRes = await app.inject({ method: "GET", url: "/v1/trust-ledger" });
+    expect(trustRes.statusCode).toBe(200);
+    expect(trustRes.json().contracts.total_protocol_contracts).toBe(11);
+    expect(Array.isArray(trustRes.json().policies)).toBe(true);
+
+    await app.close();
+  });
+});
+
+describe("certification TD-14 redaction & TD-16 key history / multi-anchor", () => {
+  const ORG = "0x1111111111111111111111111111111111111111" as const;
+  const stubDeps: CertificationDeps = {
+    summary: async () => ({
+      org: ORG,
+      asset_count: 1,
+      migration_counts: { total: 1, verified: 1, unverified: 0 },
+      latest_audit: { org_address: ORG, exists: true, result: "Passed", result_code: 1, timestamp: 1_760_000_000 },
+      source: "indexer",
+    }),
+    assets: async () => ({
+      items: [
+        {
+          asset_id: "0x" + "ab".repeat(32),
+          org_did: ORG,
+          cbom_hash: "0x" + "cd".repeat(32),
+          metadata_uri: "https://internal.corp.example/secret-host-cbom.json",
+          timestamp: 1_760_000_000,
+          last_updated: 1_760_000_000,
+          active: true,
+        },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 200,
+    }),
+    migrations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
+    attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
+    audit: async () => ({ org_address: ORG, exists: true, result: "Passed", result_code: 1, timestamp: 1_760_000_000 }),
+    revocation: async () => ({ checked: true, root: "0x" + "11".repeat(32), configured: true }),
+    anchor: async () => ({ chain_id: 84532, chain_name: "Base Sepolia", block_number: 1, block_hash: "0x" + "22".repeat(32), block_timestamp: 1_760_000_000, anchored: true }),
+  };
+
+  it("publishes key_history and verifies against trust_anchor_dids overlap list", async () => {
+    const id = certificationIssuerIdentity();
+    expect(Array.isArray(id.key_history)).toBe(true);
+    expect(id.key_history[0]?.status).toBe("active");
+
+    const now = new Date("2026-10-24T12:00:00.000Z");
+    const bundle = await issueCertification({ org: ORG, policy: "default", now, redacted: true }, stubDeps);
+    expect(bundle.redacted).toBe(true);
+    expect(JSON.stringify(bundle.evidence)).not.toContain("secret-host-cbom.json");
+
+    const ok = await verifyCertificationBundle(bundle, {
+      now: new Date("2026-10-24T13:00:00.000Z"),
+      trust_anchor_dids: ["did:key:z6MkRetiredKey", id.issuer],
+    });
+    expect(ok.valid).toBe(true);
+
+    const rejected = await verifyCertificationBundle(bundle, {
+      now: new Date("2026-10-24T13:00:00.000Z"),
+      trust_anchor_dids: ["did:key:z6MkOtherKey"],
+    });
+    expect(rejected.valid).toBe(false);
+    expect(rejected.reasons).toContain("issuer does not match the pinned trust anchor");
+  });
+});

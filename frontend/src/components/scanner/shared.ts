@@ -70,9 +70,10 @@ export interface ScanResult {
   timestamp: string;
   findings: ScanFinding[];
   summary: ScanSummary;
-  /** Present for API-originated scans (repository ingestion). */
-  origin?: "path" | "repo";
+  /** Present for API-originated scans (repository or snippet ingestion). */
+  origin?: "path" | "repo" | "snippet";
   filesScanned?: number;
+  detector?: Record<string, unknown>;
 }
 
 type RiskLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "NONE";
@@ -493,5 +494,98 @@ export function buildSarif(result: ScanResult): Record<string, unknown> {
         })),
       },
     ],
+  };
+}
+
+/**
+ * Client-side NIST OSCAL 1.1.2 Assessment Results document (S1 / X4).
+ *
+ * Maps Q-Trust cryptographic findings and optional compliance verdicts onto
+ * NIST SP 800-53 SC-12 / SC-13, CNSA 2.0, and OMB M-26-15 control observations
+ * so federal/regulated teams can export procurement-ready GRC evidence.
+ */
+export function buildOscalAssessmentResults(
+  result: ScanResult,
+  compliance?: ComplianceReport | null,
+): Record<string, unknown> {
+  const now = new Date().toISOString();
+  const reportByKey = new Map(
+    (compliance?.results ?? []).map((r) => [`${r.file}:${r.line ?? ""}:${r.algorithm}`, r]),
+  );
+
+  return {
+    "assessment-results": {
+      uuid: crypto.randomUUID(),
+      metadata: {
+        title: `Q-Trust Post-Quantum Cryptographic Assessment — ${result.target}`,
+        "last-modified": now,
+        version: "1.0.0",
+        "oscal-version": "1.1.2",
+        props: [
+          { name: "qtrust-scan-target", value: result.target },
+          { name: "qtrust-scan-type", value: result.scanType },
+          { name: "qtrust-framework", value: compliance?.framework ?? "NIST-SP-800-131A / CNSA-2.0" },
+        ],
+      },
+      "import-ap": {
+        href: "https://csrc.nist.gov/projects/post-quantum-cryptography",
+      },
+      results: [
+        {
+          uuid: crypto.randomUUID(),
+          title: "Cryptographic Discovery & PQC Readiness Assessment",
+          description:
+            "Machine-generated OSCAL 1.1.2 assessment results derived from Q-Trust CBOM inventory and compliance evaluation.",
+          start: result.timestamp,
+          end: now,
+          "reviewed-controls": {
+            "control-selections": [
+              {
+                "include-controls": [
+                  { "control-id": "sc-12" },
+                  { "control-id": "sc-13" },
+                ],
+              },
+            ],
+          },
+          observations: result.findings.map((f) => ({
+            uuid: crypto.randomUUID(),
+            title: `${f.algorithm} detected in ${f.file}`,
+            description: f.message ?? `${f.algorithm} cryptographic primitive usage`,
+            methods: ["EXAMINE", "TEST"],
+            types: ["finding"],
+            collected: result.timestamp,
+            props: [
+              { name: "algorithm", value: f.algorithm },
+              { name: "severity", value: f.severity ?? "unknown" },
+              { name: "location", value: f.line !== undefined ? `${f.file}:${f.line}` : f.file },
+            ],
+          })),
+          findings: result.findings.map((f) => {
+            const matched = reportByKey.get(`${f.file}:${f.line ?? ""}:${f.algorithm}`);
+            const compliant = matched?.compliance?.compliant;
+            const satisfied =
+              compliant !== undefined
+                ? compliant
+                : f.severity === "low" || f.severity === "info" || f.key_type === "pqc";
+            return {
+              uuid: crypto.randomUUID(),
+              title: `${f.algorithm} (${f.file}${f.line !== undefined ? `:${f.line}` : ""})`,
+              description:
+                matched?.compliance?.reason ??
+                f.message ??
+                `${f.algorithm} readiness check against NIST/CNSA 2.0 timelines`,
+              target: {
+                type: "objective-id",
+                "target-id": "sc-13_obj",
+                status: {
+                  state: satisfied ? "satisfied" : "not-satisfied",
+                },
+              },
+            };
+          }),
+        },
+      ],
+    },
   };
 }

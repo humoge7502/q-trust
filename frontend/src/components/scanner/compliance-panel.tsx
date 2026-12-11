@@ -25,6 +25,7 @@ export function CompliancePanel({ state }: { state: ScannerState }) {
     complianceLoading,
     complianceError,
     fetchCompliance,
+    exportOscal,
   } = state;
 
   return (
@@ -59,6 +60,16 @@ export function CompliancePanel({ state }: { state: ScannerState }) {
                 {complianceLoading && <Spinner />}
                 {complianceLoading ? "Evaluating…" : "Evaluate"}
               </Button>
+              {complianceReport ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => exportOscal()}
+                >
+                  OSCAL 1.1.2
+                </Button>
+              ) : null}
             </div>
           ) : null
         }

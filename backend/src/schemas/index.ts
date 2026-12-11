@@ -193,3 +193,19 @@ export const WebhookUnsubscribeSchema = Type.Object({
 export const RLPlanSchema = Type.Object({
   cbom: FreeformObject,
 });
+
+export const ScanSnippetRequestSchema = Type.Object({
+  code: Type.String({ minLength: 1, maxLength: 65536 }),
+  filename: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
+  language: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
+});
+
+export const ScanSnippetResponseSchema = Type.Object({
+  target: Type.String(),
+  scanType: Type.Literal("snippet"),
+  language: Type.String(),
+  linesScanned: Type.Integer(),
+  findings: Type.Array(FindingItem),
+  detector: FreeformObject,
+  timestamp: Type.String(),
+});

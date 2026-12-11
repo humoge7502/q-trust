@@ -34,6 +34,7 @@ const COMMANDS: CommandItem[] = [
   { group: "Work", label: "Score risk against policy", hint: "Risk engine · NIST, CNSA 2.0", href: "/scanner" },
   { group: "Work", label: "Plan the migration", hint: "Outcome-optimized ordering (qrd-sim/1.0)", href: "/scanner" },
   { group: "Work", label: "Verify an asset on-chain", hint: "Public record lookup — no wallet", href: "/v" },
+  { group: "Navigate", label: "Trust Ledger", hint: "Base Sepolia registries & evidence hash chain", href: "/ledger" },
   { group: "Navigate", label: "Dashboard", hint: "Organization home", href: "/dashboard" },
   { group: "Navigate", label: "Vendors", hint: "Vendor attestations portal", href: "/vendors" },
   { group: "Navigate", label: "Pricing", hint: "Published tiers — free core, quoted assurance", href: "/pricing" },

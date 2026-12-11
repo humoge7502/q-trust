@@ -244,12 +244,20 @@ export function ScanPanel({ state }: { state: ScannerState }) {
     setRepoInput,
     repoLoading,
     repoError,
+    snippetFilename,
+    setSnippetFilename,
+    snippetCode,
+    setSnippetCode,
+    snippetLoading,
+    snippetError,
     operatorEndpoint,
     runScan,
     runRepoScan,
+    runSnippetScan,
     exportLoading,
     exportCbom,
     exportSarif,
+    exportOscal,
     exportJson,
   } = state;
 
@@ -368,6 +376,57 @@ export function ScanPanel({ state }: { state: ScannerState }) {
           )}
         </div>
 
+        {/* Instant code snippet scan: runs in-process without filesystem roots
+            or GitHub archives, pre-loaded with a Web3/PQC sample. */}
+        <div className="mt-4 rounded-xl border border-border bg-canvas-raised p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <h3 className="text-sm font-semibold tracking-[-0.02em] text-foreground">
+              Scan a code snippet
+            </h3>
+            <p className="text-micro text-muted-foreground">
+              Zero-dependency instant scan · Solidity, Python, TS, Go, Java, Rust, C/C++
+            </p>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <label htmlFor="snippet-filename" className="sr-only">
+              Snippet filename
+            </label>
+            <input
+              id="snippet-filename"
+              value={snippetFilename}
+              onChange={(e) => setSnippetFilename(e.target.value)}
+              placeholder="DeFiVaultBridge.sol"
+              spellCheck={false}
+              className="h-9 w-52 rounded-lg border border-border bg-card px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-qtrust-600 focus:outline-none focus:ring-2 focus:ring-qtrust-600/20"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void runSnippetScan()}
+              disabled={snippetLoading || !snippetCode.trim()}
+              className="ml-auto h-9 shrink-0 rounded-lg px-4 text-sm font-semibold"
+            >
+              {snippetLoading && <Spinner />}
+              {snippetLoading ? "Scanning…" : "Scan snippet"}
+            </Button>
+          </div>
+          <label htmlFor="snippet-code" className="sr-only">
+            Source code snippet
+          </label>
+          <textarea
+            id="snippet-code"
+            value={snippetCode}
+            onChange={(e) => setSnippetCode(e.target.value)}
+            rows={4}
+            spellCheck={false}
+            className="mt-2.5 w-full rounded-lg border border-border bg-card px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-qtrust-600 focus:outline-none focus:ring-2 focus:ring-qtrust-600/20"
+          />
+          {snippetError && <p className="mt-2 text-xs text-danger">{snippetError}</p>}
+          {operatorEndpoint === "/v1/scan/snippet" && (
+            <OperatorAccessInline endpoint={operatorEndpoint} onSaved={() => void runSnippetScan()} />
+          )}
+        </div>
+
         {scanError && <p className="mt-3 text-xs text-danger">{scanError}</p>}
         {operatorEndpoint === "/v1/scan/full" && (
           <OperatorAccessInline endpoint={operatorEndpoint} onSaved={() => void runScan()} />
@@ -382,7 +441,9 @@ export function ScanPanel({ state }: { state: ScannerState }) {
               <p className="font-mono text-label uppercase tracking-[0.16em] text-muted-foreground">
                 {scanResult.origin === "repo"
                   ? `GitHub · ${scanResult.filesScanned ?? "—"} files scanned`
-                  : "summary computed client-side"}
+                  : scanResult.origin === "snippet"
+                    ? "In-process detector · CodeBERTa v4 lineage"
+                    : "summary computed client-side"}
               </p>
             </div>
 
@@ -500,6 +561,15 @@ export function ScanPanel({ state }: { state: ScannerState }) {
               <Button
                 variant="outline"
                 size="sm"
+                onClick={() => exportOscal()}
+                disabled={exportLoading === "oscal"}
+              >
+                {exportLoading === "oscal" ? <Spinner /> : null}
+                OSCAL 1.1.2
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={() => exportJson()}
                 disabled={exportLoading === "json"}
               >
@@ -507,7 +577,7 @@ export function ScanPanel({ state }: { state: ScannerState }) {
                 Raw JSON
               </Button>
               <span className="text-micro text-muted-foreground">
-                CBOM and SARIF are generated client-side from the returned findings.
+                CBOM, SARIF and OSCAL are generated client-side from the returned findings.
               </span>
             </div>
           </div>

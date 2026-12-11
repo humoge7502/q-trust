@@ -190,6 +190,7 @@ export interface CertificationBundle {
   issuer: string;
   subject: { org: string; chain_id: number };
   verdict: "CERTIFIED" | "CONDITIONAL";
+  redacted?: boolean;
   policy: CertificationPolicy;
   claims: BundleClaims;
   evidence: MerkleEvidence;
@@ -206,6 +207,8 @@ export interface IssueCertificationInput {
   now?: Date;
   /** Evidence page size; bounded to keep bundles portable. */
   evidence_limit?: number;
+  /** Redact metadata URIs and sensitive asset/vendor identifiers for public sharing (TD-14). */
+  redacted?: boolean;
 }
 
 export interface CertificationDeps {
@@ -463,9 +466,25 @@ export async function issueCertification(
   // ------------------------------------------------------------------
   // Evidence commitment
   // ------------------------------------------------------------------
+  const redactValue = (val: unknown): string =>
+    `sha256:${sha256Hex(String(val ?? "")).slice(0, 24)}`;
+  const redactRecord = (record: Record<string, unknown>): Record<string, unknown> => {
+    if (!input.redacted) return record;
+    const out: Record<string, unknown> = { ...record };
+    for (const sensitiveKey of ["metadata_uri", "evidence_uri", "target", "host", "org_did", "vendor_did"]) {
+      if (out[sensitiveKey] !== undefined && out[sensitiveKey] !== null && out[sensitiveKey] !== "") {
+        out[sensitiveKey] = redactValue(out[sensitiveKey]);
+      }
+    }
+    out.redacted = true;
+    return out;
+  };
+
   const leaves: EvidenceLeaf[] = [];
   const addLeaf = (kind: EvidenceKind, id: string, record: Record<string, unknown>) => {
-    leaves.push({ kind, id, digest: sha256Hex(canonicalJson(record)), record });
+    const cleanRecord = redactRecord(record);
+    const leafId = input.redacted ? redactValue(id) : id;
+    leaves.push({ kind, id: leafId, digest: sha256Hex(canonicalJson(cleanRecord)), record: cleanRecord });
   };
 
   for (const asset of assetPage.items) {
@@ -515,6 +534,7 @@ export async function issueCertification(
     issuer: did,
     subject: { org: org.toLowerCase(), chain_id: CHAIN.id },
     verdict: caveats.length > 0 ? "CONDITIONAL" : "CERTIFIED",
+    ...(input.redacted ? { redacted: true } : {}),
     policy,
     claims,
     evidence: {
@@ -574,6 +594,8 @@ export interface VerifyBundleOptions {
    * not that the key belongs to the party the caller intended to trust.
    */
   trust_anchor_did?: string;
+  /** Pin a set of acceptable issuer DIDs (e.g. during a key rotation overlap window, TD-16). */
+  trust_anchor_dids?: string[];
 }
 
 export interface BundleVerification {
@@ -701,12 +723,20 @@ export async function verifyCertificationBundle(
   result.checked.merkle = merkleOk;
 
   // 4. Signature over the canonical bundle without `proof`
+  const pinnedDids: string[] | null =
+    options.trust_anchor_did || options.trust_anchor_dids !== undefined
+      ? [
+          ...(options.trust_anchor_did ? [options.trust_anchor_did] : []),
+          ...(Array.isArray(options.trust_anchor_dids) ? options.trust_anchor_dids : []),
+        ]
+      : null;
+
   let signatureOk = false;
   if (bundle.proof.type !== "Ed25519Signature2020") {
     result.reasons.push(`unsupported proof type: ${String(bundle.proof.type)}`);
   } else if (typeof bundle.proof.verificationMethod !== "string") {
     result.reasons.push("proof has no verificationMethod");
-  } else if (options.trust_anchor_did && bundle.issuer !== options.trust_anchor_did) {
+  } else if (pinnedDids !== null && !pinnedDids.includes(bundle.issuer)) {
     // Deliberately keeps signature false: a substituted-but-valid key must not
     // pass an admission decision that named the issuer it expected.
     result.reasons.push("issuer does not match the pinned trust anchor");
@@ -803,21 +833,64 @@ export function certificationPolicySummary(): Array<Pick<CertificationPolicy, "i
  * now?" without issuing a certificate to find out. Exposes public key +
  * fingerprint only.
  */
+export interface IssuerKeyHistoryEntry {
+  issuer: string;
+  key_fingerprint: string;
+  valid_from: string;
+  valid_until: string | null;
+  status: "active" | "retired" | "compromised";
+}
+
 export interface CertificationIssuerIdentity {
   schema: string;
   issuer: string;
   verification_method: string;
   public_key_multibase: string;
   key_fingerprint: string;
+  key_history: IssuerKeyHistoryEntry[];
+}
+
+function loadIssuerKeyHistory(currentIssuer: string, currentFingerprint: string): IssuerKeyHistoryEntry[] {
+  const raw = process.env.QTRUST_VC_ISSUER_KEY_HISTORY?.trim();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        const validEntries = parsed.filter(
+          (item): item is IssuerKeyHistoryEntry =>
+            isRecord(item) &&
+            typeof item.issuer === "string" &&
+            typeof item.key_fingerprint === "string" &&
+            typeof item.valid_from === "string" &&
+            (item.valid_until === null || typeof item.valid_until === "string") &&
+            (item.status === "active" || item.status === "retired" || item.status === "compromised"),
+        );
+        if (validEntries.length > 0) return validEntries;
+      }
+    } catch {
+      // Fall through to current active entry if env JSON is malformed
+    }
+  }
+  return [
+    {
+      issuer: currentIssuer,
+      key_fingerprint: currentFingerprint,
+      valid_from: "2026-10-24T00:00:00.000Z",
+      valid_until: null,
+      status: "active",
+    },
+  ];
 }
 
 export function certificationIssuerIdentity(): CertificationIssuerIdentity {
   const { publicKey, did } = issuerKeyPair();
+  const fingerprint = createHash("sha256").update(publicKey).digest("hex");
   return {
     schema: BUNDLE_SCHEMA,
     issuer: did,
     verification_method: `${did}#key-1`,
     public_key_multibase: did.slice("did:key:".length),
-    key_fingerprint: createHash("sha256").update(publicKey).digest("hex"),
+    key_fingerprint: fingerprint,
+    key_history: loadIssuerKeyHistory(did, fingerprint),
   };
 }

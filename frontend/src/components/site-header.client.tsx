@@ -38,6 +38,7 @@ const navItems = [
   { label: "Dashboard", href: "/dashboard", match: "/dashboard" },
   { label: "Vendors", href: "/vendors", match: "/vendors" },
   { label: "Verify", href: "/v", match: "/v" },
+  { label: "Ledger", href: "/ledger", match: "/ledger" },
   { label: "Evidence", href: "/evidence", match: "/evidence" },
   // Evaluation integrity is a first-class destination, not a footnote: the
   // reproduction audit is the most defensible artifact in this project.

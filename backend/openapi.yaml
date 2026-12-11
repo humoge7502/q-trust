@@ -2614,6 +2614,10 @@ components:
           maximum: 500
           default: 200
           description: Maximum records committed per evidence kind.
+        redacted:
+          type: boolean
+          default: false
+          description: Redact sensitive metadata URIs and identifiers into deterministic SHA-256 hashes.
 
     CertificationIssuerIdentity:
       type: object
@@ -2636,6 +2640,26 @@ components:
           type: string
           description: SHA-256 of the raw 32-byte public key, hex. Short enough to read aloud.
           pattern: "^[0-9a-f]{64}$"
+        key_history:
+          type: array
+          description: Active, retired, and compromised issuer key windows for overlap pinning.
+          items:
+            type: object
+            properties:
+              issuer:
+                type: string
+              key_fingerprint:
+                type: string
+              valid_from:
+                type: string
+                format: date-time
+              valid_until:
+                type: string
+                format: date-time
+                nullable: true
+              status:
+                type: string
+                enum: [active, retired, compromised]
 
     CertificationVerifyRequest:
       type: object
@@ -2657,6 +2681,15 @@ components:
             the signature proves key possession, not that the key is the party you
             intended to trust. A mismatch fails the signature check.
             GET /v1/certify/issuer publishes the DID this deployment signs with.
+        trust_anchor_dids:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            maxLength: 512
+          description: |
+            Pin a list of acceptable issuer DIDs (e.g. during an active key
+            rotation overlap window published in `key_history`).
 
     CertificationBundle:
       type: object

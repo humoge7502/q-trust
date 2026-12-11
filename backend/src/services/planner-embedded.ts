@@ -759,6 +759,379 @@ export function plannerErrorResponse(err: unknown): { status: number; body: Reco
   return { status: 500, body: { error: "planner inference failed", code: "planner_internal_error" } };
 }
 
+// ── Outcome-optimized & Pareto objective planning (E-09/X3) ─────────────────
+
+interface ObjectiveAsset {
+  idx: number;
+  asset_id: string;
+  algorithm: string;
+  host: string;
+  key_size: number;
+  criticality: string;
+  pqc_ready: boolean;
+  exposure_weight: number;
+  duration_days: number;
+  priority_score: number;
+}
+
+function parseExplicitDeps(deps: unknown, nAssets: number): Array<[number, number]> {
+  const parsed: Array<[number, number]> = [];
+  if (deps && typeof deps === "object" && !Array.isArray(deps)) {
+    const edges = (deps as { edges?: unknown }).edges;
+    if (Array.isArray(edges)) {
+      for (const edge of edges) {
+        if (!Array.isArray(edge) || edge.length < 2) continue;
+        const src = Number(edge[0]);
+        const tgt = Number(edge[1]);
+        if (!Number.isInteger(src) || !Number.isInteger(tgt)) continue;
+        if (src < 0 || src >= nAssets || tgt < 0 || tgt >= nAssets || src === tgt) continue;
+        parsed.push([src, tgt]);
+      }
+    }
+  }
+  return parsed;
+}
+
+function computeQrd(assets: ObjectiveAsset[], order: number[]): number {
+  let elapsed = 0;
+  let total = 0;
+  for (const idx of order) {
+    const a = assets[idx]!;
+    elapsed += a.duration_days;
+    total += a.exposure_weight * elapsed;
+  }
+  return total;
+}
+
+function isOrderFeasible(order: number[], prereqs: number[][]): boolean {
+  const pos = new Map<number, number>();
+  order.forEach((idx, r) => pos.set(idx, r));
+  for (let i = 0; i < prereqs.length; i++) {
+    const pi = pos.get(i) ?? -1;
+    for (const pre of prereqs[i]!) {
+      if ((pos.get(pre) ?? -1) > pi) return false;
+    }
+  }
+  return true;
+}
+
+function greedyTopologicalOrder(
+  assets: ObjectiveAsset[],
+  prereqs: number[][],
+  scoreFn: (a: ObjectiveAsset) => number,
+): number[] {
+  const n = assets.length;
+  const done = new Array<boolean>(n).fill(false);
+  const order: number[] = [];
+  while (order.length < n) {
+    let bestIdx = -1;
+    let bestScore = -Infinity;
+    for (let i = 0; i < n; i++) {
+      if (done[i]) continue;
+      if (prereqs[i]!.some((p) => !done[p])) continue;
+      const s = scoreFn(assets[i]!);
+      if (s > bestScore) {
+        bestScore = s;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) {
+      // Cycle fallback: pick highest-scoring remaining node
+      for (let i = 0; i < n; i++) {
+        if (!done[i]) {
+          const s = scoreFn(assets[i]!);
+          if (s > bestScore) {
+            bestScore = s;
+            bestIdx = i;
+          }
+        }
+      }
+    }
+    if (bestIdx < 0) break;
+    done[bestIdx] = true;
+    order.push(bestIdx);
+  }
+  return order;
+}
+
+function exactDpOptimalOrder(assets: ObjectiveAsset[], prereqs: number[][]): number[] {
+  const n = assets.length;
+  const totalStates = 1 << n;
+  const prereqMask = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    let m = 0;
+    for (const p of prereqs[i]!) m |= 1 << p;
+    prereqMask[i] = m;
+  }
+
+  const dp = new Float64Array(totalStates).fill(Infinity);
+  const elapsed = new Float64Array(totalStates);
+  const parent = new Int32Array(totalStates).fill(-1);
+  const choice = new Int16Array(totalStates).fill(-1);
+
+  dp[0] = 0;
+  for (let mask = 0; mask < totalStates; mask++) {
+    const baseCost = dp[mask]!;
+    if (!Number.isFinite(baseCost)) continue;
+    const baseTime = elapsed[mask]!;
+    for (let i = 0; i < n; i++) {
+      const bit = 1 << i;
+      if (mask & bit) continue;
+      if ((prereqMask[i]! & mask) !== prereqMask[i]!) continue;
+      const nextMask = mask | bit;
+      const nextTime = baseTime + assets[i]!.duration_days;
+      const nextCost = baseCost + assets[i]!.exposure_weight * nextTime;
+      if (nextCost < dp[nextMask]!) {
+        dp[nextMask] = nextCost;
+        elapsed[nextMask] = nextTime;
+        parent[nextMask] = mask;
+        choice[nextMask] = i;
+      }
+    }
+  }
+
+  const fullMask = totalStates - 1;
+  if (!Number.isFinite(dp[fullMask]!)) {
+    return greedyTopologicalOrder(assets, prereqs, (a) => a.exposure_weight / Math.max(a.duration_days, 0.1));
+  }
+  const order: number[] = [];
+  let cur = fullMask;
+  while (cur > 0) {
+    const c = choice[cur]!;
+    if (c < 0) break;
+    order.push(c);
+    cur = parent[cur]!;
+  }
+  order.reverse();
+  return order;
+}
+
+function beamOptimalOrder(
+  assets: ObjectiveAsset[],
+  prereqs: number[][],
+  beamWidth: number,
+): number[] {
+  const n = assets.length;
+  interface BeamState {
+    done: boolean[];
+    order: number[];
+    elapsed: number;
+    qrd: number;
+  }
+  let beam: BeamState[] = [{ done: new Array<boolean>(n).fill(false), order: [], elapsed: 0, qrd: 0 }];
+  for (let step = 0; step < n; step++) {
+    const candidates: BeamState[] = [];
+    for (const st of beam) {
+      let pushed = false;
+      for (let i = 0; i < n; i++) {
+        if (st.done[i]) continue;
+        if (prereqs[i]!.some((p) => !st.done[p])) continue;
+        pushed = true;
+        const nextDone = [...st.done];
+        nextDone[i] = true;
+        const nextElapsed = st.elapsed + assets[i]!.duration_days;
+        candidates.push({
+          done: nextDone,
+          order: [...st.order, i],
+          elapsed: nextElapsed,
+          qrd: st.qrd + assets[i]!.exposure_weight * nextElapsed,
+        });
+      }
+      if (!pushed) {
+        return greedyTopologicalOrder(
+          assets,
+          prereqs,
+          (a) => a.exposure_weight / Math.max(a.duration_days, 0.1),
+        );
+      }
+    }
+    candidates.sort((a, b) => a.qrd - b.qrd);
+    beam = candidates.slice(0, beamWidth);
+  }
+  return beam[0]?.order ?? [];
+}
+
+function simulateParallelPareto(
+  assets: ObjectiveAsset[],
+  order: number[],
+  prereqs: number[][],
+  dailyRate: number,
+  serialQrd: number,
+): Array<Record<string, unknown>> {
+  const maxTracks = Math.min(Math.max(assets.length, 1), 4);
+  const totalBaseDays = order.reduce((s, idx) => s + assets[idx]!.duration_days, 0);
+  const points: Array<Record<string, unknown>> = [];
+
+  for (let tracks = 1; tracks <= maxTracks; tracks++) {
+    const trackTime = new Array<number>(tracks).fill(0);
+    const doneAt = new Array<number>(assets.length).fill(0);
+    let qrd = 0;
+
+    for (const idx of order) {
+      const a = assets[idx]!;
+      let earliestTrack = 0;
+      for (let t = 1; t < tracks; t++) {
+        if (trackTime[t]! < trackTime[earliestTrack]!) earliestTrack = t;
+      }
+      let depReady = 0;
+      for (const p of prereqs[idx]!) {
+        if (doneAt[p]! > depReady) depReady = doneAt[p]!;
+      }
+      const start = Math.max(trackTime[earliestTrack]!, depReady);
+      const finish = start + a.duration_days;
+      trackTime[earliestTrack] = finish;
+      doneAt[idx] = finish;
+      qrd += a.exposure_weight * finish;
+    }
+
+    const makespan = Math.max(...trackTime, 0);
+    const coordinationFactor = 1 + (tracks - 1) * 0.08;
+    const estimatedCost = Math.round(totalBaseDays * dailyRate * coordinationFactor);
+    const qrdReductionPct =
+      serialQrd > 0 ? Math.round(((serialQrd - qrd) / serialQrd) * 1000) / 10 : 0;
+
+    points.push({
+      parallel_tracks: tracks,
+      makespan_days: Math.round(makespan * 100) / 100,
+      total_qrd: Math.round(qrd * 100) / 100,
+      estimated_cost_usd: estimatedCost,
+      qrd_reduction_pct: qrdReductionPct,
+    });
+  }
+  return points;
+}
+
+export async function planObjectiveEmbedded(
+  payload: PlannerPayload & { beam_width?: number; daily_rate?: number },
+): Promise<Record<string, unknown>> {
+  const cbom = payloadCbom(payload);
+  const rawAssets = parseAssets(cbom);
+  const n = rawAssets.length;
+  const beamWidth = Math.min(Math.max(Number(payload.beam_width ?? 64) || 64, 8), 256);
+  const dailyRate = Math.max(Number(payload.daily_rate ?? 1500) || 1500, 100);
+
+  const assets: ObjectiveAsset[] = rawAssets.map((a, idx) => {
+    const algorithm = asString(a.algorithm, "unknown");
+    const keySize = toKeySize(a.key_size, 0);
+    const criticality = asString(a.criticality, "Medium");
+    const critW = CRITICALITY_W[criticality] ?? 3;
+    const pqcReady = Boolean(a.pqc_ready);
+    const risk = pqcRisk({ algorithm, key_size: keySize, criticality, pqc_ready: pqcReady });
+    return {
+      idx,
+      asset_id: asString(a.asset_id, `asset-${String(idx).padStart(4, "0")}`),
+      algorithm,
+      host: asString(a.host, ""),
+      key_size: keySize,
+      criticality,
+      pqc_ready: pqcReady,
+      exposure_weight: Math.round(risk * critW * 10000) / 10000,
+      duration_days: estimateMigrateDays(algorithm, keySize),
+      priority_score: pqcPriority({ algorithm, key_size: keySize, criticality, pqc_ready: pqcReady }),
+    };
+  });
+
+  const edges = parseExplicitDeps(payload.deps, n);
+  const prereqs: number[][] = Array.from({ length: n }, () => []);
+  const unlocksCount = new Array<number>(n).fill(0);
+  for (const [src, tgt] of edges) {
+    prereqs[tgt]!.push(src);
+    unlocksCount[src] = (unlocksCount[src] ?? 0) + 1;
+  }
+
+  const optimalOrder =
+    n <= 14 ? exactDpOptimalOrder(assets, prereqs) : beamOptimalOrder(assets, prereqs, beamWidth);
+  const smithOrder = greedyTopologicalOrder(
+    assets,
+    prereqs,
+    (a) => a.exposure_weight / Math.max(a.duration_days, 0.1),
+  );
+  const doctrineOrder = greedyTopologicalOrder(assets, prereqs, (a) => a.priority_score);
+
+  const optQrd = computeQrd(assets, optimalOrder);
+
+  const buildLane = (name: string, description: string, order: number[], explain: boolean) => {
+    const qrd = computeQrd(assets, order);
+    let elapsed = 0;
+    const schedule = order.map((idx, rank) => {
+      const a = assets[idx]!;
+      elapsed += a.duration_days;
+      const stepQrd = a.exposure_weight * elapsed;
+      let neighborDelta: number | null = null;
+      if (explain && rank + 1 < order.length) {
+        const swapped = [...order];
+        [swapped[rank], swapped[rank + 1]] = [swapped[rank + 1]!, swapped[rank]!];
+        if (isOrderFeasible(swapped, prereqs)) {
+          neighborDelta = Math.round((computeQrd(assets, swapped) - qrd) * 1000) / 1000;
+        }
+      }
+      const step: Record<string, unknown> = {
+        rank: rank + 1,
+        asset_id: a.asset_id,
+        algorithm: a.algorithm,
+        host: a.host,
+        criticality: a.criticality,
+        pqc_ready: a.pqc_ready,
+        duration_days: a.duration_days,
+        completion_day: Math.round(elapsed * 100) / 100,
+        exposure_weight: a.exposure_weight,
+      };
+      if (explain) {
+        step.why = {
+          qrd_share: qrd > 0 ? Math.round((stepQrd / qrd) * 10000) / 10000 : 0,
+          smith_ratio: Math.round((a.exposure_weight / Math.max(a.duration_days, 0.1)) * 1000) / 1000,
+          unlocks: unlocksCount[idx] ?? 0,
+          neighbor_swap_delta_qrd: neighborDelta,
+        };
+      }
+      return step;
+    });
+
+    return {
+      strategy: name,
+      description,
+      total_qrd: Math.round(qrd * 100) / 100,
+      qrd_ratio_vs_optimal: optQrd > 0 ? Math.round((qrd / optQrd) * 1000000) / 1000000 : 1.0,
+      makespan_days: Math.round(elapsed * 100) / 100,
+      schedule,
+    };
+  };
+
+  return {
+    objective: "quantum-risk-days (QRD) = Σ exposure_weight_i × completion_day_i",
+    sim_spec_version: "qrd-sim/1.0",
+    planner_mode: "embedded-objective-dp",
+    solver: n <= 14 ? "exact_subset_dp" : `beam_search_w${beamWidth}`,
+    honesty_note:
+      "Simulation-grounded ordering from CBOM structure and qrd-sim/1.0 assumptions — exact subset DP up to 14 assets, beam-approximated above.",
+    n_assets: n,
+    qrd_optimal: Math.round(optQrd * 100) / 100,
+    plans: [
+      buildLane(
+        "outcome_optimal",
+        n <= 14
+          ? "exact optimum (subset DP minimizing total quantum-risk-days)"
+          : `beam-search optimum (width ${beamWidth})`,
+        optimalOrder,
+        true,
+      ),
+      buildLane(
+        "smith_rule",
+        "shortest-weighted-job-first (Smith's ratio w/d)",
+        smithOrder,
+        false,
+      ),
+      buildLane(
+        "doctrine_formula",
+        "shipped priority heuristic — comparison baseline",
+        doctrineOrder,
+        false,
+      ),
+    ],
+    pareto_frontier: simulateParallelPareto(assets, optimalOrder, prereqs, dailyRate, optQrd),
+  };
+}
+
 /**
  * Hosted/serverless deployments always plan in-process; the Python planner is
  * for self-hosting (docker compose) and receives remote traffic only there.
