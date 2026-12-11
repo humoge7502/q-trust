@@ -356,3 +356,117 @@ def calculate_risk_score(
         recommended_action=recommended_action,
         recommended_replacement=recommended_replacement,
     )
+
+
+# ---------------------------------------------------------------------------
+# Migration priority
+# ---------------------------------------------------------------------------
+#
+# ``calculate_risk_score`` answers "how exposed is this asset to a quantum
+# adversary". For every asymmetric asset the honest answer is "completely" —
+# Shor's algorithm does not care whether the modulus is 2048 or 4096 bits — so
+# that score saturates at 100 across an entire estate and cannot rank anything.
+# That is correct, and it is also useless to a team deciding what to migrate on
+# Monday.
+#
+# Migration *priority* is a different quantity: exposure discounted by how much
+# runway the asset still has, weighted by blast radius (an unencrypted private
+# key on disk is a total compromise; a source-code reference is a code change),
+# and by how much data sits behind it. The two numbers are kept separate on
+# purpose so neither is quietly doing the other's job.
+
+#: Classical (pre-quantum) weakness of a key, 0-100. 100 = already broken today.
+def _classical_weakness(
+    algorithm: str, key_size: int | None, expired: bool
+) -> float:
+    if expired:
+        return 100.0
+    algo = _normalize_algorithm_name(algorithm or "")
+    size = key_size or 0
+
+    if algo.startswith("RSA"):
+        if size and size < 2048:
+            return 100.0
+        if size >= 4096:
+            return 20.0
+        if size >= 3072:
+            return 30.0
+        return 55.0
+    if algo.startswith("ECDSA") or algo.startswith("ECDH"):
+        if size and size < 256:
+            return 100.0
+        if size >= 521:
+            return 15.0
+        if size >= 384:
+            return 25.0
+        return 45.0
+    if algo.startswith("DSA"):
+        return 100.0
+    if algo.startswith("ED25519") or algo.startswith("ED448"):
+        return 30.0
+    if algo.startswith("AES"):
+        if size and size <= 128:
+            return 55.0
+        return 5.0
+    if algo in ("3DES", "DES", "RC4"):
+        return 100.0
+    if algo.startswith("ML-") or algo.startswith("SLH-") or algo.startswith("FALCON"):
+        return 0.0
+    return 50.0
+
+
+#: Blast radius by asset class, 0-100.
+_BLAST_RADIUS: dict[str, float] = {
+    "hardcoded_key": 100.0,
+    "private_key": 100.0,
+    "ssh_key": 80.0,
+    "tls_certificate": 75.0,
+    "config": 65.0,
+    "source_crypto_usage": 55.0,
+    "binary_crypto_artifact": 50.0,
+    "manifest_dependency": 40.0,
+}
+
+
+def calculate_migration_priority(
+    finding: AssetFinding,
+    risk_score: RiskScore | None = None,
+    data_sensitivity: int = 3,
+    data_lifetime_years: int = 2,
+) -> float:
+    """Rank an asset for migration, 0-100. Higher means migrate sooner.
+
+    Four weighted factors, each bounded to 0-100 so no single one can saturate
+    the result:
+
+    * **exposure** (35%) — the quantum risk score from ``calculate_risk_score``
+    * **classical weakness** (25%) — is it already broken, or does it still have
+      runway? An RSA-1024 and an RSA-4096 are equally quantum-exposed but not
+      equally urgent.
+    * **blast radius** (20%) — what an attacker gains from this asset class
+    * **data exposure** (20%) — sensitivity x confidentiality lifetime
+
+    A PQC-ready asset scores near zero no matter how sensitive it is, because
+    there is nothing to migrate.
+    """
+    rs = risk_score or calculate_risk_score(
+        finding,
+        data_sensitivity=data_sensitivity,
+        data_lifetime_years=data_lifetime_years,
+    )
+
+    if rs.quantum_vulnerability is QuantumVulnerability.PQC_READY:
+        return 0.0
+
+    exposure = rs.overall_risk_score
+    classical = _classical_weakness(finding.algorithm or "", finding.key_size, bool(finding.expired))
+    blast = _BLAST_RADIUS.get(finding.asset_type, 50.0)
+    data_exposure = min(100.0, max(0, data_sensitivity) * max(0, data_lifetime_years) * 4.0)
+
+    score = (
+        0.35 * exposure
+        + 0.25 * classical
+        + 0.20 * blast
+        + 0.20 * data_exposure
+    )
+    return round(min(100.0, score), 2)

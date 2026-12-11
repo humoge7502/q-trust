@@ -19,6 +19,41 @@ crypto-inspector scan example.com -c nist,cnsa
 crypto-inspector scan ./src --sarif findings.sarif --cyclonedx cbom.json
 ```
 
+### Prove the post-quantum replacement actually works
+
+```bash
+pip install -e ".[pqc]"            # PQClean wheels; liboqs also supported
+crypto-inspector pqc demo -o pqc-transition.json
+crypto-inspector pqc verify pqc-transition.json
+```
+
+Runs real ML-KEM-768, ML-DSA-65 and SLH-DSA-SHA2-128s operations, checks them
+against the published FIPS 203/204/205 sizes, and rejects a forged signature or
+a single flipped ciphertext bit. If no backend is installed it exits non-zero
+rather than simulating a result.
+
+### Turn a scan into a claim someone else can check
+
+```bash
+crypto-inspector passport build cbom.json -p my-protocol --generate-key -o passport.json
+crypto-inspector passport verify passport.json --trust-anchor <issuer-pubkey-hex>
+```
+
+A signed, expiring Quantum Readiness Passport whose score can be recomputed from
+the counts in the document. Verified migrations are an explicit input; a record
+without a transaction hash is rejected and the reason is printed.
+
+### Write the migration brief
+
+```bash
+crypto-inspector explain cbom.json -p my-protocol          # offline by default
+crypto-inspector explain cbom.json --show-prompt           # audit the payload
+```
+
+Uses an OpenAI-compatible endpoint (Adaption or any other) when configured and a
+deterministic writer otherwise. Only asset type, algorithm, key size and scores
+leave the process — never source code or file paths.
+
 ## Library
 
 ```python

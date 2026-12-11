@@ -35,6 +35,10 @@ dependencies = [
 [project.optional-dependencies]
 net = ["python-nmap>=0.7.1"]
 ml = ["torch>=2.0.0", "numpy>=1.24.0"]
+# Real FIPS 203/204/205 primitives for `qtrust pqc`. PQClean wheels, so no
+# native toolchain is needed. liboqs-python also works if already installed.
+pqc = ["pqcrypto>=1.0.0"]
+llm = []  # provider-agnostic; `qtrust explain` uses stdlib urllib only
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
