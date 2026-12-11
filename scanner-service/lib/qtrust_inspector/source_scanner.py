@@ -81,7 +81,15 @@ CRYPTO_PATTERNS: dict[str, list[tuple[str, str, str]]] = {
         (r"from\s+cryptography\.hazmat\.primitives\.hashes\s+import\s+MD5", "MD5", "hash"),
         (r"from\s+cryptography\.hazmat\.primitives\.hashes\s+import\s+SHA1", "SHA-1", "hash"),
         (r"from\s+cryptography\.hazmat\.primitives\.ciphers\s+import\s+AES", "AES", "symmetric"),
-        (r"from\s+cryptography\.hazmat", "hazmat", "crypto"),
+        # NOTE: there used to be a catch-all here —
+        #   (r"from\s+cryptography\.hazmat", "hazmat", "crypto")
+        # — which emitted "hazmat" as if it were an algorithm name. It fired on
+        # every pyca import, including ones already matched by the specific
+        # patterns above, so a CBOM from this scanner contained entries with
+        # algorithm="hazmat". No consumer can resolve that: the risk engine
+        # scores it as unknown and CycloneDX readers see a non-existent crypto
+        # algorithm. Library-level coverage is not an algorithm fact, so it is
+        # no longer emitted here.
         (r"ssl\.SSLContext", "TLS", "protocol"),
         (r"SSL\.PROTOCOL_TLS", "TLS", "protocol"),
     ],

@@ -194,10 +194,15 @@ class _PqcryptoAdapter:
     def _module(self, algorithm: str):
         import importlib
 
+        # The module suffix comes from a fixed table, never from the caller, and
+        # ``algorithm`` has already been checked against _SPECS by the time an
+        # adapter runs — so this cannot import an attacker-chosen module.
         if algorithm in _PQCRYPTO_KEM:
-            return importlib.import_module(f"pqcrypto.kem.{_PQCRYPTO_KEM[algorithm]}")
+            module = f"pqcrypto.kem.{_PQCRYPTO_KEM[algorithm]}"
+            return importlib.import_module(module)  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
         if algorithm in _PQCRYPTO_SIG:
-            return importlib.import_module(f"pqcrypto.sign.{_PQCRYPTO_SIG[algorithm]}")
+            module = f"pqcrypto.sign.{_PQCRYPTO_SIG[algorithm]}"
+            return importlib.import_module(module)  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
         raise BackendUnavailable(f"pqcrypto does not expose {algorithm}")
 
     def keygen(self, algorithm: str) -> tuple[bytes, bytes]:
@@ -432,9 +437,11 @@ def benchmark_algorithm(
     spec = _SPECS.get(algorithm)
     if spec is None:
         raise BackendUnavailable(f"Unknown algorithm {algorithm!r}")
-    engine = adapter or _adapter()
+    # Validate the request before touching the backend: a caller passing a bad
+    # iteration count should learn that on a machine with no PQC library too.
     if iterations < 1:
         raise ValueError("iterations must be >= 1")
+    engine = adapter or _adapter()
 
     if spec.kind == "kem":
         keygen_samples, keypairs = _timed(lambda: engine.keygen(algorithm), iterations)

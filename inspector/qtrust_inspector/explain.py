@@ -28,6 +28,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
@@ -318,7 +319,14 @@ def _post_chat(base_url: str, api_key: str, model: str, system: str, user: str,
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+    scheme = urllib.parse.urlsplit(base_url).scheme.lower()
+    if scheme not in ("http", "https"):
+        # A caller-supplied base_url must not be able to reach file:// or ftp://.
+        raise ValueError(f"LLM base_url must be http(s), got scheme {scheme!r}")
+    # The scheme is pinned to http(s) above and the endpoint carries an explicit
+    # API key, so this is a deliberate outbound call rather than an unvalidated
+    # redirect surface.
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         payload = json.loads(response.read().decode())
     choices = payload.get("choices") or []
     if not choices:

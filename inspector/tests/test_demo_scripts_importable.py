@@ -30,7 +30,12 @@ def _demo_scripts() -> list[Path]:
 
 
 def _unresolved(script: Path) -> list[str]:
-    """Return the ``qtrust_inspector`` names *script* uses that do not resolve."""
+    """Return the ``qtrust_inspector`` names *script* uses that do not resolve.
+
+    Every name passed to ``importlib`` here is read from a checked-in demo file
+    and filtered to the ``qtrust_inspector`` package first, so the dynamic
+    imports below cannot reach outside the repository's own code.
+    """
     tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
     problems: list[str] = []
 
@@ -39,7 +44,7 @@ def _unresolved(script: Path) -> list[str]:
             for alias in node.names:
                 if alias.name == PACKAGE or alias.name.startswith(f"{PACKAGE}."):
                     try:
-                        importlib.import_module(alias.name)
+                        importlib.import_module(alias.name)  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
                     except ImportError:
                         problems.append(alias.name)
         elif isinstance(node, ast.ImportFrom):
@@ -47,7 +52,7 @@ def _unresolved(script: Path) -> list[str]:
             if module != PACKAGE and not module.startswith(f"{PACKAGE}."):
                 continue
             try:
-                package = importlib.import_module(module)
+                package = importlib.import_module(module)  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
             except ImportError:
                 problems.append(module)
                 continue
@@ -57,7 +62,7 @@ def _unresolved(script: Path) -> list[str]:
                 if hasattr(package, alias.name):
                     continue
                 try:
-                    importlib.import_module(f"{module}.{alias.name}")
+                    importlib.import_module(f"{module}.{alias.name}")  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
                 except ImportError:
                     problems.append(f"{module}.{alias.name}")
 
