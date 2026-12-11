@@ -57,8 +57,9 @@ features:
   - icon: 🛡️
     title: Compliance Scoring
     details: >
-      7 frameworks scored out of the box — NIST SP 800-131A, CNSA 2.0,
-      FIPS 140-3, EU NIS2, FISMA, FedRAMP, CMMC.
+      13 frameworks scored out of the box — NIST SP 800-131A, CNSA 2.0,
+      FIPS 140-3, PCI DSS 4.0, EU NIS2, DORA, HIPAA, FISMA, FedRAMP, CMMC,
+      BSI TR-02102, NCSC UK, ASD ISM (59 rules).
     link: /packages/inspector
 ---
 

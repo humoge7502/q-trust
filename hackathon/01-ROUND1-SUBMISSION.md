@@ -24,6 +24,21 @@
 | Live routes `/`, `/scanner`, `/v`, `/certify`, `/pricing`, `/research` | **200** |
 | `/ledger`, `/passport`, `/pqc-lab` | **404 on the live site** — merged to `main` (PR #175) but the site has not been rebuilt since. Call them “in this repository”, and redeploy before linking them. |
 
+### Model of record — one set of numbers, checked against the artifacts
+
+Judges comparing the repo, the Hugging Face model card and the deck have found three different F1 values. This table is the reconciliation, and it is the only version to quote.
+
+| Item | Value |
+|---|---|
+| Detector of record | CodeBERTa v4, fine-tuned on corpus v4 (17,171 files / 58 sources) |
+| Public checkpoint | `KRISHNAPURI/q-trust-crypto-detector` — `deploy/hf-space/index.html` loads that repo in the browser (`transformers.js`, gate 0.50, 256 tokens); the legacy `KRISHNAPURI/q-trust-codebert` is kept for lineage only |
+| Evaluation split | repo-disjoint v4 split, pinned digest, **0 % train/eval path overlap**; 1,779 unique paths after de-duplication |
+| Clean result | **F1 0.9205** de-duplicated (P 0.9264 / R 0.9146) · **0.9235** native · 0.9167–0.9223 across de-dup policies |
+| Artifacts | `qtrust_ai/artifacts/training_report_v4.json` · `eval_dedup_v4.json` · `ensemble_scores_v4_{pinned,native}.json` (E-14/E-15/E-16) |
+| **Not quoted anywhere** | **F1 0.9525** — no threshold on the shipped weights reaches it; **F1 0.9395** — v1, whose eval set was 87.6 % paths it had trained on. Both are retracted and survive only as history in `paper/REANALYSIS.md` and `/research` |
+
+The planner is a separate claim and stays separate: τ_b **0.7168** against the doctrine's **0.7210** is a **tie, not an improvement** (0 wins / 41 ties / 1 loss), while the outcome-objective re-baseline (ratio 1.0000 vs 1.0473, p = 1.7e-08) is the planner claim that does hold. Do not merge the two into one "performance" line.
+
 ---
 
 ## Before you paste anything: the non-negotiable checklist
