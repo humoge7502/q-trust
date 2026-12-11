@@ -72,10 +72,10 @@ Say these only with the evidence attached:
 
 ## What is genuinely still open
 
-1. **CI red** — wagmi 3 / RainbowKit 4 migration. Round 2 work.
+1. **CI green** — the audit gates that were red (ws via viem 2.57, frontend `ws` override below 8.23.1) are fixed without the wagmi 3 migration; the wagmi 3 / RainbowKit 4 upgrade is still Round 2 work, not a blocker.
 2. **CSP `'unsafe-inline'`** — requires a Next upgrade with nonce/`strict-dynamic`; documented as TD-18, 2 days of work.
 3. **84.8 MB of demo video served from the app** — move to a CDN or convert to posters; 2–4 h plus a hosting decision.
 4. **PR #128** — gasless vendor attestation relay; review and merge, then re-run contract tests.
 5. **Issue #154** — nightly invariant fuzz is intermittent; needs a deterministic reproducer before it can be closed.
 6. **Storage-layout baseline** — one Foundry host, one command.
-7. **Nothing pushed** — the local working copy has no `.git`; `hackathon/` returns 404 on GitHub `main` (checked 2026-12-11), while the newer feature work (ledger, passport, PQC lab, OSCAL, Pareto planner, advisor) sits unmerged on `feat/defy27-trust-ledger-pareto`. Merging that branch and pushing `hackathon/` are both prerequisites for the repo to match the submission.
+7. **Pushed and merged** — `hackathon/` and the feature work (ledger, passport, PQC lab, OSCAL, Pareto planner, advisor) are on GitHub `main` as merge commit `74a4459` (PR #175), and `hackathon/01-ROUND1-SUBMISSION.md` returns 200 on raw.githubusercontent.com for `main`. The deployed Vercel site has not been rebuilt since, so `/passport`, `/pqc-lab` and `/ledger` are still 404 live; that is a redeploy, not a code gap.
