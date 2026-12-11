@@ -7,7 +7,7 @@
 **Repo:** https://github.com/humoge7502/q-trust
 **Live:** https://q-trust-nu.vercel.app · contracts on Base Sepolia (84532)
 
-> **This file supersedes `DEFY27_SUBMISSION.md` on the `feat/defy27-trust-ledger-pareto` branch.** If you submit that version instead, fix three things first: its answer 2 says CycloneDX **1.6** (the code emits **1.7** — `specVersion: "1.7"` in `cyclonedx.py`); its demo script links `/passport`, `/pqc-lab` and `/ledger`, which return **404** on the live site today; and check every route it calls live against the table below before it reaches a judge.
+> **This file supersedes `DEFY27_SUBMISSION.md` in the repository root.** If you submit that version instead, fix three things first: its answer 2 says CycloneDX **1.6** (the code emits **1.7** — `specVersion: "1.7"` in `cyclonedx.py`); its demo script links `/passport`, `/pqc-lab` and `/ledger`, which return **404** on the live site today; and check every route it calls live against the table below before it reaches a judge.
 
 ### Re-verified 2026-12-11 — every number here is checked, not remembered
 
@@ -22,7 +22,7 @@
 | `qtrust-inspector` on PyPI | **true** — 2.2.0 live (the README said “pending” until this check) |
 | `qtrust-sdk` on PyPI | **true** — 2.3.0 live |
 | Live routes `/`, `/scanner`, `/v`, `/certify`, `/pricing`, `/research` | **200** |
-| `/ledger`, `/passport`, `/pqc-lab` | **404 on the live site** — built on the `feat/defy27-trust-ledger-pareto` branch, not deployed. Call them “in this repository”, and merge + redeploy before linking them. |
+| `/ledger`, `/passport`, `/pqc-lab` | **404 on the live site** — merged to `main` (PR #175) but the site has not been rebuilt since. Call them “in this repository”, and redeploy before linking them. |
 
 ---
 
@@ -130,18 +130,18 @@ for 24 hours rather than promised and half-delivered.
 
 ## Built beyond the Round 1 text — say it as depth, not as shipped
 
-These exist on `feat/defy27-trust-ledger-pareto` with tests and are worth naming when a judge asks how deep the build goes. None of them is on the live site yet, so describe them as "in the repository", never as demo links:
+These are merged into `main` with their tests and are worth naming when a judge asks how deep the build goes. The deployed site has **not** been rebuilt since the merge, so describe them as "in the repository", never as live demo links:
 
 | Capability | Where | Status |
 |---|---|---|
-| NIST **OSCAL 1.1.2** assessment export alongside CycloneDX + SARIF | `backend/src/routes/scanner.ts` | built, tested — branch only |
-| **Outcome-optimal planner**: exact subset-DP over quantum-risk-days with a Risk/Speed/Budget Pareto frontier (`POST /v1/plan/objective`) | `backend/src/services/planner-embedded.ts` | built, tested — branch only |
-| **Quantum Readiness Passport**: separates discovered / needs-review / planned / independently verified, and never counts a plan as a completed migration | `inspector/qtrust_inspector/passport.py`, `/passport` page | inspector side is in this tree; the page is branch only |
-| **Live FIPS 203/204/205 probe lab**: ML-KEM, ML-DSA, SLH-DSA keygen / encapsulate / sign, plus a 1-byte tamper rejection | `backend/src/services/pqc-lab.ts`, `/pqc-lab` | built, tested — branch only |
-| **Public Trust Ledger** + Base Sepolia transaction-hash verifier | `frontend/src/app/ledger`, `backend/src/services/verify.ts` | built, tested — branch only |
+| NIST **OSCAL 1.1.2** assessment export alongside CycloneDX + SARIF | `backend/src/routes/scanner.ts` | built, tested — merged to `main` |
+| **Outcome-optimal planner**: exact subset-DP over quantum-risk-days with a Risk/Speed/Budget Pareto frontier (`POST /v1/plan/objective`) | `backend/src/services/planner-embedded.ts` | built, tested — merged to `main` |
+| **Quantum Readiness Passport**: separates discovered / needs-review / planned / independently verified, and never counts a plan as a completed migration | `inspector/qtrust_inspector/passport.py`, `/passport` page | built, tested — merged to `main` |
+| **Live FIPS 203/204/205 probe lab**: ML-KEM, ML-DSA, SLH-DSA keygen / encapsulate / sign, plus a 1-byte tamper rejection | `backend/src/services/pqc-lab.ts`, `/pqc-lab` | built, tested — merged to `main` |
+| **Public Trust Ledger** + Base Sepolia transaction-hash verifier | `frontend/src/app/ledger`, `backend/src/services/verify.ts` | built, tested — merged to `main` |
 | **AI remediation advisor** with a deterministic NIST/CNSA fallback (`POST /v1/advise`) | `backend/src/services/advisor.ts` | built; runs with no key via the fallback |
 
-The honest sentence for the pitch: *"The scanner, the planner, the attestation and the offline verifier are live today. The Passport, the PQC lab and the Trust Ledger are built and tested on a branch — they go live when we merge."*
+The honest sentence for the pitch: *"The scanner, the planner, the attestation and the offline verifier are live today. The Passport, the PQC lab and the Trust Ledger are merged into `main` and ship with the next deployment."*
 
 ---
 
