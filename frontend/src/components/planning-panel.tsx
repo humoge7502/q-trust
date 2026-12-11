@@ -10,9 +10,11 @@
 import { useMemo, useState } from "react";
 import {
   ApiError,
+  fetchMigrationAdvice,
   fetchMigrationPlan,
   fetchObjectivePlan,
   OperatorKeyRequiredError,
+  type MigrationAdviceResult,
   type ObjectivePlanResponse,
 } from "@/lib/api";
 import { OperatorAccessInline } from "@/components/operator-access";
@@ -80,6 +82,8 @@ export function PlanningPanel() {
   const [plan, setPlan] = useState<PlanResult | null>(null);
   const [objectivePlan, setObjectivePlan] = useState<ObjectivePlanResponse | null>(null);
   const [objectiveLoading, setObjectiveLoading] = useState(false);
+  const [advice, setAdvice] = useState<MigrationAdviceResult | null>(null);
+  const [adviceLoading, setAdviceLoading] = useState(false);
   const [error, setError] = useState<{ kind: "invalid" | "unavailable"; detail: string } | null>(
     null,
   );
@@ -144,6 +148,28 @@ export function PlanningPanel() {
     }
   }
 
+  async function runAdvisor() {
+    const assets = Array.isArray((cbom as { assets?: unknown } | null)?.assets)
+      ? ((cbom as { assets: Array<{ asset_id?: string; algorithm: string; criticality?: string; pqc_ready?: boolean }> }).assets)
+      : null;
+    if (!assets || assets.length === 0) {
+      setState("error");
+      setError({ kind: "invalid", detail: "CBOM must contain a non-empty assets array before generating remediation guidance." });
+      return;
+    }
+    setError(null);
+    setAdviceLoading(true);
+    try {
+      const res = await fetchMigrationAdvice({ assets });
+      setAdvice(res);
+    } catch (err) {
+      setError(describeFailure(err));
+      setState("error");
+    } finally {
+      setAdviceLoading(false);
+    }
+  }
+
   return (
     <div
       className="mt-4 rounded-xl border border-border bg-card p-5 shadow-sm"
@@ -184,9 +210,17 @@ export function PlanningPanel() {
         </label>
         <button
           type="button"
+          onClick={() => void runAdvisor()}
+          disabled={state === "loading" || objectiveLoading || adviceLoading}
+          className="ml-auto rounded-lg border border-border bg-card px-3.5 py-2 text-micro font-semibold text-foreground transition hover:border-qtrust-600 hover:text-qtrust-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-qtrust-600 disabled:pointer-events-none disabled:opacity-50"
+        >
+          {adviceLoading ? "Analyzing…" : "AI Remediation Advisor"}
+        </button>
+        <button
+          type="button"
           onClick={() => void runObjective()}
-          disabled={state === "loading" || objectiveLoading}
-          className="ml-auto rounded-lg border border-qtrust-600/40 bg-card px-3.5 py-2 text-micro font-semibold text-qtrust-600 transition hover:border-qtrust-600 hover:bg-qtrust-600/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-qtrust-600 disabled:pointer-events-none disabled:opacity-50"
+          disabled={state === "loading" || objectiveLoading || adviceLoading}
+          className="rounded-lg border border-qtrust-600/40 bg-card px-3.5 py-2 text-micro font-semibold text-qtrust-600 transition hover:border-qtrust-600 hover:bg-qtrust-600/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-qtrust-600 disabled:pointer-events-none disabled:opacity-50"
         >
           {objectiveLoading ? "Optimizing…" : "Pareto & outcome plan"}
         </button>
@@ -230,6 +264,38 @@ export function PlanningPanel() {
       ) : null}
 
       {objectivePlan ? <ObjectiveParetoView objective={objectivePlan} /> : null}
+      {advice ? (
+        <div className="mt-5 space-y-4 border-t border-border pt-5" data-testid="migration-advice-view">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">AI Migration &amp; Remediation Advisor</h3>
+              <p className="mt-0.5 text-micro text-muted-foreground">{advice.executive_summary}</p>
+            </div>
+            <StatusPill tone={advice.provider === "adaption-ai" ? "success" : "neutral"}>
+              {advice.provider} · {advice.model}
+            </StatusPill>
+          </div>
+          <div className="space-y-3">
+            {advice.remediations.slice(0, 6).map((item) => (
+              <div key={item.asset_id} className="rounded-xl border border-border bg-canvas p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono font-semibold text-foreground">
+                    #{item.rank} {item.asset_id} ({item.algorithm})
+                  </span>
+                  <span className="font-mono text-micro font-semibold text-qtrust-600">{item.target_pqc}</span>
+                </div>
+                <p className="mt-1.5 text-micro text-muted-foreground">
+                  <strong>Priority rationale:</strong> {item.priority_rationale}
+                </p>
+                <p className="mt-1 font-mono text-[11px] text-muted-foreground">Ordering cue: {item.why_first}</p>
+                <pre className="mt-2 overflow-x-auto rounded-lg bg-night p-3 font-mono text-[11px] text-night-ink">
+                  {item.code_example}
+                </pre>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

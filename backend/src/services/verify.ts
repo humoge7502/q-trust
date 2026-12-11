@@ -7,13 +7,17 @@
  * When the Postgres indexer is available, list endpoints are served from the
  * read model (fast, paginated); otherwise they fall back to direct RPC calls.
  */
-import { type Address, getContract } from "viem";
-import { publicClient, CONTRACTS, CHAIN, parseAssetId } from "../config.js";
+import { type Address, decodeEventLog, getContract } from "viem";
+import { publicClient, CONTRACTS, CHAIN, parseAssetId, isZeroAddress } from "../config.js";
 import {
   AssetRegistryAbi,
   VendorRegistryAbi,
   MigrationRegistryAbi,
   AuditRegistryAbi,
+  RevocationAnchorAbi,
+  PolicyCommitmentAbi,
+  SchemaRegistryAbi,
+  TrustAnchorRegistryAbi,
   auditResultName,
 } from "../lib/abis.js";
 import { pool, queryAssets, queryAttestations, queryMigrations, querySummary } from "./indexer.js";
@@ -512,5 +516,155 @@ export async function getOrgSummary(orgAddress: Address): Promise<OrgSummary> {
     },
     latest_audit: latestAudit.exists ? latestAudit : null,
     source: "rpc",
+  };
+}
+
+export interface DecodedTxEvent {
+  contract: string | null;
+  address: string;
+  event_name: string | null;
+  args: Record<string, string>;
+}
+
+export interface TransactionVerification {
+  tx_hash: string;
+  found: boolean;
+  chain_id: number;
+  chain_name: string;
+  block_number: number | null;
+  timestamp: number | null;
+  status: "success" | "reverted" | "not_found";
+  from: string | null;
+  to: string | null;
+  matched_contract: string | null;
+  gas_used: string | null;
+  explorer_url: string;
+  decoded_events: DecodedTxEvent[];
+}
+
+const CONTRACT_ABI_LIST: Array<{ name: string; address: Address; abi: readonly unknown[] }> = [
+  { name: "AssetRegistry", address: CONTRACTS.assetRegistry, abi: AssetRegistryAbi },
+  { name: "VendorRegistry", address: CONTRACTS.vendorRegistry, abi: VendorRegistryAbi },
+  { name: "MigrationRegistry", address: CONTRACTS.migrationRegistry, abi: MigrationRegistryAbi },
+  { name: "AuditRegistry", address: CONTRACTS.auditRegistry, abi: AuditRegistryAbi },
+  { name: "RevocationAnchor", address: CONTRACTS.revocationAnchor, abi: RevocationAnchorAbi },
+  { name: "PolicyCommitment", address: CONTRACTS.policyCommitment, abi: PolicyCommitmentAbi },
+  { name: "SchemaRegistry", address: CONTRACTS.schemaRegistry, abi: SchemaRegistryAbi },
+  { name: "TrustAnchorRegistry", address: CONTRACTS.trustAnchorRegistry, abi: TrustAnchorRegistryAbi },
+];
+
+function matchContractName(addr: string | null | undefined): string | null {
+  if (!addr) return null;
+  const target = addr.toLowerCase();
+  for (const item of CONTRACT_ABI_LIST) {
+    if (!isZeroAddress(item.address) && item.address.toLowerCase() === target) {
+      return item.name;
+    }
+  }
+  return null;
+}
+
+function serializeEventArgs(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      out[k] = v.map((item) => String(item)).join(", ");
+    } else if (v !== undefined) {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
+/**
+ * Independently verify a transaction hash directly against the configured RPC
+ * (Base Sepolia by default), matching known Q-Trust registries and decoding events.
+ */
+export async function verifyTransactionHash(txHash: string): Promise<TransactionVerification> {
+  const hash = parseAssetId(txHash);
+  const explorerBase = (CHAIN.blockExplorers?.default?.url ?? "https://sepolia.basescan.org").replace(/\/$/, "");
+  const explorerUrl = `${explorerBase}/tx/${hash}`;
+
+  let receipt: Awaited<ReturnType<typeof publicClient.getTransactionReceipt>>;
+  try {
+    receipt = await publicClient.getTransactionReceipt({ hash });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes("not found") || msg.toLowerCase().includes("could not be found")) {
+      return {
+        tx_hash: hash,
+        found: false,
+        chain_id: CHAIN.id,
+        chain_name: CHAIN.name,
+        block_number: null,
+        timestamp: null,
+        status: "not_found",
+        from: null,
+        to: null,
+        matched_contract: null,
+        gas_used: null,
+        explorer_url: explorerUrl,
+        decoded_events: [],
+      };
+    }
+    throw err;
+  }
+
+  let timestamp: number | null = null;
+  try {
+    const block = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
+    timestamp = Number(block.timestamp);
+  } catch {
+    timestamp = null;
+  }
+
+  const decodedEvents: DecodedTxEvent[] = [];
+  for (const log of receipt.logs ?? []) {
+    const contractName = matchContractName(log.address);
+    let eventName: string | null = null;
+    let args: Record<string, string> = {};
+    const candidateAbis = contractName
+      ? CONTRACT_ABI_LIST.filter((c) => c.name === contractName)
+      : CONTRACT_ABI_LIST;
+
+    for (const candidate of candidateAbis) {
+      try {
+        const decoded = decodeEventLog({
+          abi: candidate.abi as any,
+          data: log.data,
+          topics: log.topics,
+        }) as { eventName?: string; args?: unknown };
+        eventName = decoded.eventName ?? null;
+        args = serializeEventArgs(decoded.args);
+        break;
+      } catch {
+        // try next ABI
+      }
+    }
+    decodedEvents.push({
+      contract: contractName,
+      address: log.address,
+      event_name: eventName,
+      args,
+    });
+  }
+
+  const toContract = matchContractName(receipt.to) ?? decodedEvents.find((e) => e.contract)?.contract ?? null;
+
+  return {
+    tx_hash: hash,
+    found: true,
+    chain_id: CHAIN.id,
+    chain_name: CHAIN.name,
+    block_number: Number(receipt.blockNumber),
+    timestamp,
+    status: receipt.status === "success" ? "success" : "reverted",
+    from: receipt.from,
+    to: receipt.to ?? null,
+    matched_contract: toContract,
+    gas_used: receipt.gasUsed ? String(receipt.gasUsed) : null,
+    explorer_url: explorerUrl,
+    decoded_events: decodedEvents,
   };
 }

@@ -37,6 +37,7 @@ const navItems = [
   { label: "Scanner", href: "/scanner", match: "/scanner" },
   { label: "Dashboard", href: "/dashboard", match: "/dashboard" },
   { label: "Vendors", href: "/vendors", match: "/vendors" },
+  { label: "Passport", href: "/passport", match: "/passport" },
   { label: "Verify", href: "/v", match: "/v" },
   { label: "Ledger", href: "/ledger", match: "/ledger" },
   { label: "Evidence", href: "/evidence", match: "/evidence" },
@@ -87,7 +88,7 @@ export function SiteHeader() {
                 key={item.label}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`rounded-full px-4 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-quantum-soft ${
+                className={`rounded-full px-3 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-quantum-soft ${
                   active
                     ? "bg-white/10 text-white"
                     : "text-night-ink-soft hover:bg-white/10 hover:text-night-ink"

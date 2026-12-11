@@ -171,3 +171,96 @@ describe("certification TD-14 redaction & TD-16 key history / multi-anchor", () 
     expect(rejected.reasons).toContain("issuer does not match the pinned trust anchor");
   });
 });
+
+describe("NIST PQC lab, Quantum Passport, AI Advisor, and Tx hash validation", () => {
+  it("runs GET /v1/pqc/benchmark and POST /v1/pqc/verify across FIPS 203/204/205 + classical", async () => {
+    const app = Fastify({ logger: false });
+    await registerReadRoutes(app);
+    await app.ready();
+
+    const benchRes = await app.inject({ method: "GET", url: "/v1/pqc/benchmark" });
+    expect(benchRes.statusCode).toBe(200);
+    const bench = benchRes.json();
+    expect(bench.results).toHaveLength(9);
+    const mlKem = bench.results.find((r: any) => r.algorithm === "ML-KEM-768");
+    const mlDsa = bench.results.find((r: any) => r.algorithm === "ML-DSA-65");
+    const slh = bench.results.find((r: any) => r.algorithm === "SLH-DSA-SHA2-128f");
+    expect(mlKem?.verified).toBe(true);
+    expect(mlKem?.public_key_bytes).toBe(1184);
+    expect(mlDsa?.verified).toBe(true);
+    expect(mlDsa?.artifact_bytes).toBe(3309);
+    expect(slh?.verified).toBe(true);
+
+    const verifyRes = await app.inject({
+      method: "POST",
+      url: "/v1/pqc/verify",
+      payload: { algorithm: "ML-DSA-65", message: "defy27-test", tamperTest: true },
+    });
+    expect(verifyRes.statusCode).toBe(200);
+    expect(verifyRes.json().authentic_verified).toBe(true);
+    expect(verifyRes.json().tampered_verified).toBe(false);
+
+    const kemVerify = await app.inject({
+      method: "POST",
+      url: "/v1/pqc/verify",
+      payload: { algorithm: "ML-KEM-768", tamperTest: true },
+    });
+    expect(kemVerify.statusCode).toBe(200);
+    expect(kemVerify.json().authentic_verified).toBe(true);
+    expect(kemVerify.json().tampered_verified).toBe(false);
+
+    const badAlgo = await app.inject({
+      method: "POST",
+      url: "/v1/pqc/verify",
+      payload: { algorithm: "ROT13" },
+    });
+    expect(badAlgo.statusCode).toBe(400);
+
+    await app.close();
+  });
+
+  it("enforces strict separation in POST /v1/passport and serves POST /v1/advise + GET /v1/tx validation", async () => {
+    const app = Fastify({ logger: false });
+    await registerReadRoutes(app);
+    await app.ready();
+
+    const passRes = await app.inject({
+      method: "POST",
+      url: "/v1/passport",
+      payload: {
+        project_name: "DeFy Bridge Demo",
+        assets: [
+          { asset_id: "a1", algorithm: "ECDSA-secp256k1", pqc_ready: false },
+          { asset_id: "a2", algorithm: "RSA-2048", pqc_ready: false },
+          { asset_id: "a3", algorithm: "ML-DSA-65", pqc_ready: true, verified_migration: true },
+        ],
+      },
+    });
+    expect(passRes.statusCode).toBe(200);
+    const passport = passRes.json();
+    expect(passport.metrics.discovered_assets).toBe(3);
+    expect(passport.metrics.pqc_migration_candidates).toBe(2);
+    expect(passport.metrics.verified_migration_attestations).toBe(1);
+    expect(passport.readiness_score).toBe(33);
+
+    const advRes = await app.inject({
+      method: "POST",
+      url: "/v1/advise",
+      payload: {
+        assets: [
+          { asset_id: "signer", algorithm: "ECDSA-secp256k1", criticality: "Critical", pqc_ready: false },
+          { asset_id: "tls", algorithm: "RSA-2048", criticality: "High", pqc_ready: false },
+        ],
+      },
+    });
+    expect(advRes.statusCode).toBe(200);
+    expect(advRes.json().provider).toBe("deterministic-fallback");
+    expect(advRes.json().remediations).toHaveLength(2);
+    expect(advRes.json().remediations[0].code_example).toContain("ml_");
+
+    const badTx = await app.inject({ method: "GET", url: "/v1/tx/not-a-hash" });
+    expect(badTx.statusCode).toBe(400);
+
+    await app.close();
+  });
+});

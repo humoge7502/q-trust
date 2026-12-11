@@ -41,6 +41,18 @@ export default function LedgerPage() {
               Run a live scan <ArrowRightIcon className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
             <Link
+              href="/passport"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 py-2 font-semibold text-foreground transition hover:border-qtrust-600"
+            >
+              Quantum Readiness Passport
+            </Link>
+            <Link
+              href="/pqc-lab"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 py-2 font-semibold text-foreground transition hover:border-qtrust-600"
+            >
+              PQC verification lab
+            </Link>
+            <Link
               href="/certify"
               className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 py-2 font-semibold text-foreground transition hover:border-qtrust-600"
             >

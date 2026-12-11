@@ -28,6 +28,8 @@ const PUBLIC_ROUTES: Array<{
   { path: "/compare", changeFrequency: "monthly", priority: 0.5 },
   { path: "/developers", changeFrequency: "monthly", priority: 0.5 },
   { path: "/v", changeFrequency: "monthly", priority: 0.6 },
+  { path: "/passport", changeFrequency: "monthly", priority: 0.8 },
+  { path: "/pqc-lab", changeFrequency: "monthly", priority: 0.8 },
   { path: "/ledger", changeFrequency: "daily", priority: 0.8 },
   { path: "/certify", changeFrequency: "monthly", priority: 0.7 },
   { path: "/pricing", changeFrequency: "monthly", priority: 0.7 },

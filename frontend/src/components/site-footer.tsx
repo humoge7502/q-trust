@@ -24,6 +24,8 @@ const columns = [
       { label: "Scanner", href: "/scanner" },
       { label: "Dashboard", href: "/dashboard" },
       { label: "Vendor portal", href: "/vendors" },
+      { label: "Quantum Passport", href: "/passport" },
+      { label: "PQC Lab", href: "/pqc-lab" },
       { label: "Verify", href: "/v" },
       { label: "Trust ledger", href: "/ledger" },
       { label: "Certification", href: "/certify" },

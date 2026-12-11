@@ -576,6 +576,12 @@ export function ScanPanel({ state }: { state: ScannerState }) {
                 {exportLoading === "json" ? <Spinner /> : null}
                 Raw JSON
               </Button>
+              <a
+                href="/passport"
+                className="inline-flex items-center rounded-lg border border-qtrust-600/40 px-3 py-1.5 text-xs font-semibold text-qtrust-600 transition hover:bg-qtrust-600/5"
+              >
+                Quantum Passport
+              </a>
               <span className="text-micro text-muted-foreground">
                 CBOM, SARIF and OSCAL are generated client-side from the returned findings.
               </span>

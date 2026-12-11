@@ -801,3 +801,176 @@ export const PQC_ALGORITHMS = [
   { value: "FALCON-512", label: "Falcon-512 (Category 1)" },
   { value: "FALCON-1024", label: "Falcon-1024 (Category 5)" },
 ] as const;
+
+export interface TransactionVerificationResult {
+  tx_hash: string;
+  found: boolean;
+  chain_id: number;
+  chain_name: string;
+  block_number: number | null;
+  timestamp: number | null;
+  status: "success" | "reverted" | "not_found";
+  from: string | null;
+  to: string | null;
+  matched_contract: string | null;
+  gas_used: string | null;
+  explorer_url: string;
+  decoded_events: Array<{
+    contract: string | null;
+    address: string;
+    event_name: string | null;
+    args: Record<string, string>;
+  }>;
+}
+
+export interface QuantumPassportData {
+  passport_version: "1.0";
+  project_name: string;
+  org_did: string | null;
+  source: "onchain" | "cbom-scan";
+  generated_at: string;
+  readiness_score: number;
+  score_label: string;
+  metrics: {
+    discovered_assets: number;
+    assets_requiring_review: number;
+    pqc_migration_candidates: number;
+    verified_migration_attestations: number;
+    pqc_ready_discovered: number;
+  };
+  cbom_evidence_hash: string;
+  onchain_status: {
+    chain_id: number;
+    chain_name: string;
+    latest_audit_result: string | null;
+    accredited_trust_anchor: boolean | null;
+    revocation_root: string | null;
+    verifiable: boolean;
+  };
+  construct_validity_note: string;
+  trust_assumptions: string[];
+  verify_cli_command: string;
+  assets_preview: Array<{
+    asset_id: string;
+    algorithm: string;
+    status: "pqc_ready" | "verified_migration" | "migration_candidate" | "review_required";
+  }>;
+}
+
+export interface PqcBenchmarkEntry {
+  algorithm: string;
+  primitive: "signature" | "kem";
+  standard: string;
+  nist_category: number | null;
+  quantum_safe: boolean;
+  threat_note: string;
+  public_key_bytes: number;
+  secret_key_bytes: number;
+  artifact_bytes: number;
+  artifact_label: "signature" | "ciphertext";
+  keygen_ms: number;
+  op_ms: number;
+  verify_ms: number;
+  verified: boolean;
+}
+
+export interface PqcBenchmarkReport {
+  message_bytes: number;
+  message_sha256: string;
+  generated_at: string;
+  scope_boundary: string;
+  results: PqcBenchmarkEntry[];
+}
+
+export interface PqcVerifyDemoResult {
+  algorithm: string;
+  primitive: "signature" | "kem";
+  standard: string;
+  quantum_safe: boolean;
+  message: string;
+  message_sha256: string;
+  public_key_bytes: number;
+  artifact_bytes: number;
+  public_key_preview: string;
+  artifact_preview: string;
+  authentic_verified: boolean;
+  tampered_verified: boolean | null;
+  shared_secret_sha256: string | null;
+  timings_ms: { keygen: number; execute: number; verify: number };
+  evidence_hash: string;
+  scope_boundary: string;
+}
+
+export interface MigrationAdviceResult {
+  provider: "adaption-ai" | "deterministic-fallback";
+  model: string;
+  generated_at: string;
+  executive_summary: string;
+  plan_mode: string;
+  remediations: Array<{
+    rank: number;
+    asset_id: string;
+    algorithm: string;
+    target_pqc: string;
+    priority_rationale: string;
+    why_first: string;
+    developer_steps: string[];
+    code_example: string;
+    verification_step: string;
+  }>;
+}
+
+/** Independently verify a Base Sepolia transaction hash via RPC receipt + log decoding. */
+export function verifyTxHash(txHash: string): Promise<TransactionVerificationResult> {
+  return apiGetJson<TransactionVerificationResult>(`/v1/tx/${encodeURIComponent(txHash)}`);
+}
+
+/** Fetch an organization's live on-chain Quantum Readiness Passport. */
+export function fetchOrgPassport(orgDid: string): Promise<QuantumPassportData> {
+  return apiGetJson<QuantumPassportData>(`/v1/passport/${encodeURIComponent(orgDid)}`);
+}
+
+/** Build a Quantum Readiness Passport from a scan or CBOM inventory payload. */
+export function buildScanPassport(payload: {
+  project_name?: string;
+  org_did?: string | null;
+  cbom_hash?: string;
+  assets: Array<{
+    asset_id?: string;
+    algorithm?: string;
+    criticality?: string;
+    pqc_ready?: boolean;
+    verified_migration?: boolean;
+  }>;
+}): Promise<QuantumPassportData> {
+  return apiPostJson<QuantumPassportData>("/v1/passport", payload);
+}
+
+/** Run live NIST PQC vs classical benchmark comparison (ML-KEM, ML-DSA, SLH-DSA). */
+export function fetchPqcBenchmark(message?: string): Promise<PqcBenchmarkReport> {
+  const qs = message ? `?message=${encodeURIComponent(message)}` : "";
+  return apiGetJson<PqcBenchmarkReport>(`/v1/pqc/benchmark${qs}`);
+}
+
+/** Execute an interactive PQC proof and fail-closed tamper test. */
+export function verifyPqcDemo(payload: {
+  algorithm: string;
+  message?: string;
+  tamperTest?: boolean;
+}): Promise<PqcVerifyDemoResult> {
+  return apiPostJson<PqcVerifyDemoResult>("/v1/pqc/verify", payload);
+}
+
+/** Request AI-guided migration rationale and developer remediation patches. */
+export function fetchMigrationAdvice(payload: {
+  assets: Array<{
+    asset_id?: string;
+    file?: string;
+    algorithm: string;
+    criticality?: string;
+    pqc_ready?: boolean;
+  }>;
+  deps?: { edges?: Array<[number, number]> };
+}): Promise<MigrationAdviceResult> {
+  return apiPostJson<MigrationAdviceResult>("/v1/advise", payload);
+}

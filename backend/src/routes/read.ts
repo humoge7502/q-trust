@@ -11,6 +11,7 @@ import {
   checkProductSupport,
   getMigration,
   getOrgSummary,
+  verifyTransactionHash,
 } from "../services/verify.js";
 import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, publicClient, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
 import { requireApiKey } from "../middleware/auth.js"; // REG-18: prevent unauthenticated compute amplification
@@ -22,6 +23,9 @@ import {
   plannerErrorResponse,
   plannerHealth,
 } from "../services/planner-embedded.js";
+import { runPqcBenchmarkSuite, runPqcVerifyDemo, type PqcLabAlgorithm } from "../services/pqc-lab.js";
+import { buildPassportFromScan, getOrgPassport, type PassportAssetInput } from "../services/passport.js";
+import { generateMigrationAdvice, type AdvisorFindingInput } from "../services/advisor.js";
 import { evidenceStore, verifyChain } from "../services/evidence-store.js";
 import { scanHistoryStore } from "../services/scan-history-store.js";
 import {
@@ -61,6 +65,113 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
       request.log.warn({ err }, "asset verify failed");
       return reply.status(400).send({ error: "Verification failed — check asset ID format" });
     }
+  });
+
+  app.get("/v1/tx/:hash", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
+    const hash = (request.params as { hash: string }).hash;
+    if (!isValidBytes32(hash)) {
+      return reply.status(400).send({ error: "Invalid transaction hash format (expected 0x-prefixed 64 hex chars)" });
+    }
+    try {
+      const res = await verifyTransactionHash(hash);
+      if (!res.found) {
+        return reply.status(404).send({ error: "Transaction receipt not found on configured chain", tx: res });
+      }
+      return res;
+    } catch (err) {
+      request.log.warn({ err }, "tx verification failed");
+      return reply.status(503).send({ error: "Blockchain RPC unavailable while verifying transaction" });
+    }
+  });
+
+  app.get("/v1/passport/:did", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
+    const did = validateDid((request.params as { did: string }).did, reply);
+    if (!did) return;
+    try {
+      return await getOrgPassport(did as `0x${string}`);
+    } catch (err) {
+      request.log.warn({ err }, "on-chain passport lookup failed");
+      return reply.status(503).send({ error: "Failed to build on-chain passport from configured chain" });
+    }
+  });
+
+  app.post("/v1/passport", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
+    const body = request.body as {
+      project_name?: string;
+      org_did?: string | null;
+      cbom_hash?: string;
+      assets?: PassportAssetInput[];
+    };
+    if (!body || !Array.isArray(body.assets) || body.assets.length === 0 || body.assets.length > 500) {
+      return reply.status(400).send({ error: "assets (1..500 items) is required" });
+    }
+    return buildPassportFromScan({
+      project_name: body.project_name,
+      org_did: body.org_did ?? null,
+      cbom_hash: body.cbom_hash,
+      assets: body.assets,
+    });
+  });
+
+  app.get("/v1/pqc/benchmark", {
+    config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+  }, async (request) => {
+    const q = request.query as { message?: string };
+    const message = typeof q.message === "string" && q.message.length <= 2048 ? q.message : undefined;
+    return runPqcBenchmarkSuite(message);
+  });
+
+  const ALLOWED_PQC_LAB_ALGORITHMS = new Set<PqcLabAlgorithm>([
+    "Ed25519",
+    "ECDSA-P256",
+    "ML-KEM-512",
+    "ML-KEM-768",
+    "ML-KEM-1024",
+    "ML-DSA-44",
+    "ML-DSA-65",
+    "ML-DSA-87",
+    "SLH-DSA-SHA2-128f",
+  ]);
+
+  app.post("/v1/pqc/verify", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
+    const body = request.body as { algorithm?: string; message?: string; tamperTest?: boolean };
+    if (!body?.algorithm || !ALLOWED_PQC_LAB_ALGORITHMS.has(body.algorithm as PqcLabAlgorithm)) {
+      return reply.status(400).send({
+        error: "Unsupported algorithm; choose ML-KEM-512/768/1024, ML-DSA-44/65/87, SLH-DSA-SHA2-128f, Ed25519, or ECDSA-P256",
+      });
+    }
+    if (body.message && body.message.length > 4096) {
+      return reply.status(400).send({ error: "message must be <= 4096 characters" });
+    }
+    return runPqcVerifyDemo({
+      algorithm: body.algorithm as PqcLabAlgorithm,
+      message: body.message,
+      tamperTest: body.tamperTest,
+    });
+  });
+
+  app.post("/v1/advise", {
+    config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
+    const body = request.body as {
+      assets?: AdvisorFindingInput[];
+      deps?: { edges?: Array<[number, number]> };
+    };
+    if (!body || !Array.isArray(body.assets) || body.assets.length === 0 || body.assets.length > 100) {
+      return reply.status(400).send({ error: "assets (1..100 items) is required" });
+    }
+    return generateMigrationAdvice({
+      assets: body.assets,
+      deps: body.deps,
+    });
   });
 
   app.get("/v1/orgs/:did/summary", async (request, reply) => {
