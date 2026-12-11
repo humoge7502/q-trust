@@ -1,13 +1,13 @@
 # DeFy'27 — Round 1 Submission
 
-**Project:** Q-Trust — Post-Quantum Migration & Attestation Protocol
-**Track:** TRK-02 Public Goods
+**Project:** Q-Trust — Decentralised Post-Quantum Trust Infrastructure
+**Track:** **TRK-02 Public Goods — frozen 2026-12-12.** The rules lock the track for Round 2, so this is a decision, not a preference: submit the Public Goods answers below and ignore every other framing in this repository. The Open Innovation and DeFi sections further down are archive only.
 **One line:** *Certificate Transparency for the post-quantum transition — a neutral, verifiable public record of which systems are still quantum-vulnerable.*
 **Deadline:** **15 December 2026, 23:59 IST** — re-verified on Unstop 2026-12-11: the stage closes 15 Dec 18:29 UTC (= 23:59 IST) and DeFy'27 states the same. **Submit by 14 Dec anyway**; a day of margin costs nothing and a day late voids the entry.
 **Repo:** https://github.com/humoge7502/q-trust
 **Live:** https://q-trust-nu.vercel.app · contracts on Base Sepolia (84532)
 
-> **This file supersedes `DEFY27_SUBMISSION.md` in the repository root.** If you submit that version instead, fix three things first: its answer 2 says CycloneDX **1.6** (the code emits **1.7** — `specVersion: "1.7"` in `cyclonedx.py`); its demo script links `/passport`, `/pqc-lab` and `/ledger`, which return **404** on the live site today; and check every route it calls live against the table below before it reaches a judge.
+> **This file is the submission. `DEFY27_SUBMISSION.md` in the repository root is now a retired stub** that points here and lists what was wrong in it (it claimed CycloneDX 1.6, called the unrebuilt `/passport`, `/pqc-lab` and `/ledger` routes live, and left the track open). Do not paste from it, from an old chat, or from an external review — paste from here.
 
 ### Re-verified 2026-12-11 — every number here is checked, not remembered
 
@@ -179,7 +179,10 @@ If the form truncates, these are the 60-word cuts.
 
 ---
 
-## If you would rather submit in Open Innovation
+## Archive — Open Innovation framing (NOT the submitted track)
+
+Kept so the reasoning is on record and so nobody re-pastes it by mistake. **TRK-02
+is frozen; do not submit this section.**
 
 An external review of this project recommended Open Innovation over Public Goods,
 on the argument that it gives more room to present the whole protocol without
@@ -282,9 +285,9 @@ bigger claim with the same 24 hours.
 
 ---
 
-## If you would rather submit in TRK-01 (DeFi)
+## Archive — TRK-01 (DeFi) framing (NOT the submitted track)
 
-The rules lock the track, so decide before you submit. The swap is real but it is a different project, and Round 2 would need the extra primitive built.
+**TRK-02 is frozen; do not submit this section.** The swap is real but it is a different project, and Round 2 would need the extra primitive built.
 
 **The reframe:** stop selling compliance, sell a DeFi risk input. Add a `qFactor` — a collateral haircut derived from an on-chain-verified PQC attestation. A lending market reads the borrower's attestation, sees RSA-2048 keys on their signing infrastructure, and prices the loan accordingly, exactly as it prices oracle risk today.
 

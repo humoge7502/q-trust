@@ -79,3 +79,30 @@ Say these only with the evidence attached:
 5. **Issue #154** — nightly invariant fuzz is intermittent; needs a deterministic reproducer before it can be closed.
 6. **Storage-layout baseline** — one Foundry host, one command.
 7. **Pushed and merged** — `hackathon/` and the feature work (ledger, passport, PQC lab, OSCAL, Pareto planner, advisor) are on GitHub `main` as merge commit `74a4459` (PR #175), and `hackathon/01-ROUND1-SUBMISSION.md` returns 200 on raw.githubusercontent.com for `main`. The deployed Vercel site has not been rebuilt since, so `/passport`, `/pqc-lab` and `/ledger` are still 404 live; that is a redeploy, not a code gap.
+8. **Track decision** — TRK-02 Public Goods, frozen. Round 2 must build what Round 1 proposes, so the Open Innovation and DeFi sections in `01-ROUND1-SUBMISSION.md` are archive only.
+
+---
+
+## Changed after this audit (2026-12-12)
+
+- **Track frozen to TRK-02** in `01-ROUND1-SUBMISSION.md` and `hackathon/README.md`; the
+two alternative framings are labelled archive and must not be pasted into Unstop.
+- **Root `DEFY27_SUBMISSION.md` retired** to a stub that points at the canonical pack
+and lists its stale claims (CycloneDX 1.6, unrebuilt routes, open track). It is no
+longer a second, contradicting submission.
+- **Showcase roadmap corrected** — `showcase/index.html` listed the Base Sepolia
+deployment as in flight while the README and the chain said it was live. It now
+reads 8 of 11 registries live, 4 assets anchored, matching the verified state.
+- **Revocation wording added** to the demo runbook, separating what verifies
+offline (signed revocation status, fails closed) from what needs an on-chain
+transaction (`RevocationAnchor` Merkle root), so the demo cannot overclaim.
+
+Still user-only, still blocking a live submission:
+
+- **Vercel redeploy from `main`** by the owning team account — until then
+`/passport`, `/pqc-lab` and `/ledger` are 404 and must be described as
+"in the repository".
+- **Unstop gates** — a team of 4–6 joined, the Heap Heap Hurray confirmation link
+clicked, the Adaption signup completed.
+- **Rotate the Hugging Face token** pasted into chat. It was never written to a
+file or a command, but a token in a transcript is a leaked token.
