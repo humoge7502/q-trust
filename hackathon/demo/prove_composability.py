@@ -25,6 +25,10 @@ import urllib.request
 RPC = "https://sepolia.base.org"
 CHAIN_ID = 84532  # Base Sepolia
 
+#: HTTPS-only opener: urllib would otherwise honour a `file://` URL, so a
+#: crossed-up RPC constant could read local files. Only https is routed.
+_OPENER = urllib.request.build_opener(urllib.request.HTTPSHandler())
+
 #: Deployed 2026-10; see deploy/STATUS.md. UUPS proxies.
 REGISTRIES = {
     "AssetRegistry": "0x98727508C2ca1dba85DbB10A1b1DBAc255c232BC",
@@ -51,7 +55,7 @@ def _rpc(method: str, params: list) -> dict:
             "User-Agent": "q-trust-composability-proof/1.0",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with _OPENER.open(req, timeout=30) as r:
         return json.load(r)
 
 

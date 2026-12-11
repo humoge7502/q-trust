@@ -25,7 +25,10 @@ from cryptography.x509.oid import NameOID
 
 # (filename, common name, key builder, signature hash, days of validity, org)
 CERTS = [
-    ("legacy-payments-rsa1024.pem", "payments.legacy.internal", lambda: rsa.generate_private_key(public_exponent=65537, key_size=1024), hashes.SHA256(), 400, "Bharat Payments Ltd"),
+    # Deliberately weak fixture: the demo estate is a legacy payments estate,
+    # and this certificate exists so the scanner has a sub-2048-bit RSA asset
+    # to find. It signs nothing and the key never leaves out/estate/.
+    ("legacy-payments-rsa1024.pem", "payments.legacy.internal", lambda: rsa.generate_private_key(public_exponent=65537, key_size=1024), hashes.SHA256(), 400, "Bharat Payments Ltd"),  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
     ("api-gateway-rsa2048.pem", "api.bharatpay.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), hashes.SHA256(), 300, "Bharat Payments Ltd"),
     ("core-banking-rsa2048.pem", "core.bharatpay.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), hashes.SHA256(), 90, "Bharat Payments Ltd"),
     ("hsm-signing-rsa4096.pem", "sign.hsm.bharatpay.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=4096), hashes.SHA256(), 720, "Bharat Payments Ltd"),

@@ -39,6 +39,11 @@ ELEVEN_BASE = "https://api.elevenlabs.io/v1"
 #: "Rachel" — a stable public voice id. Override with --voice.
 DEFAULT_VOICE = "21m00Tcm4TlvDq8ikWAM"
 
+#: HTTPS-only opener: urllib would otherwise honour a `file://` URL, so a
+#: tampered bundle field could read local files. Nothing here needs plain
+#: HTTP, so the scheme is refused rather than filtered.
+_OPENER = urllib.request.build_opener(urllib.request.HTTPSHandler())
+
 
 def narration_text(bundle: dict) -> str:
     """Compose what the certificate says, in reading order."""
@@ -107,7 +112,7 @@ def _elevenlabs(text: str, voice: str, key: str) -> bytes:
             "Accept": "audio/mpeg",
         },
     )
-    with urllib.request.urlopen(req, timeout=90) as r:
+    with _OPENER.open(req, timeout=90) as r:
         return r.read()
 
 
