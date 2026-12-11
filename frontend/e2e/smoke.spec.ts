@@ -77,14 +77,16 @@ test("/v performs the lookup instead of telling users to edit the URL bar", asyn
   // `getByRole("alert")` because the dev server injects its own alert-role
   // overlay in development, which makes the role query ambiguous.
   await input.fill("not-an-asset-id");
-  await page.getByRole("button", { name: "Verify" }).click();
+  // `exact` because the page also has a "Verify Tx Hash" button and Playwright
+  // matches accessible names by substring, so the bare name resolves to both.
+  await page.getByRole("button", { name: "Verify", exact: true }).click();
   await expect(page.locator("#asset-id-error")).toBeVisible();
   await expect(input).toHaveAttribute("aria-invalid", "true");
   await expect(page).toHaveURL(/\/v$/);
 
   // Valid input: hands off to the record page.
   await input.fill(`0x${"a".repeat(64)}`);
-  await page.getByRole("button", { name: "Verify" }).click();
+  await page.getByRole("button", { name: "Verify", exact: true }).click();
   await page.waitForURL(/\/v\/0x[a-f0-9]{64}$/, { timeout: 15_000 });
 });
 

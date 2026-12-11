@@ -116,7 +116,7 @@ crypto-inspector scan-source . --sarif qtrust.sarif
 
 <br/>
 
-| ⛓ **11**<br>UUPS registries on Base L2 | 🔎 **10**<br>scanner modules | 🧠 **1.0000**<br>outcome-optimal migration plans (42-estate LOO, p=1.7e-08) | 🧪 **211**<br>contract tests | 🛡 **7**<br>compliance frameworks |
+| ⛓ **8**<br>UUPS registries live on Base Sepolia (11 built) | 🔎 **10**<br>scanner modules | 🧠 **1.0000**<br>outcome-optimal migration plans (42-estate LOO, p=1.7e-08) | 🧪 **211**<br>contract tests | 🛡 **13**<br>compliance frameworks |
 |:---:|:---:|:---:|:---:|:---:|
 | EIP-712 gasless · 7-day timelock | TLS · SSH · source · binary | PyTorch Geometric + RL agent | unit · invariant · fuzz · attack | NIST · CNSA 2.0 · FIPS · NIS2 · FISMA · FedRAMP · CMMC |
 
@@ -217,7 +217,28 @@ flowchart TB
 
 <sub>**Real CLI, real flow**: `crypto-inspector` scans a live endpoint and emits a CycloneDX 1.7 CBOM, the GNN planner reaches the simulation-optimal migration ordering out-of-sample (E-09), and the evidence root is anchored on Base L2.</sub>
 
-<sub>▶ **[Try it live in your browser](https://huggingface.co/spaces/KRISHNAPURI/q-trust-scanner)** — paste code, get crypto-usage classification (runs locally via ONNX, no upload) · 📦 [datasets](https://huggingface.co/datasets/KRISHNAPURI/q-trust-datasets) · 🤖 [model](https://huggingface.co/KRISHNAPURI/q-trust-codebert)</sub>
+<sub>▶ **[Try it live in your browser](https://huggingface.co/spaces/KRISHNAPURI/q-trust-scanner)** — paste code, get crypto-usage classification (runs locally via ONNX, no upload) · 📦 [datasets](https://huggingface.co/datasets/KRISHNAPURI/q-trust-datasets) · 🤖 [model](https://huggingface.co/KRISHNAPURI/q-trust-crypto-detector) (v4, clean F1 0.9205 — the [legacy v1](https://huggingface.co/KRISHNAPURI/q-trust-codebert) is kept for lineage only)</sub>
+
+### ⚡ One command, end to end, offline
+
+The whole protocol — discover, score, comply, plan, attest, verify — against a
+real cryptographic estate, with no network, no Docker and no chain:
+
+```bash
+cd hackathon/demo
+python build_estate.py      # real X.509 certs, real keys, real source
+python run_demo.py --open   # → CBOM, signed bundle, certificate page
+```
+
+It finishes in about four seconds and proves its own seal: the last step mutates
+one field on one asset after signing and shows the bundle being rejected. Verify
+a bundle without trusting the issuer:
+
+```bash
+cd sdk && python -m qtrust.bundle ../hackathon/demo/out/bundle.json   # exit 0 = valid
+```
+
+<sub>Built for **DeFy'27** (VIT Chennai, Jan 2027, TRK-02 Public Goods) — see [`hackathon/`](hackathon/) for the submission, the pitch deck and the stage script.</sub>
 
 ---
 
@@ -255,7 +276,7 @@ Hash-chained evidence ledger anchored to Base L2 via EIP-712 gasless relays — 
 |---|---|---|
 | TLS scanner | Network endpoints | Certificate algorithms, key sizes, expiry |
 | SSH scanner | Network endpoints | Host key algorithms, key types |
-| Source scanner | 12+ languages | Crypto API usage, hardcoded keys |
+| Source scanner | 15 languages | Crypto API usage, hardcoded keys |
 | Manifest scanner | 10+ formats | Crypto library dependencies |
 | Binary scanner | Compiled artifacts | Algorithm strings, OIDs |
 | Config scanner | YAML / TOML / JSON | Cipher suites, crypto settings |
@@ -267,7 +288,7 @@ Hash-chained evidence ledger anchored to Base L2 via EIP-712 gasless relays — 
 </details>
 
 <details>
-<summary><b>🧮 Compliance frameworks — 7 rule sets</b></summary>
+<summary><b>🧮 Compliance frameworks — 13 rule sets</b></summary>
 <br/>
 
 | Framework | Scope | Sample rules |
@@ -279,6 +300,12 @@ Hash-chained evidence ledger anchored to Base L2 via EIP-712 gasless relays — 
 | FISMA | Federal systems | FIPS modules, NIST algorithms, key management |
 | FedRAMP | Cloud services | CNSA Suite, TLS 1.2+, validated modules |
 | CMMC | DoD supply chain | CUI protection, key management, audit trails |
+| PCI DSS 4.0 | Payment card data | Req 12.3.3 cryptographic inventory, key strength |
+| DORA | EU financial resilience | Art 9(3) state-of-the-art cryptographic controls |
+| HIPAA | US healthcare (ePHI) | §164.312 encryption at rest / in transit, integrity, key management |
+| BSI TR-02102 | German BSI technical guideline | RSA ≥ 2048, approved algorithms and modes |
+| NCSC UK | UK national guidance | NIST PQC algorithms approved (ML-KEM, ML-DSA, SLH-DSA) |
+| ASD ISM | Australian ISM (strictest) | ML-KEM-1024 required for key exchange |
 
 </details>
 
@@ -308,7 +335,7 @@ curl -sS -X POST "$QTRUST_API/v1/certify" -H "x-api-key: $QTRUST_API_KEY" \
   -d '{"org":"0x1111…","policy":"regulated"}' > bundle.json
 
 cd backend && npm run certify:verify -- ../bundle.json
-cd .. && python -m qtrust.bundle bundle.json
+cd ../sdk && python -m qtrust.bundle ../bundle.json
 ```
 
 The same verification is available in the browser at **`/certify`** — paste or
@@ -542,7 +569,7 @@ curl -sS -X POST http://localhost:3001/v1/certify \
 
 # Verify offline with either implementation — exit 0 means all checks passed
 cd backend && npm run certify:verify -- ../bundle.json
-cd .. && pip install -e ./sdk && python -m qtrust.bundle bundle.json
+cd ../sdk && pip install -e . && python -m qtrust.bundle ../bundle.json   # the repo root's qtrust/ (ML factory) shadows sdk/qtrust
 ```
 
 `CERTIFIED` bundles verify without trusting the issuer's database: the evidence
@@ -645,12 +672,12 @@ Exposed via REST (`/v1/gpu/*`) and surfaced in the dashboard's **Side Channel** 
 <a name="ecosystem"></a>
 ## 🧩 Ecosystem & Packages
 
-Q-Trust ships as an installable repo plus (planned) packages. The Python SDK and the inspector CLI are packaged and CI-ready for PyPI trusted publishing, but **are not yet published** — verified 404 on the PyPI API as of 2026-09-03, so the badges above say "pending publication" until they are. Install from source today; the backend and planner services run as containers, and the full protocol lives on the docs site. Take the piece you need:
+Q-Trust ships as an installable repo plus two published PyPI packages. Both are live — `qtrust-inspector` **2.2.0** and `qtrust-sdk` **2.3.0**, re-checked against the PyPI API on 2026-12-11 — so `pip install` is enough to use the scanner or the SDK. Clone the monorepo when you want to change Q-Trust itself; the backend and planner services run as containers, and the full protocol lives on the docs site. Take the piece you need:
 
 **🐍 `qtrust-sdk` — the Python client: on-chain CBOM registration, gasless attestations, risk & compliance engines, W3C VCs + DIDs**
 
 ```bash
-# Not yet on PyPI — install from source (publish tracked in publish-pypi.yml)
+# Published on PyPI (or install from the monorepo)
 git clone https://github.com/humoge7502/q-trust && cd q-trust
 pip install -e ./sdk
 ```
@@ -676,7 +703,7 @@ asset_id, cid = client.register_cbom(cbom)   # → on-chain attestation + IPFS C
 **🔎 `qtrust-inspector` — the `crypto-inspector` CLI: all 10 scanner modules, one command**
 
 ```bash
-# Not yet on PyPI — install from source
+# Published on PyPI as qtrust-inspector (or install from the monorepo)
 git clone https://github.com/humoge7502/q-trust && cd q-trust/inspector
 pip install -e .
 ```
@@ -687,8 +714,8 @@ crypto-inspector scan example.com --risk --compliance nist,cnsa
 
 | Package | What it does | PyPI | Docs |
 |---|---|---|---|
-| `qtrust-sdk` | Python client — CBOM registration, EIP-712 gasless signing, risk & compliance engines, W3C VCs + DIDs | pending publication | [sdk/README.md](sdk/README.md) |
-| `qtrust-inspector` | `crypto-inspector` CLI — 10 scanner modules → risk report, CycloneDX 1.7 CBOM, SARIF 2.1 | pending publication | [inspector/README.md](inspector/README.md) |
+| `qtrust-sdk` | Python client — CBOM registration, EIP-712 gasless signing, risk & compliance engines, W3C VCs + DIDs | [2.3.0](https://pypi.org/project/qtrust-sdk/) | [sdk/README.md](sdk/README.md) |
+| `qtrust-inspector` | `crypto-inspector` CLI — 10 scanner modules → risk report, CycloneDX 1.7 CBOM, SARIF 2.1 | [2.2.0](https://pypi.org/project/qtrust-inspector/) | [inspector/README.md](inspector/README.md) |
 | Docker images | Fastify API + relayer and GNN planner microservices — `ghcr.io/humoge7502/qtrust-backend` · `qtrust-planner` | GHCR — built by [publish-docker.yml](.github/workflows/publish-docker.yml) on `vX` tags | [docker-compose.yml](docker-compose.yml) |
 | Docs site | Whitepaper, ADRs, deployment guides, runbooks, performance methodology | — | [humoge7502.github.io/q-trust](https://humoge7502.github.io/q-trust) |
 
@@ -712,10 +739,10 @@ gantt
     v2.0 scanner (10 modules)        :done, 2026-02, 2026-05
     GNN planner (synthetic τ 0.975)    :done, 2026-03, 2026-06
     7 CI pipelines + docs site       :done, 2026-05, 2026-07
+    Base Sepolia deployment (8/11)   :done, 2026-08, 2026-10
 
     section In flight
-    Base Sepolia deployment          :active, 2026-08, 2026-10
-    External security audit          :2026-10, 2026-12
+    External security audit          :active, 2026-10, 2026-12
 
     section Next
     Multi-chain anchoring            :2026-12, 2027-03
@@ -725,10 +752,10 @@ gantt
 
 | Status | Milestone |
 |:---:|---|
-| ✅ | v2.0 — 10-module scanner, 7 compliance frameworks, CycloneDX 1.7 + SARIF 2.1 |
+| ✅ | v2.0 — 10-module scanner, 13 compliance frameworks, CycloneDX 1.7 + SARIF 2.1 |
 | ✅ | GNN planner (synthetic τ 0.975; real-estate optimum E-09) + RL migration agent |
 | ✅ | Bank pilot end-to-end demo (`pilot/`) |
-| 🔄 | Base Sepolia deployment + public verification page |
+| ✅ | Base Sepolia deployment (8 of 11 registries live; 4 assets anchored) + public verification page at `/v` |
 | 🔄 | Independent security audit |
 | ⬜ | Multi-chain anchoring beyond Base |
 | ⬜ | ZK compliance proofs (private attestations) |
@@ -741,7 +768,7 @@ gantt
 Read this before trusting the stack with anything real:
 
 - **No independent audit** — contracts have never been reviewed by an external firm; treat them as reference implementations.
-- **No public deployment** — registry addresses default to a local anvil chain; Base Sepolia deployment is pending a funded key.
+- **Testnet deployment only** — 8 of the 11 UUPS registries are live on Base Sepolia (chain 84532), verified 2026-12-11 (all return bytecode; `assetCount()` = 4). Not deployed to mainnet; local-anvil addresses in `.env.example` are for development only.
 - **Relayer trust** — all gasless writes flow through a backend-held key; the timelock controller is currently administered by the deployer EOA.
 
 Found a security issue? Follow the [responsible-disclosure policy](SECURITY.md) — SLA: critical **48 h** / high **72 h**.

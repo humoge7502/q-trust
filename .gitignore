@@ -280,3 +280,7 @@ paper/*.out
 paper/*.bbl
 paper/main_v2_backup.tex
 paper/refs_backup.bib
+
+# --- DeFy'27 demo generated artifacts (never commit) ---
+hackathon/demo/out/
+hackathon/demo/estate/

@@ -16,10 +16,11 @@
  * same flat fields — with the per-operation states merged into those read-outs.
  */
 import { useState } from "react";
-import { apiPostJson, scanRepository } from "@/lib/api";
+import { apiPostJson, scanRepository, scanSnippet } from "@/lib/api";
 import { useApiOperation } from "@/hooks/use-api-operation";
 import {
   buildCbom,
+  buildOscalAssessmentResults,
   buildSarif,
   COMPLIANCE_FRAMEWORKS,
   DEMO_ESTATE,
@@ -57,9 +58,22 @@ export function useScannerState() {
    */
   const pathScanOp = useApiOperation<ScanResult>();
   const repoScanOp = useApiOperation<ScanResult>();
+  const snippetScanOp = useApiOperation<ScanResult>();
 
   /* ---- Public-repository scan state ---- */
   const [repoInput, setRepoInput] = useState("");
+
+  /* ---- Code snippet scan state ---- */
+  const [snippetFilename, setSnippetFilename] = useState("DeFiVaultBridge.sol");
+  const [snippetCode, setSnippetCode] = useState(
+    `// Sample hybrid Web3 bridge module — click "Scan snippet" to audit\n` +
+      `contract DeFiVaultBridge {\n` +
+      `  function verifyBridge(bytes32 msgHash, uint8 v, bytes32 r, bytes32 s) external pure returns (address) {\n` +
+      `    return ecrecover(msgHash, v, r, s); // ECDSA secp256k1 (Shor-vulnerable)\n` +
+      `  }\n` +
+      `  // Legacy settlement RSA-2048 envelope + target FIPS 203 ML-KEM-768 upgrade\n` +
+      `}`,
+  );
 
   /* ---- Risk state ---- */
   const riskOp = useApiOperation<ScoredFinding[]>();
@@ -93,7 +107,7 @@ export function useScannerState() {
 
   /* ---- Derived read-outs (the shape the panels consume) ---- */
 
-  const scanResult = pathScanOp.data ?? repoScanOp.data;
+  const scanResult = pathScanOp.data ?? repoScanOp.data ?? snippetScanOp.data;
   const evidenceLedger = evidenceCreateOp.data;
 
   /*
@@ -108,6 +122,7 @@ export function useScannerState() {
   const operatorEndpoint =
     pathScanOp.operatorEndpoint ??
     repoScanOp.operatorEndpoint ??
+    snippetScanOp.operatorEndpoint ??
     riskOp.operatorEndpoint ??
     complianceOp.operatorEndpoint ??
     roadmapOp.operatorEndpoint ??
@@ -119,6 +134,7 @@ export function useScannerState() {
   async function runScan() {
     if (!target.trim()) return;
     repoScanOp.setData(null);
+    snippetScanOp.setData(null);
     setExportError("");
     await pathScanOp.run(async () => {
       const data = await apiPostJson<{
@@ -145,6 +161,7 @@ export function useScannerState() {
   async function runRepoScan() {
     if (!repoInput.trim()) return;
     pathScanOp.setData(null);
+    snippetScanOp.setData(null);
     await repoScanOp.run(async () => {
       const data = await scanRepository<ScanFinding>({
         repo: repoInput.trim(),
@@ -160,6 +177,31 @@ export function useScannerState() {
         summary: summarizeFindings(findings),
         origin: "repo",
         filesScanned: data.filesScanned,
+      } satisfies ScanResult;
+    });
+  }
+
+  /** Scan a pasted code snippet directly in-process. */
+  async function runSnippetScan() {
+    if (!snippetCode.trim()) return;
+    pathScanOp.setData(null);
+    repoScanOp.setData(null);
+    setExportError("");
+    await snippetScanOp.run(async () => {
+      const data = await scanSnippet<ScanFinding>({
+        code: snippetCode,
+        filename: snippetFilename.trim() || "snippet.sol",
+      });
+      const findings = data.findings.map((finding) => normalizeFinding(finding, data.target));
+      return {
+        target: data.target,
+        scanType: data.scanType,
+        timestamp: data.timestamp,
+        findings,
+        summary: summarizeFindings(findings),
+        origin: "snippet",
+        filesScanned: 1,
+        detector: data.detector,
       } satisfies ScanResult;
     });
   }
@@ -286,6 +328,22 @@ export function useScannerState() {
     }
   }
 
+  function exportOscal() {
+    if (!scanResult) return;
+    setExportLoading("oscal");
+    try {
+      downloadBlob(
+        JSON.stringify(buildOscalAssessmentResults(scanResult, complianceOp.data), null, 2),
+        `oscal-assessment-${safeName(scanResult.target)}.json`,
+        "application/json",
+      );
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExportLoading(null);
+    }
+  }
+
   return {
     target,
     setTarget,
@@ -302,6 +360,12 @@ export function useScannerState() {
     setRepoInput,
     repoLoading: repoScanOp.loading,
     repoError: repoScanOp.error,
+    snippetFilename,
+    setSnippetFilename,
+    snippetCode,
+    setSnippetCode,
+    snippetLoading: snippetScanOp.loading,
+    snippetError: snippetScanOp.error,
     riskScores: riskOp.data ?? [],
     riskLoading: riskOp.loading,
     riskError: riskOp.error,
@@ -328,6 +392,7 @@ export function useScannerState() {
     operatorEndpoint,
     runScan,
     runRepoScan,
+    runSnippetScan,
     fetchRiskScores,
     fetchCompliance,
     fetchRoadmap,
@@ -335,6 +400,7 @@ export function useScannerState() {
     verifyLedger,
     exportCbom,
     exportSarif,
+    exportOscal,
     exportJson,
   };
 }

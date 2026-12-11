@@ -1,0 +1,60 @@
+==============================================================================
+UNIT ECONOMICS  (assumptions: COGS 12% + infra 3%, 1 deal/SE-month,
+                 marketing $8k/deal, 3-year tenure)
+==============================================================================
+tier                              ACV    GM%        CAC         LTV  LTV/CAC   payback
+Validity Report (mid)      $   27,500    85% $   20,500 $    70,125      3.4x     10.5mo
+Certification (low)        $   60,000    85% $   20,500 $   153,000      7.5x      4.8mo
+Certification (mid)        $  155,000    85% $   20,500 $   395,250     19.3x      1.9mo
+Certification (high)       $  250,000    85% $   20,500 $   637,500     31.1x      1.2mo
+OEM (floor)                $  250,000    85% $   20,500 $   637,500     31.1x      1.2mo
+
+==============================================================================
+PATH TO ARR  (certification at mid ACV, blended with reports)
+==============================================================================
+blended ACV per new logo (cert + 35% report attach): $164,625
+
+  ARR target  logos needed  cumulative gross profit
+$  1,000,000             6 $              2,550,000
+$  5,000,000            30 $             12,750,000
+$ 20,000,000           121 $             51,000,000
+
+==============================================================================
+SENSITIVITY — the result is dominated by ONE assumption
+==============================================================================
+Everything above assumes 1 closed deal per solutions-engineer month.
+That is the optimistic end for enterprise assurance. Four times worse
+(one deal per four months) degrades the ratios but leaves them healthy:
+
+ deals/SE-month         CAC   payback   LTV/CAC (mid cert)
+           0.25 $    58,000      5.3mo                 6.8x
+           0.50 $    33,000      3.0mo                12.0x
+           1.00 $    20,500      1.9mo                19.3x
+           2.00 $    14,250      1.3mo                27.7x
+
+Read this honestly: unit economics are NOT the binding constraint.
+Even at one closed deal per four solutions-engineer months — four
+times worse than the base case — payback is ~5 months and LTV/CAC
+~7x. The ratio stays high because ACV is high and COGS is 15%, not
+because the assumptions are flattering.
+
+The binding constraint is demand, not margin: there are zero paying
+customers today, and a published price is a hypothesis until someone
+pays it. A judge should hold us to that, and the first design partner
+is the experiment that resolves it.
+==============================================================================
+Scanner, planner, CBOM, verification: OSS, MIT, already written.
+Marginal infra per certification (anchor + verification + storage):
+  ~$40-120/yr at 1,000 issuances — i.e. <0.2% of ACV.
+The only real variable cost is expert labelling, and the tie-aware
+scheduler is measured to cut it 24-42% (E-09/E-12). Margin therefore
+improves with scale rather than degrading.
+
+==============================================================================
+READING
+==============================================================================
+Certification clears the standard bar (LTV/CAC > 3x, payback < 18
+months) across the entire published price band, including its low
+end ($60k: 7.5x, 4.8 months). The Validity Report is deliberately not
+a profit centre — it is the paid wedge that produces the reference
+needed to sell certification, and at 3.4x it still pays for itself.

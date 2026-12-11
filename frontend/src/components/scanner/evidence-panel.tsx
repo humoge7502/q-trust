@@ -8,6 +8,7 @@
  * the empty state. State arrives from useScannerState via the dashboard shell.
  * No behaviour change.
  */
+import Link from "next/link";
 import * as Tabs from "@radix-ui/react-tabs";
 import { XCircleIcon, ShieldCheckIcon } from "@/app/icons";
 import { Button } from "@/components/ui/button";
@@ -35,17 +36,25 @@ export function EvidencePanel({ state }: { state: ScannerState }) {
       <Panel
         index="05 / proof"
         title="Evidence Record"
-        copy="POST /v1/evidence/create then /v1/evidence/verify. Records are created per request — the backend does not persist them."
+        copy="POST /v1/evidence/create then /v1/evidence/verify — appends to the shared SHA-256 hash chain."
         aside={
-          <Button
-            onClick={() => void createEvidence()}
-            disabled={evidenceLoading || !scanResult}
-            size="sm"
-            className="rounded-lg bg-qtrust-600 px-4 text-white hover:bg-qtrust-700"
-          >
-            {evidenceLoading && <Spinner />}
-            {!scanResult ? "Run a scan first" : evidenceLoading ? "Creating…" : "Create evidence record"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/ledger"
+              className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition hover:border-qtrust-600 hover:text-qtrust-600"
+            >
+              View trust ledger
+            </Link>
+            <Button
+              onClick={() => void createEvidence()}
+              disabled={evidenceLoading || !scanResult}
+              size="sm"
+              className="rounded-lg bg-qtrust-600 px-4 text-white hover:bg-qtrust-700"
+            >
+              {evidenceLoading && <Spinner />}
+              {!scanResult ? "Run a scan first" : evidenceLoading ? "Creating…" : "Create evidence record"}
+            </Button>
+          </div>
         }
       >
         {evidenceError && <p className="text-xs text-danger">{evidenceError}</p>}

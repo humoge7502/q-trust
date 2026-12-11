@@ -92,3 +92,24 @@ test.describe("pricing page a11y", () => {
     await expect(page.locator("details").first()).toHaveAttribute("open", "");
   });
 });
+
+test.describe("trust ledger page a11y", () => {
+  test("/ledger has no critical or serious wcag2a/wcag2aa/best-practice violations", async ({ page }) => {
+    const response = await page.goto("/ledger");
+    expect(response, "no response from /ledger").not.toBeNull();
+    expect(response!.status(), "server error on /ledger").toBeLessThan(500);
+
+    const violations = await auditPage(page);
+    expect(seriousViolations(violations)).toEqual([]);
+  });
+
+  test("/passport and /pqc-lab have no critical or serious wcag2a/wcag2aa/best-practice violations", async ({ page }) => {
+    for (const path of ["/passport", "/pqc-lab"]) {
+      const response = await page.goto(path);
+      expect(response, `no response from ${path}`).not.toBeNull();
+      expect(response!.status(), `server error on ${path}`).toBeLessThan(500);
+      const violations = await auditPage(page);
+      expect(seriousViolations(violations)).toEqual([]);
+    }
+  });
+});

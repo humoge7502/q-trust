@@ -143,12 +143,14 @@ def verify_bundle(
     *,
     now: datetime | None = None,
     trust_anchor_did: str | None = None,
+    trust_anchor_dids: list[str] | None = None,
 ) -> BundleVerification:
     """Verify a certification bundle without network access.
 
-    ``trust_anchor_did`` pins the expected issuer — pass the backend's did:key
-    when the bundle is used for an admission decision, so a bundle signed by a
-    different (valid) key cannot be substituted.
+    ``trust_anchor_did`` or ``trust_anchor_dids`` pins the expected issuer(s) —
+    pass the backend's did:key (or active rotation window DIDs) when the bundle
+    is used for an admission decision, so a bundle signed by a different (valid)
+    key cannot be substituted.
     """
     moment = now or datetime.now(timezone.utc)
     if moment.tzinfo is None:
@@ -221,12 +223,19 @@ def verify_bundle(
     result.checked.merkle = merkle_ok
 
     # 3. Signature
+    pinned_dids: list[str] | None = None
+    if trust_anchor_did is not None or trust_anchor_dids is not None:
+        pinned_dids = [
+            *([trust_anchor_did] if trust_anchor_did is not None else []),
+            *(trust_anchor_dids if trust_anchor_dids is not None else []),
+        ]
+
     signature_ok = False
     if proof.get("type") != "Ed25519Signature2020":
         result.reasons.append(f"unsupported proof type: {proof.get('type')!r}")
     elif not isinstance(proof.get("verificationMethod"), str):
         result.reasons.append("proof has no verificationMethod")
-    elif trust_anchor_did is not None and raw.get("issuer") != trust_anchor_did:
+    elif pinned_dids is not None and raw.get("issuer") not in pinned_dids:
         result.reasons.append("issuer does not match the pinned trust anchor")
     else:
         issuer = raw.get("issuer")
@@ -275,9 +284,15 @@ def verify_bundle_file(
     *,
     now: datetime | None = None,
     trust_anchor_did: str | None = None,
+    trust_anchor_dids: list[str] | None = None,
 ) -> BundleVerification:
     with open(path, "r", encoding="utf-8") as fh:
-        return verify_bundle(json.load(fh), now=now, trust_anchor_did=trust_anchor_did)
+        return verify_bundle(
+            json.load(fh),
+            now=now,
+            trust_anchor_did=trust_anchor_did,
+            trust_anchor_dids=trust_anchor_dids,
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover - thin CLI wrapper

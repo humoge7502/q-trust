@@ -5,12 +5,12 @@ outline: [2, 3]
 
 # Installation
 
-Q-Trust ships as a monorepo with two packaged Python components. The PyPI
-packages are pending publication (verified 404 on the PyPI API, 2026-09-03),
-so install from a checkout for now; clone the monorepo to change Q-Trust
+Q-Trust ships as a monorepo with two packaged Python components, both live on
+PyPI: `qtrust-inspector` 2.2.0 and `qtrust-sdk` 2.3.0 (verified 2026-12-11).
+`pip install` is enough to use them; clone the monorepo to change Q-Trust
 itself.
 
-## From source (required until PyPI publication)
+## From source
 
 ```bash
 git clone https://github.com/humoge7502/q-trust && cd q-trust

@@ -49,6 +49,7 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
       policy?: string;
       validity_days?: number;
       evidence_limit?: number;
+      redacted?: boolean;
     };
 
     if (!body?.org || !isValidAddress(body.org)) {
@@ -70,6 +71,7 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
         policy: body.policy,
         validity_days: body.validity_days,
         evidence_limit: body.evidence_limit,
+        ...(body.redacted !== undefined ? { redacted: body.redacted === true } : {}),
       });
       return bundle;
     } catch (err) {
@@ -101,6 +103,7 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
       bundle?: unknown;
       check_chain?: boolean;
       trust_anchor_did?: unknown;
+      trust_anchor_dids?: unknown;
     };
     if (!body?.bundle || typeof body.bundle !== "object") {
       return reply.status(400).send({
@@ -117,10 +120,24 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
         code: "invalid_trust_anchor",
       });
     }
+    if (
+      body.trust_anchor_dids !== undefined &&
+      (!Array.isArray(body.trust_anchor_dids) ||
+        body.trust_anchor_dids.length > 32 ||
+        body.trust_anchor_dids.some((d) => typeof d !== "string" || d.length === 0 || d.length > 512))
+    ) {
+      return reply.status(400).send({
+        error: "trust_anchor_dids must be an array of up to 32 DID strings (max 512 chars each)",
+        code: "invalid_trust_anchor",
+      });
+    }
     const result = await verifyCertificationBundle(body.bundle, {
       check_chain: body.check_chain === true,
       ...(typeof body.trust_anchor_did === "string"
         ? { trust_anchor_did: body.trust_anchor_did }
+        : {}),
+      ...(Array.isArray(body.trust_anchor_dids)
+        ? { trust_anchor_dids: body.trust_anchor_dids }
         : {}),
     });
     return result;

@@ -14,6 +14,7 @@ import { ArrowRightIcon } from "@/app/icons";
 import { JsonLd } from "@/components/json-ld";
 import { CodeBlock } from "@/components/ui/code-block";
 import { VerifyForm } from "@/components/verify-form.client";
+import { TxVerifier } from "@/components/tx-verifier.client";
 import { parseAssetId } from "@/lib/config";
 
 export const metadata: Metadata = {
@@ -39,12 +40,13 @@ const EXPLAINER = [
 ];
 
 interface Props {
-  searchParams: Promise<{ assetId?: string | string[] }>;
+  searchParams: Promise<{ assetId?: string | string[]; tx?: string | string[] }>;
 }
 
 export default async function VerifyIndexPage({ searchParams }: Props) {
   const params = await searchParams;
   const raw = Array.isArray(params.assetId) ? params.assetId[0] : params.assetId;
+  const txParam = Array.isArray(params.tx) ? params.tx[0] : params.tx;
   let resolved: string | null = null;
   if (raw) {
     try {
@@ -88,6 +90,13 @@ export default async function VerifyIndexPage({ searchParams }: Props) {
           ) : null}
         </div>
 
+        <section aria-labelledby="tx-verify-heading" className="mt-10">
+          <h2 id="tx-verify-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em] text-foreground">
+            Or inspect a Base Sepolia transaction hash directly
+          </h2>
+          <TxVerifier initialHash={typeof txParam === "string" ? txParam : ""} />
+        </section>
+
         <dl className="mt-10 grid border-t border-border sm:grid-cols-3">
           {EXPLAINER.map((item, index) => (
             <div
@@ -124,6 +133,20 @@ export default async function VerifyIndexPage({ searchParams }: Props) {
               className="inline-flex items-center gap-2 text-foreground underline decoration-border underline-offset-8 transition hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground"
             >
               Start your own scan
+              <ArrowRightIcon className="h-4 w-4" aria-hidden="true" />
+            </Link>
+            <Link
+              href="/passport"
+              className="inline-flex items-center gap-2 text-muted-foreground underline decoration-border underline-offset-8 transition hover:text-foreground hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground"
+            >
+              Quantum Readiness Passport
+              <ArrowRightIcon className="h-4 w-4" aria-hidden="true" />
+            </Link>
+            <Link
+              href="/pqc-lab"
+              className="inline-flex items-center gap-2 text-muted-foreground underline decoration-border underline-offset-8 transition hover:text-foreground hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground"
+            >
+              PQC verification lab
               <ArrowRightIcon className="h-4 w-4" aria-hidden="true" />
             </Link>
             <Link

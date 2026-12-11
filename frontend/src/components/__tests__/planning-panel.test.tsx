@@ -93,4 +93,57 @@ describe("PlanningPanel", () => {
     );
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
+
+  it("renders the Pareto frontier and per-asset why attribution via /v1/plan/objective", async () => {
+    const objectiveResponse = {
+      objective: "quantum-risk-days (QRD)",
+      sim_spec_version: "qrd-sim/1.0",
+      honesty_note: "Simulation-grounded ordering.",
+      n_assets: 4,
+      qrd_optimal: 12.5,
+      plans: [
+        {
+          strategy: "outcome_optimal",
+          description: "exact DP",
+          total_qrd: 12.5,
+          qrd_ratio_vs_optimal: 1.0,
+          makespan_days: 3.5,
+          schedule: [
+            {
+              rank: 1,
+              asset_id: "asset-0001",
+              algorithm: "RSA-2048",
+              duration_days: 1.5,
+              completion_day: 1.5,
+              exposure_weight: 4.0,
+              why: { qrd_share: 0.48, smith_ratio: 2.67, unlocks: 0, neighbor_swap_delta_qrd: 1.2 },
+            },
+          ],
+        },
+        {
+          strategy: "doctrine_formula",
+          description: "heuristic",
+          total_qrd: 15.0,
+          qrd_ratio_vs_optimal: 1.2,
+          makespan_days: 3.5,
+          schedule: [],
+        },
+      ],
+      pareto_frontier: [
+        { parallel_tracks: 1, makespan_days: 3.5, total_qrd: 12.5, estimated_cost_usd: 5250, qrd_reduction_pct: 0 },
+        { parallel_tracks: 2, makespan_days: 2.0, total_qrd: 8.5, estimated_cost_usd: 5670, qrd_reduction_pct: 32 },
+      ],
+    };
+
+    const fetchMock = mockFetch(200, objectiveResponse);
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<PlanningPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Pareto & outcome plan" }));
+
+    await waitFor(() => expect(screen.getByTestId("objective-pareto-result")).toBeInTheDocument());
+    expect(screen.getByText(/16\.7% less QRD vs doctrine/)).toBeInTheDocument();
+    expect(screen.getByText(/2× teams/)).toBeInTheDocument();
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/v1/plan/objective");
+  });
 });

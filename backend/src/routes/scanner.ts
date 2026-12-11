@@ -7,6 +7,7 @@ import { Type } from "@sinclair/typebox";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
 import { RepoScanError, scanGithubRepo } from "../services/repo-scan.js";
+import { MAX_SNIPPET_BYTES, scanCodeSnippet } from "../services/snippet-scan.js";
 import {
   computeIntegrityHash,
   evidenceStore,
@@ -24,6 +25,8 @@ import {
   ScanFullRequestSchema,
   ScanRepoRequestSchema,
   ScanRepoResponseSchema,
+  ScanSnippetRequestSchema,
+  ScanSnippetResponseSchema,
   ScanResponseSchema,
   ErrorResponseSchema,
   RiskScoreSchema,
@@ -525,6 +528,37 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
   });
 
+  app.post("/v1/scan/snippet", {
+    preHandler: requireApiKey,
+    config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+    schema: {
+      body: ScanSnippetRequestSchema,
+      response: {
+        200: ScanSnippetResponseSchema,
+        400: ErrorResponseSchema,
+        413: ErrorResponseSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const { code, filename, language } = request.body as {
+      code: string;
+      filename?: string;
+      language?: string;
+    };
+    if (Buffer.byteLength(code, "utf8") > MAX_SNIPPET_BYTES) {
+      reply.code(413);
+      return { error: `code snippet exceeds ${MAX_SNIPPET_BYTES} byte limit` };
+    }
+    const result = scanCodeSnippet({ code, filename, language });
+    await recordScan(request.log, {
+      targetHash: hashScanTarget(result.target),
+      type: "snippet",
+      timestamp: result.timestamp,
+      count: result.findings.length,
+    });
+    return result;
+  });
+
   app.post("/v1/risk/score", {
     schema: { body: RiskScoreSchema, response: { 200: ScoredFindingsResponseSchema } },
   }, async (request) => {
@@ -708,6 +742,33 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
 
     return { valid: true, expectedHash: recomputed, providedHash: ledger.integrityHash, chainLength: entries.length };
+  });
+
+  app.get("/v1/evidence/ledger", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
+    const query = request.query as { limit?: string };
+    const parsedLimit = Number.parseInt(query.limit ?? "50", 10);
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : 50;
+    try {
+      const entries = await evidenceStore.list();
+      const check = verifyChain(entries);
+      return {
+        mode: evidenceStore.mode,
+        valid: check.valid,
+        reason: check.reason ?? null,
+        failedIndex: check.failedIndex ?? null,
+        chainLength: entries.length,
+        entries: entries.slice(-limit).reverse(),
+        timestamp: new Date().toISOString(),
+      };
+    } catch (err) {
+      request.log.error({ err }, "evidence ledger list failed");
+      return reply.code(503).send({
+        error: "evidence ledger storage is unavailable",
+        code: "evidence_store_unavailable",
+      });
+    }
   });
 
   app.post("/v1/roadmap/generate", {

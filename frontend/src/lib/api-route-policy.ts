@@ -116,6 +116,11 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   // Which key the platform currently signs with — public so an auditor can pin
   // a trust anchor before a bundle ever arrives (see docs/runbook).
   { prefix: "/v1/certify/issuer", methods: GET, routeClass: "public-read" },
+  { prefix: "/v1/evidence/ledger", methods: GET, routeClass: "public-read" },
+  { prefix: "/v1/trust-ledger", methods: GET, routeClass: "public-read" },
+  { prefix: "/v1/tx/", methods: GET, routeClass: "public-read" },
+  { prefix: "/v1/passport/", methods: GET, routeClass: "public-read" },
+  { prefix: "/v1/pqc/benchmark", methods: GET, routeClass: "public-read" },
 
   // ---- Stateless compute (no writes, no filesystem) ----
   { prefix: "/v1/evaluate", methods: POST, routeClass: "public-compute" },
@@ -145,6 +150,10 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   // no plan data. POST stays on the compute class for planning itself.
   { prefix: "/v1/planner/health", methods: GET, routeClass: "public-read" },
   { prefix: "/v1/plans", methods: POST, routeClass: "public-compute" },
+  { prefix: "/v1/plan/objective", methods: POST, routeClass: "public-compute" },
+  { prefix: "/v1/passport", methods: POST, routeClass: "public-compute" },
+  { prefix: "/v1/pqc/verify", methods: POST, routeClass: "public-compute" },
+  { prefix: "/v1/advise", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/gpu/", methods: GET_POST, routeClass: "public-compute" },
 
   // ---- Operator surface: requires the caller's own API key ----
