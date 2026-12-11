@@ -35,7 +35,7 @@ Judges comparing the repo, the Hugging Face model card and the deck have found t
 | Evaluation split | repo-disjoint v4 split, pinned digest, **0 % train/eval path overlap**; 1,779 unique paths after de-duplication |
 | Clean result | **F1 0.9205** de-duplicated (P 0.9264 / R 0.9146) · **0.9235** native · 0.9167–0.9223 across de-dup policies |
 | Artifacts | `qtrust_ai/artifacts/training_report_v4.json` · `eval_dedup_v4.json` · `ensemble_scores_v4_{pinned,native}.json` (E-14/E-15/E-16) |
-| **Not quoted anywhere** | **F1 0.9525** — no threshold on the shipped weights reaches it; **F1 0.9395** — v1, whose eval set was 87.6 % paths it had trained on. Both are retracted and survive only as history in `paper/REANALYSIS.md` and `/research` |
+| **Not quoted anywhere** | Not reproduced, so never a result: **F1 0.9525** (no threshold on the shipped weights reaches it). Also retracted: **F1 0.9395** — v1, whose eval set was 87.6 % paths it had trained on. Both survive only as history in `paper/REANALYSIS.md` and `/research` |
 
 The planner is a separate claim and stays separate: τ_b **0.7168** against the doctrine's **0.7210** is a **tie, not an improvement** (0 wins / 41 ties / 1 loss), while the outcome-objective re-baseline (ratio 1.0000 vs 1.0473, p = 1.7e-08) is the planner claim that does hold. Do not merge the two into one "performance" line.
 

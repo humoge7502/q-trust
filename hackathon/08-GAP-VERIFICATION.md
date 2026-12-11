@@ -99,8 +99,8 @@ transaction (`RevocationAnchor` Merkle root), so the demo cannot overclaim.
 - **Model claims reconciled** — `01-ROUND1-SUBMISSION.md` gains a
 "Model of record" table naming the checkpoint the public demo actually loads
 (`KRISHNAPURI/q-trust-crypto-detector`, gate 0.50, 256 tokens), the split, the
-artifacts, and the two retracted values (0.9525 and the 87.6 %-leaked v1
-0.9395) that must not be quoted. `docs-v2/index.md` also claimed "7 frameworks
+artifacts, and the two values that are not reproduced — 0.9525 and the
+87.6 %-leaked v1 0.9395 — which must not be quoted. `docs-v2/index.md` also claimed "7 frameworks
 scored out of the box"; it now says 13 / 59 rules, matching what the evaluators
 count.
 
