@@ -19,22 +19,47 @@ jobs:
         with:
           ref: main
 
-      - name: Refresh Vercel access token (CLI token expired 2026-11-06)
+      # Prefer a long-lived account token. The refresh-token flow below is a
+      # fallback: Vercel rotates refresh tokens on use, so that path only works
+      # once per stored value — the 2026-11-08 run consumed the stored one and
+      # every run after it failed with HTTP 400 before reaching the deploy.
+      - name: Resolve Vercel access token
         env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_REFRESH_TOKEN: ${{ secrets.VERCEL_REFRESH_TOKEN }}
         run: |
           set -euo pipefail
+
+          if [ -n "${VERCEL_TOKEN:-}" ]; then
+            CODE=$(curl -sS -o /tmp/whoami.json -w '%{http_code}' \
+              -H "Authorization: Bearer $VERCEL_TOKEN" https://api.vercel.com/v2/user || echo 000)
+            if [ "$CODE" = "200" ]; then
+              WHO=$(node -e "const j=require('/tmp/whoami.json');console.log(j.user?.username ?? 'unknown')" || echo unknown)
+              echo "::add-mask::$VERCEL_TOKEN"
+              echo "::notice::using static VERCEL_TOKEN (account: $WHO)"
+              echo "VERCEL_ACCESS_TOKEN=$VERCEL_TOKEN" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::warning::VERCEL_TOKEN rejected (HTTP $CODE) — falling back to the refresh-token flow"
+          else
+            echo "::warning::no VERCEL_TOKEN secret set — falling back to the refresh-token flow"
+          fi
+
           # Same flow the vercel CLI uses (dist/chunks: refreshTokenRequest):
           # OIDC discovery on vercel.com, then a refresh_token grant against
           # the discovered token_endpoint with the CLI's public client_id.
+          if [ -z "${VERCEL_REFRESH_TOKEN:-}" ]; then
+            echo "::error::no usable Vercel credential. Create a token at https://vercel.com/account/settings/tokens and set it as the VERCEL_TOKEN repo secret."
+            exit 2
+          fi
           TOKEN_EP=$(curl -fsSL https://vercel.com/.well-known/openid-configuration \
-            | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const j=JSON.parse(d);if(!j.token_endpoint)throw new Error('no token_endpoint in discovery');console.log(j.token_endpoint)})")
-          RESP=$(curl -fsS -X POST "$TOKEN_EP" \
+            | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const j=JSON.parse(d);if(!j.token_endpoint)throw new Error('no token_endpoint in discovery');console.log(j.token_endpoint)})") || { echo "::error::OIDC discovery failed"; exit 2; }
+          RESP=$(curl -sS -X POST "$TOKEN_EP" \
             -H "Content-Type: application/x-www-form-urlencoded" \
             --data-urlencode "client_id=cl_HYyOPBNtFMfHhaUn9L4QPfTZz6TP47bp" \
             --data-urlencode "grant_type=refresh_token" \
             --data-urlencode "refresh_token=$VERCEL_REFRESH_TOKEN") || { echo "::error::refresh request failed (invalid/expired refresh token)"; exit 2; }
-          NEW=$(node -e "const j=JSON.parse(process.argv[1]);if(!j.access_token){console.error('REFRESH FAILED:',JSON.stringify(j).slice(0,300));process.exit(3)}console.log(j.access_token)" "$RESP")
+          NEW=$(node -e "const j=JSON.parse(process.argv[1]);if(!j.access_token){console.error('REFRESH FAILED:',JSON.stringify(j).slice(0,300));process.exit(3)}console.log(j.access_token)" "$RESP") || { echo "::error::refresh token rejected. Create a token at https://vercel.com/account/settings/tokens and set it as the VERCEL_TOKEN repo secret."; exit 2; }
           echo "::add-mask::$NEW"
           echo "VERCEL_ACCESS_TOKEN=$NEW" >> "$GITHUB_ENV"
 
