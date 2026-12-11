@@ -104,6 +104,18 @@ artifacts, and the two values that are not reproduced — 0.9525 and the
 scored out of the box"; it now says 13 / 59 rules, matching what the evaluators
 count.
 
+- **The demo now reproduces from a clean checkout** (PR #181). `run_pqc.py`
+imported `qtrust_inspector.passport` and `qtrust_inspector.pqc`, and
+`run_demo.py` needed `calculate_migration_priority()`, none of which had ever
+been committed — they existed only in one uncommitted work tree, so the command
+the README gives a judge failed at import everywhere else. The modules, their
+tests and the documented `inspector[pqc]` extra are now on `main`, and a static
+test fails the build if a demo script references a name the package lacks.
+Verified by exporting `main` to an empty directory and running
+`build_estate.py && run_demo.py && run_pqc.py` there: all three exit 0 with the
+same numbers this file quotes (NIST 61.5 %, CNSA 0/60, 5/5 checks, tamper
+rejected).
+
 Still user-only, still blocking a live submission:
 
 - **Vercel redeploy from `main`** by the owning team account — until then
