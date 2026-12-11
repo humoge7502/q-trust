@@ -3,7 +3,7 @@
 Everything needed to enter **DeFy'27** (24-hour Web3 hackathon, VIT Chennai, 9–10 Jan 2027)
 and to win the room when you get there.
 
-**Track:** TRK-02 Public Goods
+**Track:** TRK-02 Public Goods — **frozen 2026-12-12**; the DeFy'27 rules lock the track for Round 2
 **One line:** *Certificate Transparency for the post-quantum transition.*
 
 ---

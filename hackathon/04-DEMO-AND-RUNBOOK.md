@@ -114,6 +114,27 @@ Show the `valid = False` line.
 > that makes the claim checkable. A PDF can't do that. A database row can't do
 > that."
 
+### If a judge asks to see revocation (30s, optional)
+
+Revocation is the one claim most likely to be probed, because a signed report
+that can never be withdrawn is worse than a PDF. Answer in two parts, and keep
+them separate:
+
+> "Offline, the passport carries its own revocation status inside the signed
+> body — flip it and verification fails closed, exactly like the tamper test."
+
+> "On-chain, the `RevocationAnchor` registry is deployed on Base Sepolia
+> (`0x2bb1…974f`). An issuer publishes a signed Merkle root of revoked
+> attestations; updating it is an on-chain transaction, so it costs gas and
+> cannot be done offline in front of you. That is the point — once a root is
+> published, re-publishing a root that *un*-revokes it is a visible, dated
+> transaction on Basescan, not a silent database edit."
+
+Do **not** claim the on-chain revocation path was exercised live unless it was.
+If pushed, open the registry on Basescan: the deployed code and the current
+revocation roots are public on-chain values, which is the evidence that matters
+— but check the page before you promise what it shows.
+
 ### 4:05 — Open the certificate (30s)
 
 Switch to the browser tab with `evidence.html`.
