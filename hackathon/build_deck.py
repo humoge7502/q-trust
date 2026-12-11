@@ -15,7 +15,7 @@ from pathlib import Path
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
-from pptx.util import Emu, Inches, Pt
+from pptx.util import Inches, Pt
 
 OUT = Path(__file__).resolve().parent / "Q-Trust-DeFy27-Pitch.pptx"
 
@@ -559,7 +559,6 @@ def s09b_economics(prs):
         ("1.9 mo", "CAC payback", "still 5.3 mo at 4x worse sales", ACCENT),
         ("6", "logos to $1M ARR", "at $164k blended ACV", VIOLET),
     ]
-    x = M
     bw = (CW - Inches(0.5)) / 3
     for i, (big, label, sub, col) in enumerate(stats):
         bx = M + i * (bw + Inches(0.25))

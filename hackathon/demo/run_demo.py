@@ -28,7 +28,7 @@ import json
 import secrets
 import sys
 import webbrowser
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -409,8 +409,7 @@ def main() -> int:
 
 def render_html(bundle, scored, compliance, roadmap, estate, verification, tampered) -> str:
     leaves = bundle["evidence"]["leaves"]
-    assets = [l["record"] for l in leaves if l["kind"] == "asset"]
-    audit = next((l["record"] for l in leaves if l["kind"] == "audit"), {})
+    assets = [leaf["record"] for leaf in leaves if leaf["kind"] == "asset"]
 
     level_color = {
         "CRITICAL": "#ef4444",
