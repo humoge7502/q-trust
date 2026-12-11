@@ -28,6 +28,12 @@ console = Console()
 mcp_app = typer.Typer(help="MCP server for AI coding agents")
 app.add_typer(mcp_app, name="mcp")
 
+pqc_app = typer.Typer(help="Post-quantum algorithm verification lab (FIPS 203/204/205)")
+app.add_typer(pqc_app, name="pqc")
+
+passport_app = typer.Typer(help="Quantum Readiness Passport: build, sign, verify")
+app.add_typer(passport_app, name="passport")
+
 def _load_sdk() -> tuple[object | None, object | None]:
     """Load the SDK without letting the repository ML package shadow it."""
     try:
@@ -96,7 +102,7 @@ def host(
     ports: str = typer.Option("443,8443,22", "--ports", "-p"),
     output: Optional[Path] = typer.Option(None, "--output", "-o"),
     risk: bool = typer.Option(True, "--risk/--no-risk", help="Include risk scoring"),
-    compliance: Optional[str] = typer.Option(None, "--compliance", "-c", help="Comma-separated frameworks: nist,cnsa,fips,nis2,fisma,fedramp,cmmc"),
+    compliance: Optional[str] = typer.Option(None, "--compliance", "-c", help="Comma-separated frameworks: nist,cnsa,fips,nis2,fisma,fedramp,cmmc,pci,bsi,ncsc,asd,dora,hipaa (13 total)"),
     cyclonedx: Optional[Path] = typer.Option(None, "--cyclonedx", help="Export CycloneDX 1.7 CBOM"),
     sarif_out: Optional[Path] = typer.Option(None, "--sarif", help="Export SARIF 2.1 for GitHub"),
     register: bool = typer.Option(False, "--register"),
@@ -474,6 +480,378 @@ def evidence_verify(
     else:
         console.print("[bold red]LEDGER INVALID[/bold red] -- hash chain verification failed")
         raise typer.Exit(1)
+
+
+@pqc_app.command("list")
+def pqc_list():
+    """Show the standards table and which rows this machine can execute."""
+    from .pqc import list_algorithms
+
+    table = Table(title="Post-quantum algorithms (FIPS 203 / 204 / 205)")
+    for column in ("Algorithm", "Standard", "Level", "Public key", "Ciphertext/sig", "Runnable"):
+        table.add_column(column, justify="right" if column not in ("Algorithm", "Standard") else "left")
+    for row in list_algorithms():
+        table.add_row(
+            row["name"],
+            row["standard"],
+            str(row["security_level"]),
+            f'{row["public_key_bytes"]:,} B',
+            f'{row["artifact_bytes"]:,} B',
+            "[green]yes[/green]" if row["available"] else "[yellow]no backend[/yellow]",
+        )
+    console.print(table)
+
+
+def _render_measurements(rows: list[dict], title: str) -> None:
+    table = Table(title=title)
+    for column in ("Algorithm", "Standard", "Keygen ms", "Sign / encaps ms", "Verify ms",
+                   "Signature / ciphertext", "Checks"):
+        table.add_column(
+            column,
+            justify="right" if "ms" in column or "Signature" in column else "left",
+            no_wrap=column in ("Checks", "Signature / ciphertext"),
+        )
+    for row in rows:
+        checks = []
+        if row["roundtrip_ok"]:
+            checks.append("roundtrip")
+        else:
+            checks.append("[red]roundtrip FAILED[/red]")
+        if row["tamper_rejected"]:
+            checks.append("tamper")
+        else:
+            checks.append("[red]tamper ACCEPTED[/red]")
+        if row["wrong_key_rejected"]:
+            checks.append("wrong-key")
+        else:
+            checks.append("[red]wrong-key ACCEPTED[/red]")
+        if row["spec_conformant"] is True:
+            checks.append("FIPS sizes")
+        elif row["spec_conformant"] is False:
+            checks.append("[red]size mismatch[/red]")
+        table.add_row(
+            row["algorithm"],
+            row["standard"],
+            f'{row["keygen_ms"]:.2f}',
+            f'{row["operate_ms"]:.2f}',
+            f'{row["verify_ms"]:.2f}',
+            f'{row["artifact_bytes"]:,} B',
+            " ".join(checks),
+        )
+    console.print(table)
+
+
+@pqc_app.command("bench")
+def pqc_bench(
+    algorithm: str = typer.Argument(..., help="e.g. ML-KEM-768, ML-DSA-65, SLH-DSA-SHA2-128s"),
+    iterations: int = typer.Option(20, "--iterations", "-n", help="Samples per operation"),
+    output: Optional[Path] = typer.Option(None, "--output", "-o"),
+):
+    """Measure one algorithm: real keygen/sign/verify, sizes, forgery rejection."""
+    from .pqc import BackendUnavailable, benchmark_algorithm
+
+    try:
+        measurement = benchmark_algorithm(algorithm, iterations)
+    except BackendUnavailable as exc:
+        console.print(f"[bold red]No post-quantum backend[/bold red] -- {exc}")
+        raise typer.Exit(2)
+    _render_measurements([measurement.to_dict()], f"{algorithm} ({measurement.standard})")
+    if output:
+        output.write_text(json.dumps(measurement.to_dict(), indent=2))
+        console.print(f"[green]Measurement written to {output}[/green]")
+
+
+@pqc_app.command("demo")
+def pqc_demo(
+    algorithm: Optional[str] = typer.Option(
+        None, "--algorithm", "-a", help="Comma-separated; defaults to the recommended set"
+    ),
+    iterations: int = typer.Option(20, "--iterations", "-n"),
+    output: Path = typer.Option(Path("pqc-transition.json"), "--output", "-o"),
+    no_classical: bool = typer.Option(False, "--no-classical", help="Skip the RSA/ECDSA baseline"),
+):
+    """Execute a classical-to-post-quantum transition and record the evidence."""
+    from .pqc import BackendUnavailable, run_transition, verify_record
+
+    chosen = tuple(a.strip() for a in algorithm.split(",") if a.strip()) if algorithm else None
+    try:
+        record = run_transition(chosen, iterations, include_classical=not no_classical)
+    except BackendUnavailable as exc:
+        console.print(f"[bold red]No post-quantum backend[/bold red] -- {exc}")
+        console.print("Install one with: [bold]pip install 'qtrust-inspector[pqc]'[/bold]")
+        raise typer.Exit(2)
+
+    console.print(
+        f"[bold]Transition measurement[/bold] via {record.backend['name']} "
+        f"{record.backend['version']}"
+    )
+    if record.classical:
+        _render_measurements(record.classical, "Classical baseline (quantum-vulnerable)")
+    _render_measurements(record.post_quantum, "Post-quantum candidates")
+
+    summary = record.summary
+    comparison = summary.get("signature_comparison")
+    if comparison and "multiple" in comparison:
+        console.print(
+            f"  Signature size: {comparison['classical']['algorithm']} "
+            f"{comparison['classical']['signature_bytes']:,} B -> "
+            f"{comparison['post_quantum']['algorithm']} "
+            f"{comparison['post_quantum']['signature_bytes']:,} B "
+            f"({comparison['multiple']}x, +{comparison['delta_bytes']:,} B)"
+        )
+    kem = summary.get("key_encapsulation")
+    if kem:
+        console.print(
+            f"  Key encapsulation: {kem['algorithm']} ciphertext {kem['ciphertext_bytes']:,} B, "
+            f"public key {kem['public_key_bytes']:,} B"
+        )
+    slowest = summary.get("slowest_operation")
+    if slowest:
+        console.print(f"  Slowest operation: {slowest['algorithm']} at {slowest['ms']:.1f} ms")
+
+    verdict = summary.get("verdict", "")
+    style = "bold green" if summary.get("all_conformant") and summary.get("all_reject_forgeries") else "bold red"
+    console.print(f"[{style}]{verdict}[/{style}]")
+    console.print(f"  Record hash: {record.record_hash}")
+    console.print(f"  [dim]{record.scope}[/dim]")
+
+    output.write_text(json.dumps(record.to_dict(), indent=2))
+    console.print(f"[green]Transition record written to {output}[/green]")
+    check = verify_record(record)
+    if not check["valid"]:
+        console.print("[bold red]Record failed its own integrity check[/bold red]")
+        raise typer.Exit(1)
+
+
+@pqc_app.command("verify")
+def pqc_verify(
+    record_path: Path = typer.Argument(..., help="Transition record JSON from `pqc demo`"),
+):
+    """Re-verify a transition record's integrity without rerunning the measurement."""
+    from .pqc import verify_record
+
+    try:
+        payload = json.loads(record_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        console.print(f"[bold red]Could not read {record_path}[/bold red] -- {exc}")
+        raise typer.Exit(2)
+    result = verify_record(payload)
+    if result["valid"]:
+        console.print(
+            f"[bold green]RECORD INTACT[/bold green] -- {result['verdict']} "
+            f"(backend {result['backend']})"
+        )
+        console.print(f"  hash {result['computed_hash']}")
+    else:
+        console.print("[bold red]RECORD TAMPERED[/bold red] -- hash does not match its contents")
+        console.print(f"  claimed {result['claimed_hash'] or '(none)'}")
+        console.print(f"  computed {result['computed_hash']}")
+        raise typer.Exit(1)
+
+
+@passport_app.command("build")
+def passport_build(
+    scan_file: Path = typer.Argument(..., help="Scan result or CBOM JSON"),
+    project: str = typer.Option(..., "--project", "-p", help="Project name on the passport"),
+    issuer: str = typer.Option("did:qtrust:local", "--issuer", help="Issuer DID"),
+    output: Path = typer.Option(Path("passport.json"), "--output", "-o"),
+    key_file: Optional[Path] = typer.Option(
+        None, "--key-file", help="File holding an Ed25519 private key as hex"
+    ),
+    generate_key: bool = typer.Option(
+        False, "--generate-key", help="Create a new signing key and print the public half"
+    ),
+    migrations: Optional[Path] = typer.Option(
+        None, "--migrations", help="JSON list of verified migration records"
+    ),
+    anchored: bool = typer.Option(
+        False, "--anchored", help="CBOM hash is already committed on-chain"
+    ),
+    ttl_days: int = typer.Option(30, "--ttl-days", help="Days until the passport expires"),
+    revocation_url: str = typer.Option("", "--revocation-url"),
+):
+    """Build a signed Quantum Readiness Passport from a scan or CBOM."""
+    from .passport import PassportInputs, build_passport, generate_keypair, passport_summary, to_json
+
+    data = json.loads(scan_file.read_text())
+    findings = _load_findings(data)
+
+    records = []
+    if migrations:
+        records = json.loads(migrations.read_text())
+        if not isinstance(records, list):
+            console.print("[bold red]--migrations must contain a JSON list[/bold red]")
+            raise typer.Exit(2)
+
+    private_key: Optional[str] = None
+    public_key: Optional[str] = None
+    if generate_key:
+        private_key, public_key = generate_keypair()
+        key_file = output.with_suffix(".key")
+        key_file.write_text(private_key)
+        console.print(f"[yellow]New signing key written to {key_file} -- keep it private[/yellow]")
+    elif key_file:
+        private_key = key_file.read_text().strip()
+    else:
+        console.print(
+            "[yellow]Building an UNSIGNED passport. Anyone can edit it; "
+            "pass --generate-key or --key-file for a verifiable one.[/yellow]"
+        )
+
+    passport = build_passport(
+        PassportInputs(
+            project=project,
+            findings=findings,
+            cbom=data,
+            issuer_did=issuer,
+            verified_migrations=records,
+            evidence_anchored=anchored,
+            ttl_days=ttl_days,
+            revocation_url=revocation_url,
+        ),
+        private_key_hex=private_key,
+    )
+
+    summary = passport_summary(passport)
+    readiness = passport["readiness"]
+    console.print(f"[bold]{summary['project']}[/bold] -- Quantum Readiness Passport")
+    console.print(f"  Score: [bold]{summary['score']}/100[/bold] ({summary['band']})")
+    for name, value in readiness["components"].items():
+        console.print(f"    {name:<20} {value:>5.1f}  (weight {passport['methodology']['weights'][name]}%)")
+    console.print(
+        f"  Assets discovered {summary['discovered']} | needs review "
+        f"{summary['needs_review']} | migration candidates "
+        f"{summary['migration_candidates']} | verified migrations "
+        f"{summary['verified_migrations']}"
+    )
+    if passport["rejected_migration_records"]:
+        console.print(
+            f"  [yellow]{len(passport['rejected_migration_records'])} migration record(s) "
+            "not counted:[/yellow]"
+        )
+        for reason in passport["rejected_migration_records"]:
+            console.print(f"    - {reason}")
+    console.print(f"  Expires {summary['expires_at']}")
+    console.print(f"  CBOM hash {summary['cbom_hash']}")
+
+    output.write_text(to_json(passport))
+    console.print(f"[green]Passport written to {output}[/green]")
+    if public_key:
+        console.print(f"  Public key (share this, it is the trust anchor): {public_key}")
+
+
+@passport_app.command("verify")
+def passport_verify(
+    passport_path: Path = typer.Argument(..., help="Passport JSON"),
+    trust_anchor: Optional[str] = typer.Option(
+        None, "--trust-anchor", help="Expected issuer public key (hex) to pin the signature"
+    ),
+):
+    """Verify a passport's integrity, signature, expiry and revocation status."""
+    from .passport import from_json, verify_passport
+
+    try:
+        passport = from_json(passport_path.read_text())
+    except (OSError, ValueError) as exc:
+        console.print(f"[bold red]Could not read passport[/bold red] -- {exc}")
+        raise typer.Exit(2)
+
+    result = verify_passport(passport, trust_anchor_public_key=trust_anchor)
+
+    if result["valid"]:
+        console.print(
+            f"[bold green]PASSPORT VALID[/bold green] -- {result['score']}/100 "
+            f"({result['band']})"
+        )
+    else:
+        console.print("[bold red]PASSPORT INVALID[/bold red]")
+    console.print(f"  integrity   {'ok' if result['integrity_ok'] else 'FAILED'}")
+    console.print(f"  signature   {'ok' if result['signature_valid'] else 'FAILED'}")
+    if result["signature_trusted"] is not None:
+        console.print(
+            f"  trust anchor {'matches' if result['signature_trusted'] else 'MISMATCH'}"
+        )
+    else:
+        console.print("  trust anchor not pinned -- signature proves integrity, not identity")
+    console.print(f"  expired     {'yes' if result['expired'] else 'no'}")
+    console.print(f"  revoked     {'yes' if result['revoked'] else 'no'}")
+    for reason in result["reasons"]:
+        console.print(f"  [yellow]- {reason}[/yellow]")
+
+    if not result["valid"]:
+        raise typer.Exit(1)
+
+
+def _load_findings(data: dict) -> list:
+    """Accept either a scan result (``findings``) or a CBOM (``assets``)."""
+    from .passport import PassportError, findings_from_cbom
+
+    try:
+        return findings_from_cbom(data)
+    except PassportError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@app.command()
+def explain(
+    scan_file: Path = typer.Argument(..., help="Scan result or CBOM JSON"),
+    project: str = typer.Option("", "--project", "-p"),
+    provider: str = typer.Option(
+        "auto", "--provider", help="auto | deterministic | llm"
+    ),
+    include_hosts: bool = typer.Option(
+        False, "--include-hosts", help="Send hostnames to the model instead of redacting them"
+    ),
+    show_prompt: bool = typer.Option(
+        False, "--show-prompt", help="Print exactly what would be sent, then stop"
+    ),
+    output: Optional[Path] = typer.Option(None, "--output", "-o"),
+):
+    """Generate a migration brief from a scan, with or without an LLM."""
+    from .explain import build_prompt, explain as explain_findings
+
+    data = json.loads(scan_file.read_text())
+    findings = _load_findings(data)
+
+    from .risk_engine import calculate_migration_priority, calculate_risk_score
+
+    rows = []
+    for finding in findings:
+        risk = calculate_risk_score(finding)
+        rows.append(
+            {
+                "asset": finding.location,
+                "asset_type": finding.asset_type,
+                "algorithm": finding.algorithm or "unknown",
+                "key_size": finding.key_size,
+                "vulnerability": risk.quantum_vulnerability.value,
+                "risk_score": round(risk.overall_risk_score, 1),
+                "migration_priority": round(calculate_migration_priority(finding, risk_score=risk), 1),
+                "recommended_replacement": risk.recommended_replacement,
+            }
+        )
+
+    if show_prompt:
+        system, user = build_prompt(rows, project, include_hosts=include_hosts)
+        console.print("[bold]System message[/bold]")
+        console.print(system)
+        console.print("\n[bold]User message[/bold]")
+        console.print(user)
+        console.print(
+            "\n[dim]This is the complete payload. No source code, file paths or "
+            "CBOM contents are included.[/dim]"
+        )
+        return
+
+    result = explain_findings(rows, project, provider=provider, include_hosts=include_hosts)
+    console.print(result.text)
+    console.print(f"\n[dim]source: {result.source} | findings: {result.findings_used}[/dim]")
+    if result.degraded_reason:
+        console.print(f"[yellow]note: {result.degraded_reason}[/yellow]")
+
+    if output:
+        output.write_text(json.dumps(result.to_dict(), indent=2))
+        console.print(f"[green]Explanation written to {output}[/green]")
 
 
 @app.command()
@@ -870,8 +1248,22 @@ def _apply_outputs(result, output, risk, compliance, cyclonedx, sarif_out, regis
             "fisma": ComplianceFramework.FISMA,
             "fedramp": ComplianceFramework.FEDRAMP,
             "cmmc": ComplianceFramework.CMMC,
+            "pci": ComplianceFramework.PCI_DSS_4_0,
+            "bsi": ComplianceFramework.BSI_TR_02102,
+            "ncsc": ComplianceFramework.NCSC_UK,
+            "asd": ComplianceFramework.ASD_ISM,
+            "dora": ComplianceFramework.DORA,
+            "hipaa": ComplianceFramework.HIPAA,
         }
         console.print("\n[bold cyan]Compliance:[/bold cyan]")
+        unknown = [f.strip() for f in compliance.split(",") if f.strip() and f.strip() not in fw_map]
+        if unknown:
+            # Silently ignoring a typo'd framework makes the scan look clean when
+            # it simply never ran. Say so instead.
+            console.print(
+                f"  [yellow]unknown framework(s) ignored: {', '.join(unknown)}[/yellow]"
+                f"  [dim](known: {', '.join(sorted(fw_map))})[/dim]"
+            )
         for f_name in compliance.split(","):
             fw = fw_map.get(f_name.strip())
             if fw:

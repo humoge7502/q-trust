@@ -19,6 +19,21 @@ from .source_scanner import SKIP_PATTERNS
 
 MAX_FILE_SIZE_DEFAULT = 100 * 1024 * 1024
 STRING_SCAN_LIMIT = 64 * 1024 * 1024
+
+# Files owned by the source / manifest / certificate scanners. The binary
+# scanner must not re-report these as embedded crypto artifacts.
+TEXT_OR_PEM_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".pem", ".crt", ".cer", ".cert", ".key", ".csr",
+        ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+        ".java", ".kt", ".kts", ".scala", ".go", ".rs", ".rb", ".php",
+        ".cs", ".fs", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".swift",
+        ".sh", ".bash", ".ps1", ".lua", ".pl", ".ex", ".exs", ".dart",
+        ".json", ".yaml", ".yml", ".toml", ".ini", ".conf", ".cfg", ".env",
+        ".md", ".txt", ".rst", ".html", ".css", ".sql", ".proto", ".xml",
+        ".gradle", ".properties", ".mod", ".sum", ".lock", ".gitignore",
+    }
+)
 MAX_MATCHES_PER_PATTERN = 8
 
 ELF_MAGIC = b"\x7fELF"
@@ -488,6 +503,43 @@ def scan_binary(path: str | Path, max_file_size: int = MAX_FILE_SIZE_DEFAULT) ->
     return findings
 
 
+def _is_text_or_pem(path: Path) -> bool:
+    """True when a file is plain text or a PEM container, so the binary scanner
+    should stay away from it.
+
+    ``_detect_format`` classifies anything that is not ELF/PE/Mach-O/ZIP/GEM as
+    ``"raw"``, and ``_scan_library_strings`` then scans it for library version
+    strings. Applied during directory traversal that means every source file
+    gets string-scanned: a TypeScript route that merely *mentions* BoringSSL in
+    a comment was reported as a ``binary_crypto_artifact``. Source files are the
+    source scanner's job and PEM containers are the certificate scanner's job
+    (which reads the real key algorithm and size), so this function lets the
+    directory walk exclude them and keep one finding per real asset.
+    """
+    if path.suffix.lower() in TEXT_OR_PEM_EXTENSIONS:
+        return True
+    try:
+        head = path.open("rb").read(8192)
+    except OSError:
+        return True
+    # Executable/archive magic wins over any text heuristic: a small ELF that
+    # happens to be UTF-8 decodable is still a binary and must be scanned.
+    if (
+        head[:4] == ELF_MAGIC
+        or head[:2] == PE_MAGIC
+        or head[:4] in MACHO_MAGICS
+        or head[:4] == ZIP_MAGIC
+    ):
+        return False
+    if b"\x00" in head:
+        return False
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def scan_binaries_in_directory(
     root: str | Path,
     max_file_size: int = MAX_FILE_SIZE_DEFAULT,
@@ -495,7 +547,9 @@ def scan_binaries_in_directory(
     """Recursively scan a directory tree for embedded crypto artifacts in binaries.
 
     Honors SKIP_PATTERNS-style excludes (.git, node_modules, target, __pycache__, ...)
-    and skips symbolic links.
+    and skips symbolic links. Plain-text and PEM files are excluded — the source
+    and certificate scanners own those, and string-scanning them produced
+    false-positive ``binary_crypto_artifact`` findings on ordinary code.
     """
     root_path = Path(root)
     if not root_path.exists():
@@ -512,6 +566,8 @@ def scan_binaries_in_directory(
             if path.stat().st_size > max_file_size:
                 continue
         except OSError:
+            continue
+        if _is_text_or_pem(path):
             continue
         findings.extend(scan_binary(path, max_file_size=max_file_size))
     return findings
