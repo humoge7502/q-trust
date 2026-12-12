@@ -170,10 +170,11 @@ Everything else cross-checks cleanly (see §Verified-consistent).
   matched to `paper/analysis/codebert_eval.json`, so the *evaluation* machinery exists —
   the *inference* wiring does not.
 - **Gap G-A15 (docs drift vs artifacts):** `GAP_ANALYSIS_REPORT.md` (2026-10-23) predates the
-  v4 cleanup claims it audits; it still describes F1 0.9525-vs-0.9395 as a live error and
-  `broadcast/` on Base Sepolia as fact. Mission-2 §07 found no broadcast artifacts in the
-  current tree. The report is a useful fossil; it should carry a "superseded in part"
-  banner, or a reader will treat its TL;DR as current.
+  v4 cleanup claims it audits; it still describes the stale pre-reanalysis F1-vs-0.9395
+  discrepancy as a live error and `broadcast/` on Base Sepolia as fact. Mission-2 §07
+  found no broadcast artifacts in the current tree. The report is a useful fossil; it
+  should carry a "superseded in part" banner (correction note), or a reader will treat its
+  TL;DR as current.
 - **Gap G-A16 (README throughput of numbers):** README cites F1 0.9205 (dedup), 0.9235
   (native), legacy 0.9395 "retained as a record" — all reconcilable via artifacts, but the
   leakage audit's conclusion text (`eval_leakage_audit.json`) still calls 0.8966/0.9077
