@@ -1,0 +1,4 @@
+PERF_SIZE lines=10 bytes=207 cold_ms=1.59 warm_median_ms=0.01 warm_min_ms=0.01
+PERF_SIZE lines=200 bytes=4544 cold_ms=0.14 warm_median_ms=0.08 warm_min_ms=0.06
+PERF_SIZE lines=1000 bytes=23920 cold_ms=0.36 warm_median_ms=0.24 warm_min_ms=0.21
+PERF_SIZE lines=4000 bytes=105509 cold_ms=0.89 warm_median_ms=0.91 warm_min_ms=0.88
