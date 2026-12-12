@@ -1,0 +1,94 @@
+{
+  "manifest": "qtrust-artifact-provenance",
+  "schema_version": 1,
+  "created": "2026-12-12",
+  "mission": "Mission 3 Phase 3 — reproducibility & provenance",
+  "method": "HF Hub API /tree listings + HEAD etag probes + one full corpus download, all this session. Sizes are bytes; lfs_oid is the SHA-256 of file content (HF LFS).",
+  "repos": [
+    {
+      "id": "KRISHNAPURI/q-trust-crypto-detector",
+      "type": "model",
+      "role": "canonical v4 CodeBERTa detector (browser ONNX path)",
+      "revision_sha": "ed44915d9a37 (prefix; full in evidence JSON)",
+      "license_tag": "apache-2.0",
+      "used_storage_bytes": 751594686,
+      "key_files": [
+        { "path": "model.safetensors", "bytes": 333822200, "lfs_oid_prefix": "bfffe1c78c2e8bd0" },
+        { "path": "onnx/model.onnx", "bytes": 333923753, "lfs_oid_prefix": "247cb6aa7d187063" },
+        { "path": "onnx/model_quantized.onnx", "bytes": 83848733, "lfs_oid_prefix": "424203caaad36ac4" },
+        { "path": "tokenizer.json", "bytes": 3705799 },
+        { "path": "training_config.json", "bytes": 286, "note": "base huggingface/CodeBERTa-small-v1, max_len 256, epochs 3, lr 2e-5, seed 42, examples 14933" },
+        { "path": "onnx/export_report.json", "bytes": 1391, "note": "torch 2.14.1+cpu, transformers 5.20.2, onnx 1.23.2, ort 1.31.0; fp32/int8 sample parity recorded" },
+        { "path": "artifacts/eval_dedup_v4.json", "bytes": 3059 },
+        { "path": "artifacts/training_report_v4.json", "bytes": 4218 }
+      ],
+      "evidence": "reports/mission_3/evidence/hf-tree-v4.json"
+    },
+    {
+      "id": "KRISHNAPURI/q-trust-codebert",
+      "type": "model",
+      "role": "LEGACY v1 model + bundled .pt checkpoints. Superseded; scores invalid as held-out (87.63% overlap).",
+      "revision_sha": "c97d0a8d9d93 (prefix)",
+      "license_tag": "mit",
+      "key_files": [
+        { "path": "model.safetensors", "bytes": 333822200, "lfs_oid_prefix": "f025d70e9aa80faa" },
+        { "path": "crypto_codebert/model.safetensors", "bytes": 333822200, "lfs_oid_prefix": "f025d70e9aa80faa", "note": "BYTE-IDENTICAL duplicate of root copy (same LFS oid via tree + HEAD etag). Canonical copy undesignated — see 05_license_supply_chain.md." },
+        { "path": "onnx/model_quantized.onnx", "bytes": 83854687, "lfs_oid_prefix": "c507dddc8cab6ff7" },
+        { "path": "reports/models.sha256", "bytes": 1047, "note": "matches repo models.sha256 7/7 (.pt files)" },
+        { "path": "gnn/model_ddp_v3.pt", "bytes": 975981 },
+        { "path": "rl/rl_agent.pt", "bytes": 74047 },
+        { "path": "side-channel/anomaly_model.pt", "bytes": 117945 }
+      ],
+      "evidence": "reports/mission_3/evidence/hf-tree-v1.json"
+    },
+    {
+      "id": "KRISHNAPURI/q-trust-datasets",
+      "type": "dataset",
+      "role": "dataset bundle: corpora v1-v5, parquet sets, traces, estates (847 siblings)",
+      "revision_sha": "dc65593b5b79 (prefix)",
+      "license_tag": "mit",
+      "used_storage_bytes": 1078522805,
+      "sha256sums": { "path": "SHA256SUMS.txt", "bytes": 990931, "lines": 6009, "downloaded": true, "header": "files: 6006 | uncompressed bytes: 313108272 | generated 2026-09-18T22:20:52Z" },
+      "key_files": [
+        { "path": "code_corpus.json", "bytes": 155416415, "lfs_oid_prefix": "5cf05cd2947731f3" },
+        { "path": "code_corpus_v2.json", "bytes": 166297693, "lfs_oid_prefix": "370d97e7cd986ead" },
+        { "path": "code_corpus_v3.json", "bytes": 185153370, "lfs_oid_prefix": "a3bb8c578761a586", "downloaded_sha256_verified": true, "note": "Pinned eval split source. Downloaded this session (229s); sha256 == LFS oid. SHA256SUMS.txt line for this file: grep returned no line (see 03 report) — LFS oid is the verified hash." },
+        { "path": "code_corpus_v4_dedup.json", "bytes": 170582763, "lfs_oid_prefix": "d1ba2e793f43b970" },
+        { "path": "code_corpus_v5.json", "bytes": 202944315, "lfs_oid_prefix": "cad4c1b3f14702c3" }
+      ],
+      "evidence": "reports/mission_3/evidence/hf-tree-datasets-root.json"
+    },
+    {
+      "id": "KRISHNAPURI/q-trust-code-corpus-v4",
+      "type": "dataset",
+      "role": "training corpus v4 (single-file repo). NOTE: correct ID is q-trust-code-corpus-v4; q-trust-corpus-v4 does not exist.",
+      "license_tag": "apache-2.0",
+      "key_files": [
+        { "path": "code_corpus_v4.json", "bytes": 197850423, "lfs_oid_prefix": "e1d34191fe33fc02" }
+      ],
+      "evidence": "reports/mission_3/evidence/hf-tree-corpus4.json"
+    },
+    {
+      "id": "KRISHNAPURI/q-trust-scanner",
+      "type": "space",
+      "role": "static browser demo (transformers.js ONNX in-browser)",
+      "revision_sha": "d4b68b3394c2b154a16b82be3ee7d04d9481bcf3",
+      "license_tag": "apache-2.0 (cardData)",
+      "runtime_stage": "RUNNING (API, this session)",
+      "files": [".gitattributes", "README.md", "index.html", "style.css"],
+      "evidence": "reports/mission_3/evidence/hf-spaces-KRISHNAPURI-q-trust-scanner-api.json"
+    }
+  ],
+  "local_repo_manifest": {
+    "path": "models.sha256",
+    "verified": "7/7 OK via shasum -a 256 -c (Mission 3 Phase 0)",
+    "importance": "Covers .pt checkpoints only (inspector/planner). The CodeBERTa safetensors are NOT in this manifest — HF LFS oids above are their integrity anchor."
+  },
+  "fresh_clone_findings": {
+    "checkpoint_present": false,
+    "corpora_present": false,
+    "exporter_runs": "fails: ModuleNotFoundError numpy (no ML deps), and default checkpoint path absent",
+    "eval_scripts": "hardcode Windows corpus path C:\\Users\\Devesh tiwari\\... (evaluate_dedup_eval.py, audit_eval_leakage.py, analyze_ensemble_threshold.py)",
+    "split_reconstruction": "VERIFIED: downloaded corpus-v3 -> split_corpus(seed=42) -> eval 2238 raw / 1779 unique / 459 dup / 1217 crypto — exact match to eval_dedup_v4.json"
+  }
+}
