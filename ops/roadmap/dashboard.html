@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Q-Trust — Founder Operating Dashboard</title>
+<style>
+  :root {
+    --bg: #f6f7f5;
+    --surface: #ffffff;
+    --ink: #0f172a;
+    --muted: #475569;
+    --line: #e2e8f0;
+    --accent: #047857;
+    --accent-soft: #ecfdf5;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+    --p0: #b91c1c;
+    --p0-soft: #fef2f2;
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 20px 80px;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  header.top { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; justify-content: space-between; margin-bottom: 8px; }
+  h1 { font-size: 26px; line-height: 1.2; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 14px; margin: 0; }
+  .clock { text-align: right; font-variant-numeric: tabular-nums; }
+  .clock b { display: block; font-size: 22px; }
+  .clock span { color: var(--muted); font-size: 13px; }
+  .phasebar { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 28px; }
+  .pill {
+    border: 1px solid var(--line); background: var(--surface); color: var(--muted);
+    padding: 5px 11px; border-radius: 999px; font-size: 12.5px; white-space: nowrap;
+  }
+  .pill.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  section { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; margin-bottom: 20px; }
+  h2 { font-size: 17px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 .count { font-family: var(--mono); font-size: 13px; color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .lede { color: var(--muted); font-size: 13.5px; margin: 0 0 16px; }
+  .bar { height: 6px; border-radius: 999px; background: #eef2f1; overflow: hidden; margin: 10px 0 18px; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s ease; }
+  .controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-bottom: 6px; font-size: 13px; color: var(--muted); }
+  label.check { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; user-select: none; }
+  button {
+    font: inherit; font-size: 13px; padding: 7px 13px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  }
+  button:hover { border-color: #cbd5e1; background: #f8fafc; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: #036c4f; }
+  button.ghost { color: var(--muted); }
+  ul.items { list-style: none; margin: 0; padding: 0; }
+  ul.items li { display: flex; gap: 12px; padding: 13px 0; border-top: 1px solid var(--line); align-items: flex-start; }
+  ul.items li:first-child { border-top: 0; }
+  ul.items input[type="checkbox"] { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
+  ul.items .txt { flex: 1; min-width: 0; }
+  ul.items .title { font-weight: 600; display: block; cursor: pointer; }
+  ul.items .title.done { text-decoration: line-through; color: var(--muted); font-weight: 500; }
+  ul.items .desc { color: var(--muted); font-size: 13px; display: block; }
+  .tag { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 5px; background: #f1f5f9; color: var(--muted); white-space: nowrap; }
+  .tag.p0 { background: var(--p0-soft); color: var(--p0); }
+  .tag.p1 { background: var(--warn-soft); color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 10px 10px 10px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; border-top: 0; }
+  td.num { font-family: var(--mono); white-space: nowrap; }
+  input[type="text"] {
+    font: inherit; font-size: 14px; padding: 6px 9px; border: 1px solid var(--line);
+    border-radius: 7px; width: 100%; max-width: 190px; background: #fff; color: var(--ink);
+  }
+  input[type="text"]:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .phases { display: grid; gap: 10px; }
+  .phase { border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; }
+  .phase.now { border-color: var(--accent); background: var(--accent-soft); }
+  .phase .ph { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: baseline; }
+  .phase b { font-size: 14.5px; }
+  .phase .dates { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .phase p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  textarea {
+    font: inherit; font-size: 13.5px; width: 100%; min-height: 54px; resize: vertical;
+    padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: #fff;
+  }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .reviewq { margin-bottom: 12px; }
+  .reviewq label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  .row-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 8px; }
+  .saved { color: var(--accent); font-size: 12.5px; opacity: 0; transition: opacity .3s; }
+  .saved.show { opacity: 1; }
+  footer { color: var(--muted); font-size: 12.5px; text-align: center; margin-top: 26px; }
+  .gate td:last-child { color: var(--muted); }
+  @media (max-width: 620px) {
+    body { padding: 20px 12px 60px; }
+    section { padding: 16px; }
+    .clock { text-align: left; }
+    td.num, th.num { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Q-Trust founder operating dashboard</h1>
+      <p class="sub">12 Dec 2026 – 12 Mar 2027 · one product, one promise, one paying customer</p>
+    </div>
+    <div class="clock">
+      <b id="day">Day 1</b>
+      <span id="daylabel">of 90</span>
+    </div>
+  </header>
+
+  <div class="phasebar" id="phasebar"></div>
+
+  <section>
+    <h2>Engineering tracker <span class="count" id="engCount">0/11</span></h2>
+    <p class="lede">A feature is complete when it works in the deployed product, has a reproducible test, and can be demonstrated without founder intervention. Tick only what is genuinely finished.</p>
+    <div class="bar"><i id="engBar"></i></div>
+    <div class="controls">
+      <label class="check"><input type="checkbox" id="p0only" /> Show P0 only</label>
+      <button class="ghost" id="resetEng">Reset tracker</button>
+    </div>
+    <ul class="items" id="engList"></ul>
+  </section>
+
+  <section>
+    <h2>KPI tracker</h2>
+    <p class="lede">Targets are roadmap goals, not results. Enter actuals and copy the report into the weekly log.</p>
+    <table>
+      <thead>
+        <tr><th>KPI</th><th>Target</th><th>Actual</th></tr>
+      </thead>
+      <tbody id="kpiBody"></tbody>
+    </table>
+    <div class="row-actions">
+      <button class="primary" id="copyKpi">Copy KPI report</button>
+      <span class="saved" id="kpiSaved">Copied to clipboard</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Phases and gates</h2>
+    <p class="lede">The current phase is highlighted from today's date.</p>
+    <div class="phases" id="phases"></div>
+  </section>
+
+  <section>
+    <h2>Decision rules</h2>
+    <p class="lede">Decide from evidence. If a trigger fires, take the listed action the same week.</p>
+    <table class="gate">
+      <thead><tr><th>Decision</th><th>Trigger</th><th>Response</th></tr></thead>
+      <tbody>
+        <tr><td>Continue paid-pilot strategy</td><td>Buyers engage and paid scope emerges</td><td>Keep selling</td></tr>
+        <tr><td>Repackage the offer</td><td>Problem accepted, scope or price rejected</td><td>Narrow the report</td></tr>
+        <tr><td>Open-core strategy</td><td>No paid scope by day 45 (26 Jan)</td><td>Switch focus to open-core</td></tr>
+        <tr><td>Stop feature expansion</td><td>No external user validates new functionality</td><td>Freeze development</td></tr>
+        <tr><td>Reconsider direction</td><td>No meaningful demand after structured testing</td><td>Reassess segment and problem</td></tr>
+        <tr><td>Remove a claim</td><td>No evidence behind it</td><td>Delete the claim</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Weekly founder review <span class="count" id="weekLabel"></span></h2>
+    <p class="lede">Five questions, every Sunday. Saved per calendar week in this browser.</p>
+    <div class="reviewq">
+      <label for="q1">1. What did we ship?</label>
+      <textarea id="q1" data-q="1"></textarea>
+    </div>
+    <div class="reviewq">
+      <label for="q2">2. What did an external person successfully use?</label>
+      <textarea id="q2" data-q="2"></textarea>
+    </div>
+    <div class="reviewq">
+      <label for="q3">3. What did a potential customer tell us?</label>
+      <textarea id="q3" data-q="3"></textarea>
+    </div>
+    <div class="reviewq">
+      <label for="q4">4. What evidence did we publish?</label>
+      <textarea id="q4" data-q="4"></textarea>
+    </div>
+    <div class="reviewq">
+      <label for="q5">5. What is the single biggest blocker for next week?</label>
+      <textarea id="q5" data-q="5"></textarea>
+    </div>
+    <div class="row-actions">
+      <button class="primary" id="copyWeek">Copy weekly review</button>
+      <span class="saved" id="weekSaved">Saved</span>
+    </div>
+  </section>
+
+  <footer>State is stored only in this browser (<code>qtrust-founder-os-v1</code>). Nothing is uploaded.</footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var KEY = "qtrust-founder-os-v1";
+  var START = new Date(2026, 11, 12);
+  var END = new Date(2027, 2, 12);
+
+  var ITEMS = [
+    { id: "creds", p: "P0", title: "Credential and deployment repair", desc: "Rotate exposed credentials, verify environment configuration, get a real deployment serving the app." },
+    { id: "routes", p: "P0", title: "Eight-route availability test", desc: "Every public route returns 200 with real content, including /ledger, /passport and /pqc-lab." },
+    { id: "clone", p: "P0", title: "Clean-clone installation", desc: "A fresh clone installs, configures and executes from the documented instructions alone." },
+    { id: "detector", p: "P0", title: "AI detector in the product", desc: "The CodeBERT detector must be reachable through the actual Q-Trust product, not just a notebook." },
+    { id: "evidence", p: "P0", title: "Evidence verification", desc: "Signatures, Merkle proofs, bundle integrity and revocation verified end to end." },
+    { id: "deps", p: "P1", title: "Dependency vulnerability remediation", desc: "Resolve the documented high-severity dependency advisories; no threshold lowering." },
+    { id: "bench", p: "P1", title: "Model benchmark reconciliation", desc: "Legacy CodeBERT and v4 results separated; reproducible evaluation published; no superiority claim without a clean gain." },
+    { id: "validity", p: "P1", title: "Validity-gated certification", desc: "Incomplete, invalid or unsupported evidence is rejected, not signed." },
+    { id: "adaption", p: "P1", title: "Adaption model integration", desc: "Fine-tune, benchmark and demonstrate useful remediation output." },
+    { id: "verifier", p: "P2", title: "Public verifier polish", desc: "Anyone can verify an attestation by identifier without an account." },
+    { id: "audit", p: "P2", title: "External security review", desc: "Independent review of smart contracts and application security." }
+  ];
+
+  var KPIS = [
+    { id: "pilots", name: "Paid pilots signed", target: "1" },
+    { id: "delivery", name: "Paid pilot delivery", target: "Started" },
+    { id: "prospects", name: "Named prospects contacted", target: "20" },
+    { id: "calls", name: "Customer discovery calls", target: "5+" },
+    { id: "grants", name: "Grant applications", target: "1" },
+    { id: "artifacts", name: "Public artifacts", target: "12" },
+    { id: "reviews", name: "External reproducibility reviews", target: "3" },
+    { id: "verifier", name: "Independent verifier", target: "Working" }
+  ];
+
+  var PHASES = [
+    { n: "1", name: "DeFy submission readiness", from: [2026, 11, 12], to: [2026, 11, 15], gate: "Three unfamiliar engineers reproduce the core workflow." },
+    { n: "2", name: "Evidence and credibility", from: [2026, 11, 16], to: [2026, 11, 30], gate: "Working product, traceable claims, validated customer problems." },
+    { n: "3", name: "Customer discovery", from: [2027, 0, 1], to: [2027, 0, 15], gate: "One serious paid-pilot opportunity with defined scope." },
+    { n: "4", name: "Hackathon and commercial conversion", from: [2027, 0, 16], to: [2027, 0, 31], gate: "One signed paid engagement, delivery started." },
+    { n: "5", name: "Product validation", from: [2027, 1, 1], to: [2027, 1, 28], gate: "Repeatable delivery and evidence of willingness to pay." },
+    { n: "6", name: "Strategic review", from: [2027, 2, 1], to: [2027, 2, 12], gate: "Documented next-quarter strategy based on actual results." }
+  ];
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(KEY);
+      var s = raw ? JSON.parse(raw) : {};
+      return { items: s.items || {}, kpis: s.kpis || {}, reviews: s.reviews || {} };
+    } catch (e) {
+      return { items: {}, kpis: {}, reviews: {} };
+    }
+  }
+
+  var state = load();
+  var saveTimer = null;
+
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () {
+      try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* storage full or blocked */ }
+    }, 60);
+  }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  function flash(node) {
+    node.classList.add("show");
+    clearTimeout(node._t);
+    node._t = setTimeout(function () { node.classList.remove("show"); }, 1600);
+  }
+
+  function dayIndex() {
+    var now = new Date();
+    var d = Math.floor((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) -
+      Date.UTC(START.getFullYear(), START.getMonth(), START.getDate())) / 86400000) + 1;
+    return d;
+  }
+
+  function currentPhase(now) {
+    for (var i = 0; i < PHASES.length; i++) {
+      var p = PHASES[i];
+      var from = new Date(p.from[0], p.from[1], p.from[2]);
+      var to = new Date(p.to[0], p.to[1], p.to[2], 23, 59, 59);
+      if (now >= from && now <= to) return p.n;
+    }
+    var end = new Date(END.getFullYear(), END.getMonth(), END.getDate(), 23, 59, 59);
+    return now > end ? "7" : "0";
+  }
+
+  function isoWeekKey(date) {
+    var d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+    var dayNum = d.getUTCDay() || 7;
+    d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+    var yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+    var week = Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
+    return d.getUTCFullYear() + "-W" + (week < 10 ? "0" + week : week);
+  }
+
+  /* ---------- header ---------- */
+  function renderHeader() {
+    var d = dayIndex();
+    var day = document.getElementById("day");
+    var label = document.getElementById("daylabel");
+    if (d < 1) {
+      day.textContent = "Starts in " + (1 - d) + "d";
+      label.textContent = "before 12 Dec 2026";
+    } else if (d > 90) {
+      day.textContent = "Day 90+";
+      label.textContent = (d - 90) + " days past the review gate";
+    } else {
+      day.textContent = "Day " + d;
+      label.textContent = "of 90 · ends 12 Mar 2027";
+    }
+
+    var now = new Date();
+    var cur = currentPhase(now);
+    var bar = document.getElementById("phasebar");
+    bar.innerHTML = "";
+    var lead = el("span", "pill");
+    var daysLeft = Math.ceil((END - now) / 86400000);
+    lead.textContent = daysLeft >= 0 ? daysLeft + " days to the review gate" : "Review gate passed";
+    lead.className = "pill on";
+    bar.appendChild(lead);
+    PHASES.forEach(function (p) {
+      var pill = el("span", "pill", "Phase " + p.n + " · " + p.name);
+      if (p.n === cur) pill.classList.add("on");
+      bar.appendChild(pill);
+    });
+  }
+
+  /* ---------- engineering ---------- */
+  function renderEng() {
+    var list = document.getElementById("engList");
+    var p0only = document.getElementById("p0only").checked;
+    list.innerHTML = "";
+    ITEMS.forEach(function (item) {
+      var done = !!state.items[item.id];
+      if (p0only && item.p !== "P0") return;
+      var li = el("li");
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = done;
+      cb.setAttribute("aria-label", item.title);
+      cb.addEventListener("change", function () {
+        state.items[item.id] = cb.checked;
+        save();
+        renderEng();
+      });
+      var txt = el("div", "txt");
+      var title = el("span", "title" + (done ? " done" : ""), item.title);
+      title.addEventListener("click", function () {
+        cb.checked = !cb.checked;
+        cb.dispatchEvent(new Event("change"));
+      });
+      var desc = el("span", "desc", item.desc);
+      txt.appendChild(title);
+      txt.appendChild(desc);
+      var tag = el("span", "tag " + item.p.toLowerCase(), item.p);
+      li.appendChild(cb);
+      li.appendChild(txt);
+      li.appendChild(tag);
+      list.appendChild(li);
+    });
+
+    var doneCount = ITEMS.filter(function (i) { return !!state.items[i.id]; }).length;
+    var p0 = ITEMS.filter(function (i) { return i.p === "P0"; });
+    var p0done = p0.filter(function (i) { return !!state.items[i.id]; }).length;
+    document.getElementById("engCount").textContent = doneCount + "/11 · P0 " + p0done + "/" + p0.length;
+    document.getElementById("engBar").style.width = (doneCount / ITEMS.length * 100) + "%";
+  }
+
+  document.getElementById("p0only").addEventListener("change", renderEng);
+  document.getElementById("resetEng").addEventListener("click", function () {
+    if (!confirm("Clear all 11 engineering checkboxes? This cannot be undone.")) return;
+    state.items = {};
+    save();
+    renderEng();
+  });
+
+  /* ---------- KPI ---------- */
+  function renderKpis() {
+    var body = document.getElementById("kpiBody");
+    body.innerHTML = "";
+    KPIS.forEach(function (k) {
+      var tr = el("tr");
+      tr.appendChild(el("td", null, k.name));
+      tr.appendChild(el("td", "num", k.target));
+      var td = el("td");
+      var input = document.createElement("input");
+      input.type = "text";
+      input.value = state.kpis[k.id] || "";
+      input.placeholder = "—";
+      input.setAttribute("aria-label", k.name + " actual");
+      input.addEventListener("input", function () {
+        state.kpis[k.id] = input.value;
+        save();
+      });
+      td.appendChild(input);
+      tr.appendChild(td);
+      body.appendChild(tr);
+    });
+  }
+
+  document.getElementById("copyKpi").addEventListener("click", function () {
+    var lines = ["| KPI | Target | Actual |", "|---|---|---|"];
+    KPIS.forEach(function (k) {
+      var v = (state.kpis[k.id] || "").trim() || "—";
+      lines.push("| " + k.name + " | " + k.target + " | " + v + " |");
+    });
+    copyText(lines.join("\n"), document.getElementById("kpiSaved"));
+  });
+
+  /* ---------- phases ---------- */
+  function renderPhases() {
+    var box = document.getElementById("phases");
+    var cur = currentPhase(new Date());
+    box.innerHTML = "";
+    PHASES.forEach(function (p) {
+      var card = el("div", "phase" + (p.n === cur ? " now" : ""));
+      var head = el("div", "ph");
+      var left = el("div");
+      left.appendChild(el("b", null, "Phase " + p.n + " — " + p.name));
+      head.appendChild(left);
+      var from = new Date(p.from[0], p.from[1], p.from[2]);
+      var to = new Date(p.to[0], p.to[1], p.to[2]);
+      head.appendChild(el("span", "dates", fmt(from) + " → " + fmt(to)));
+      card.appendChild(head);
+      card.appendChild(el("p", null, "Gate: " + p.gate));
+      box.appendChild(card);
+    });
+  }
+
+  function fmt(d) {
+    var m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return d.getDate() + " " + m[d.getMonth()];
+  }
+
+  /* ---------- weekly review ---------- */
+  var weekKey = isoWeekKey(new Date());
+
+  function renderWeek() {
+    document.getElementById("weekLabel").textContent = weekKey;
+    var saved = state.reviews[weekKey] || {};
+    [1, 2, 3, 4, 5].forEach(function (i) {
+      var node = document.getElementById("q" + i);
+      node.value = saved["q" + i] || "";
+      if (!node._bound) {
+        node._bound = true;
+        node.addEventListener("input", function () {
+          state.reviews[weekKey] = state.reviews[weekKey] || {};
+          state.reviews[weekKey]["q" + i] = node.value;
+          save();
+          flash(document.getElementById("weekSaved"));
+        });
+      }
+    });
+  }
+
+  document.getElementById("copyWeek").addEventListener("click", function () {
+    var s = state.reviews[weekKey] || {};
+    var lines = ["### Weekly review " + weekKey];
+    [1, 2, 3, 4, 5].forEach(function (i) {
+      lines.push("Q" + i + ": " + ((s["q" + i] || "").trim() || "—"));
+    });
+    copyText(lines.join("\n"), document.getElementById("weekSaved"));
+  });
+
+  function copyText(text, flag) {
+    function done() { flash(flag); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) { /* nothing else to try */ }
+      document.body.removeChild(ta);
+      done();
+    }
+  }
+
+  /* ---------- boot ---------- */
+  renderHeader();
+  renderEng();
+  renderKpis();
+  renderPhases();
+  renderWeek();
+})();
+</script>
+</body>
+</html>
