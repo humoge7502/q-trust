@@ -1,4 +1,4 @@
-﻿"""Northwind payments â€” request signing and payload encryption.
+"""Northwind payments â€” request signing and payload encryption.
 
 Synthetic demo service for the Q-Trust scanner. Classical-only on purpose.
 """

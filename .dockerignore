@@ -24,3 +24,26 @@ data/
 !backend/README.md
 planner/results/
 docker-compose.yml
+# Audit 2026-12-12: repo-root contexts (backend/planner) must not ship the
+# benchmark corpus, ACVP vectors, demo media, or hackathon outputs.
+brag-output/
+benchmarks/
+showcase/
+hackathon/
+inspector/data/
+inspector/benchmarks/
+qtrust_ai/
+qtrust/
+qtrust_data/
+qtrust_common/
+qtrust_bench/
+paper/
+research/
+assets/
+deploy/
+ops/
+growth/
+planner/tests/
+planner/training/
+backend/tests/
+backend/node_modules/

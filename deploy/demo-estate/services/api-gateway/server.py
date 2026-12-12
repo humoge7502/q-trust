@@ -1,4 +1,4 @@
-﻿"""Northwind API gateway â€” TLS termination and session keys.
+"""Northwind API gateway â€” TLS termination and session keys.
 
 Synthetic demo service for the Q-Trust scanner. Classical-only on purpose.
 """
