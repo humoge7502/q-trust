@@ -42,7 +42,9 @@
   },
   "overrides": {
     "fast-uri": "^4.1.4",
-    "content-disposition": "0.5.4"
+    "content-disposition": "0.5.4",
+    "@fastify/static": "^10.1.12",
+    "qs": "^6.17.2"
   },
   "devDependencies": {
     "@stryker-mutator/core": "^10.1.1",
