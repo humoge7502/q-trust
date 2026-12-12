@@ -8,7 +8,7 @@ Re-run before quoting: the live site and the token state change.
 | Check | Result |
 |---|---|
 | Submission text (`hackathon/01-ROUND1-SUBMISSION.md`) | Complete, TRK-02 frozen, five answers paste-ready |
-| Model numbers | One set only: clean F1 **0.9205** (repo-disjoint v4). 0.9395 = leaky v1, historical. 0.9525 = never reproduced, quoted nowhere as a result |
+| Model numbers | One set only: clean F1 **0.9205** (repo-disjoint v4). 0.9395 = leaky v1, historical. The pre-reanalysis figure was not reproduced (correction note in `paper/REANALYSIS.md`); quoted nowhere as a result |
 | Live routes claimed (/, /scanner, /v, /certify, /pricing, /research, /evidence, /compare) | **200, real content** (verified 12 Dec via external fetch) |
 | /passport, /pqc-lab, /ledger | **404 on the deployed site**, present in `main`. The submission already says this. Redeploy before linking them |
 | Clean-clone demo (`scripts/clean_clone_check.sh --ref main`, 64-bit Python) | **PASS** — NIST 61.5% (16/26), CNSA 0/60, 5/5 verify, tamper rejected, all four artifacts present |
@@ -37,7 +37,8 @@ this project exists to eliminate.
    Until then /passport, /pqc-lab, /ledger stay 404 and must not be linked as live.
 2. **Hugging Face token pasted in chat earlier.** Rotate it. It was exposed
    in plaintext; assume compromised. Only after rotation can the model card
-   be reconciled if it still shows 0.9525.
+   be reconciled if it still shows the pre-reanalysis figure (correction:
+   that value is not a result — see `paper/REANALYSIS.md`).
 
 ## Engineering tracker — honest status
 
