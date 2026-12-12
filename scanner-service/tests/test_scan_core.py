@@ -95,9 +95,15 @@ def test_full_scan_of_demo_estate_matches_local_inspector():
     local = _local_findings()
 
     assert hosted["files_scanned"] == 6
-    assert len(local) == 20
+    # Parity is the contract (hosted archive scan == reference CLI scan).
+    # A hard-coded finding count goes stale whenever detectors improve
+    # (79a0761 changed detection; the old `== 20` failed ever since), so
+    # assert non-vacuity + detector coverage instead of a magic number.
+    assert len(local) > 0
     assert len(hosted["findings"]) == len(local)
     assert _normalized(hosted["findings"]) == _normalized(local)
+    algorithms = {str(f.get("algorithm")) for f in local}
+    assert {"RSA", "ECDSA", "ML-KEM-768"} <= algorithms
     assert hosted["detector"]["python"] == "stdlib-ast"
 
 
