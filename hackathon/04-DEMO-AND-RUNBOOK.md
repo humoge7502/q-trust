@@ -8,6 +8,7 @@
 
 ```bash
 cd qtrust/hackathon/demo
+pip install -e ../../inspector -e ../../sdk   # two separate installs; pip rejects a bare path+extras
 python build_estate.py          # regenerate the estate (fresh certs, fresh dates)
 python run_demo.py --open       # warm run — verify it works, leave browser open
 ```
@@ -74,7 +75,7 @@ Point at the priority column.
 
 ### 1:45 — ③ Comply (20s)
 
-> "Seven frameworks. NIST 800-131A at 61%, CNSA 2.0 at zero — and zero is honest,
+> "Thirteen compliance frameworks. NIST 800-131A at 61%, CNSA 2.0 at zero — and zero is honest,
 > because nothing here is ML-KEM or ML-DSA yet."
 
 ### 2:05 — ④ Plan (25s)
