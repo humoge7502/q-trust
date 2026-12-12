@@ -87,8 +87,8 @@ describe("resolveApiRequest", () => {
   it("attaches no caller credential to public-class routes, even when one is stored", () => {
     for (const path of [
       "/v1/assets/0xabc", // public-read
-      "/v1/scan/full", // public-compute
-      "/v1/scan/full?ref=main", // query strings must not break classification
+      "/v1/risk/score", // public-compute
+      "/v1/risk/score?x=1", // query strings must not break classification
       "/health",
     ]) {
       const { headers } = resolveApiRequest(path, "browser", {
@@ -97,6 +97,17 @@ describe("resolveApiRequest", () => {
         operatorSession: SESSION,
       });
       expect(headers, path).toEqual({});
+    }
+  });
+
+  it("attaches the caller credential to scanner routes (operator class, F1)", () => {
+    for (const path of ["/v1/scan/full", "/v1/scan/full?ref=main"]) {
+      const { headers } = resolveApiRequest(path, "browser", {
+        backendOrigin: BACKEND,
+        operatorKey: "qtrust-fixture-caller-value",
+        operatorSession: SESSION,
+      });
+      expect(headers[OPERATOR_SESSION_HEADER], path).toBe(SESSION.token);
     }
   });
 

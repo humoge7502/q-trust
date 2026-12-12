@@ -242,7 +242,10 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     return checkProductSupport(productId, q.version, q.algorithm);
   });
 
-  app.post("/v1/plans", { preHandler: requireApiKey }, async (request, reply) => {
+  app.post("/v1/plans", {
+    preHandler: requireApiKey,
+    config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
     const body = request.body as { cbom?: Record<string, unknown>; deadline?: string };
     if (!body.cbom || !Array.isArray((body.cbom as any).assets) || !(body.cbom as any).assets.length) {
       return reply.status(400).send({ error: "cbom.assets (non-empty array) is required" });
@@ -296,7 +299,10 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/v1/plan/objective", { preHandler: requireApiKey }, async (request, reply) => {
+  app.post("/v1/plan/objective", {
+    preHandler: requireApiKey,
+    config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
     const body = request.body as {
       cbom?: Record<string, unknown>;
       deps?: unknown;

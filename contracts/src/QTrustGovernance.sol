@@ -161,7 +161,8 @@ contract QTrustGovernance is AccessControl {
     // (openchain lookup returns null; `cast sig "upgradeTo(address)"` is 0x3659cfe6 mathematically). Kept for
     // strict audit compliance / defense-in-depth; blocking both selectors is safest and preserves existing tests.
     bytes4 private constant _UPGRADE_TO_SELECTOR_AUDIT = 0x3659c756; // audit-claimed upgradeTo selector (no on-chain match)
-    bytes4 private constant _UPGRADE_TO_AND_CALL_SELECTOR = 0x4f1ef286; // UUPSUpgradeable.upgradeToAndCall(address,bytes)
+    // _UPGRADE_TO_AND_CALL_SELECTOR is declared with the upgrade path above
+    // (single definition, used by both scheduleUpgrade and the blocklist).
 
     function _isRoleMutationCall(bytes memory data) internal pure returns (bool) {
         if (data.length < 4) return false;
@@ -178,6 +179,57 @@ contract QTrustGovernance is AccessControl {
     function execute(address target, bytes calldata data, bytes32 salt) external {
         timelock.execute(target, 0, data, bytes32(0), salt);
     }
+
+    /**
+     * @notice Cancel a previously scheduled operation before it executes.
+     * @dev Audit H-2b (2026-12-12): Deploy grants this contract CANCELLER_ROLE
+     *      on the timelock, so a PROPOSER can stop a mistaken or malicious
+     *      scheduled call during the 7-day window. Previously no cancel path
+     *      existed — a bad operation executed permissionlessly at day 7.
+     *      Cancellation is deliberately NOT an emergency brake: it removes a
+     *      pending operation, it cannot pause or alter live state.
+     */
+    function cancel(address target, bytes calldata data, bytes32 salt) external onlyRole(PROPOSER_ROLE) {
+        // OZ TimelockController.cancel takes the operation id directly.
+        timelock.cancel(timelock.hashOperation(target, 0, data, bytes32(0), salt));
+        emit GovernanceCallCancelled(target, data, salt);
+    }
+
+    event GovernanceCallCancelled(address indexed target, bytes data, bytes32 salt);
+
+    // UUPS selectors shared by the raw-schedule blocklist below and the
+    // dedicated upgrade path. OZ 5.x UUPS exposes upgradeToAndCall only
+    // (proxiableUUID "5.0.0"); upgradeTo(address) does not exist on these
+    // proxies — it is blocked anyway for defense in depth.
+    bytes4 private constant _UPGRADE_TO_AND_CALL_SELECTOR = 0x4f1ef286;
+
+    /**
+     * @notice Schedule a UUPS implementation upgrade through the timelock.
+     * @dev Audit H-2b (2026-12-12): raw `schedule()` still blocks upgrade
+     *      selectors (C-2), but that left NO legitimate upgrade path — the
+     *      timelock holds DEFAULT_ADMIN_ROLE yet could never be made to call
+     *      upgradeToAndCall. This wrapper is the only sanctioned path: the
+     *      new implementation must itself be UUPS-compatible (its
+     *      proxiableUUID check runs at execution) and, like every other
+     *      governance action, it waits the full 7-day delay in public.
+     *      Init data must be empty — reinitializers are out of scope here.
+     */
+    function scheduleUpgrade(address proxy, address newImplementation, bytes32 salt)
+        external
+        onlyRole(PROPOSER_ROLE)
+    {
+        if (proxy == address(0) || proxy.code.length == 0) revert ForbiddenGovernanceCall();
+        if (newImplementation == address(0) || newImplementation.code.length == 0) {
+            revert ForbiddenGovernanceCall();
+        }
+        bytes memory data = abi.encodeWithSelector(
+            _UPGRADE_TO_AND_CALL_SELECTOR, newImplementation, bytes("")
+        );
+        _schedule(proxy, data, salt);
+        emit GovernanceUpgradeScheduled(proxy, newImplementation, salt);
+    }
+
+    event GovernanceUpgradeScheduled(address indexed proxy, address indexed newImplementation, bytes32 salt);
 
     function _getRegistry(uint256 registryIndex) internal view returns (address) {
         if (registryIndex == 0) return address(assetRegistry);

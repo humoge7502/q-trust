@@ -111,13 +111,11 @@ export function useScannerState() {
   const evidenceLedger = evidenceCreateOp.data;
 
   /*
-   * Operator access fallback: `/v1/scan/*`, `/v1/roadmap/generate` and
-   * `/v1/evidence/create` are public-compute via the same-origin proxy (the
-   * server key is attached), so they work for anonymous visitors. If the proxy
-   * ever refuses one — e.g. a deployment configured without a server key in
-   * production — the operation surfaces an operator prompt instead of a bare
-   * error. The prompt is per operation now; this merged read keeps the single
-   * field the panels compare against.
+   * Operator access: `/v1/scan/*` and `/v1/evidence/create` are operator
+   * routes (backend `requireApiKey`), so anonymous visitors get the inline
+   * operator prompt instead of a bare error; `/v1/roadmap/generate` stays
+   * public-compute. The prompt is per operation now; this merged read keeps
+   * the single field the panels compare against.
    */
   const operatorEndpoint =
     pathScanOp.operatorEndpoint ??

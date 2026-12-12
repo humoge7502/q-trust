@@ -546,7 +546,7 @@ export async function fetchMigrationPlan(payload: {
  * Scan a public GitHub repository (server-side archive ingestion).
  *
  * The backend only talks to codeload.github.com and caps the archive at 5 MB;
- * this call is `public-compute`, so the proxy attaches the server key.
+ * this is an operator route, so the caller presents its own credential.
  */
 export function scanRepository<TFinding = Record<string, unknown>>(payload: {
   repo: string;
@@ -723,63 +723,16 @@ export function subscribeWebhook(
 }
 
 /**
- * Fetch IPFS metadata (CORS-enabled public gateway by default).
- * Pass a custom gateway via NEXT_PUBLIC_IPFS_GATEWAY.
- *
- * SSRF hardening: metadata_uri is attacker-influenceable (it is set on-chain
- * by the asset registrar and relayed through the read model). This function
- * runs server-side, so the CID must be strictly validated before it is ever
- * concatenated onto the gateway URL — anything that is not a bare CIDv0/CIDv1
- * is rejected instead of fetched.
+ * IPFS metadata fetching lives in `lib/ipfs-fetch.ts` (server-only): it
+ * resolves and pins public addresses before dialing, so `node:dns`/`node:https`
+ * stay out of the browser bundle that imports this module (F4, 2026-12-12).
+ * `isValidIpfsCid` remains exported here for CID-shape checks.
  */
-const CID_V0 = /^Qm[1-9A-HJ-NP-Za-km-z]{44}$/;
-const CID_V1 = /^b[a-z2-7]{58,}$/; // base32-encoded CIDv1
-
 export function isValidIpfsCid(cidOrUri: string): boolean {
   const cid = cidOrUri.replace(/^ipfs:\/\//, "");
-  return CID_V0.test(cid) || CID_V1.test(cid);
+  return /^Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(cid) || /^b[a-z2-7]{58,}$/.test(cid);
 }
 
-export async function fetchIpfsJson(cidOrUri: string): Promise<Record<string, unknown> | null> {
-  const gateway = process.env.NEXT_PUBLIC_IPFS_GATEWAY ?? "https://ipfs.io/ipfs/";
-  let url: string;
-  if (/^https?:\/\//i.test(cidOrUri)) {
-    // Demo records point at ordinary HTTPS documents (the deployed /demo
-    // folder), while production records can still use ipfs:// CIDs. Only
-    // public HTTPS hosts are fetched: this runs server-side, so localhost and
-    // private ranges are rejected to avoid SSRF through on-chain metadata.
-    let parsed: URL;
-    try {
-      parsed = new URL(cidOrUri);
-    } catch {
-      return null;
-    }
-    if (parsed.protocol !== "https:") return null;
-    const host = parsed.hostname.toLowerCase();
-    const privateHost =
-      host === "localhost" ||
-      host.endsWith(".local") ||
-      host.endsWith(".internal") ||
-      /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      host === "[::1]" ||
-      host === "::1" ||
-      /^f[cd]/.test(host);
-    if (privateHost) return null;
-    url = parsed.toString();
-  } else {
-    const cid = cidOrUri.replace(/^ipfs:\/\//, "");
-    if (!isValidIpfsCid(cid)) return null;
-    url = `${gateway}${cid}`;
-  }
-  try {
-    const response = await fetch(url, { cache: "no-store", redirect: "error" });
-    if (!response.ok) return null;
-    return (await response.json()) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
 
 /** The list of NIST-standardized PQC algorithms for vendor attestation forms. */
 export const PQC_ALGORITHMS = [

@@ -507,7 +507,9 @@ describe("signature", () => {
     try {
       const result = await tamper([]);
       expect(result.checked.signature).toBe(false);
-      expect(result.reasons).toEqual(["signature verification failed: resolver exploded"]);
+      // F7: the internal resolver error text must not reach the caller.
+      expect(result.reasons).toEqual(["signature verification failed"]);
+      expect(result.reasons.join(" ")).not.toContain("resolver exploded");
     } finally {
       keyStub.current = null;
     }

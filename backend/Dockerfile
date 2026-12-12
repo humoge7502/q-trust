@@ -57,10 +57,14 @@ RUN apt-get update \
 # and avoid the multi-GB CUDA wheel set. Model weights are copied to
 # /opt/qtrust-models before the source tree is discarded.
 COPY inspector/ /inspector/
+# Install from the uv-compiled locks (production pins + ML delta with CPU
+# torch) so the runtime image is reproducible — previously numpy/torch
+# floated to latest. Regenerate: see inspector/requirements-ml.lock.
 RUN python3 -m venv /opt/inspector-venv \
-    && /opt/inspector-venv/bin/pip install --no-cache-dir /inspector \
-    && /opt/inspector-venv/bin/pip install --no-cache-dir numpy \
-    && /opt/inspector-venv/bin/pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
+    && /opt/inspector-venv/bin/pip install --no-cache-dir \
+        -r /inspector/requirements.lock -r /inspector/requirements-ml.lock \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+    && /opt/inspector-venv/bin/pip install --no-cache-dir --no-deps /inspector \
     && mkdir -p /opt/qtrust-models \
     && cp /inspector/anomaly_model.pt /inspector/side_channel_model.pt /inspector/side_channel_model_real.pt /opt/qtrust-models/ \
     && rm -rf /inspector

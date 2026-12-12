@@ -18,7 +18,8 @@ import { ArrowTopRightOnSquareIcon, ShieldCheckIcon, XCircleIcon, ClockIcon } fr
 import { ProvenanceGraph } from "@/components/provenance-graph";
 import { CodeBlock } from "@/components/ui/code-block";
 
-import { fetchAsset, fetchAssetVerification, fetchIpfsJson, type AssetInfo, type AssetVerification } from "@/lib/api";
+import { fetchAsset, fetchAssetVerification, type AssetInfo, type AssetVerification } from "@/lib/api";
+import { fetchIpfsJson } from "@/lib/ipfs-fetch";
 import { parseAssetId } from "@/lib/config";
 import { BadgeEmbed } from "@/components/badge-embed";
 

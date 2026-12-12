@@ -101,6 +101,11 @@ class VCVerificationResult(BaseModel):
     subject_did: str | None = None
     schema_id: str | None = None
     revoked: bool = False
+    # True when revocation was asserted by the credential but no on-chain
+    # anchor verdict was available, so `valid` was forced False
+    # (fail-closed, 2026-12-12). Distinct from `revoked`, which stays
+    # reserved for a positively confirmed revocation.
+    revocation_unchecked: bool = False
     expired: bool = False
     explanation: str = ""
 
@@ -122,7 +127,7 @@ def _ed25519_sign(message: bytes, private_key: bytes) -> bytes:
 
 
 def _ed25519_verify(message: bytes, signature: bytes, public_key: bytes) -> bool:
-    """Verify an Ed25519 signature."""
+    """Verify an Ed25519 signature. Malformed key material fails closed."""
     try:
         from nacl.exceptions import BadSignatureError
         from nacl.signing import VerifyKey
@@ -130,6 +135,10 @@ def _ed25519_verify(message: bytes, signature: bytes, public_key: bytes) -> bool
         verify_key.verify(message, signature)
         return True
     except BadSignatureError:
+        return False
+    except (ValueError, TypeError):
+        # Wrong-length key/signature from untrusted DID-document material
+        # must be a verification failure, not a raised exception (500).
         return False
     except ImportError:
         raise ImportError("Ed25519 requires 'pynacl'. Install with: pip install pynacl")
@@ -354,10 +363,15 @@ class VCVerifier:
         public_key_bytes: bytes | None = None
 
         # publicKeyMultibase (base58btc-encoded, starts with 'z')
+        # Malformed untrusted key material (bad base58 alphabet, bad base64)
+        # must fail closed as "no usable key", never raise into callers.
         mb = auth_key.get("publicKeyMultibase", "")
         if mb and mb.startswith("z"):
-            import base58
-            raw = base58.b58decode(mb[1:])
+            try:
+                import base58
+                raw = base58.b58decode(mb[1:])
+            except Exception:
+                raw = b""
             # Strip multicodec prefix (0xed 0x01) for Ed25519 keys
             if len(raw) >= 33 and raw[0] == 0xed and raw[1] == 0x01:
                 public_key_bytes = raw[2:34]
@@ -368,11 +382,46 @@ class VCVerifier:
         jwk = auth_key.get("publicKeyJwk", {})
         if not public_key_bytes and jwk.get("kty") == "OKP" and jwk.get("crv") == "Ed25519":
             import base64
-            public_key_bytes = base64.urlsafe_b64decode(jwk["x"] + "==")
+            try:
+                public_key_bytes = base64.urlsafe_b64decode(jwk["x"] + "==")
+            except Exception:
+                public_key_bytes = None
 
         if not public_key_bytes or len(public_key_bytes) != 32:
             return None
         return public_key_bytes
+
+    def _select_assertion_key(
+        self, issuer_doc: DIDDocument, proof: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """Resolve the DID-document key for THIS credential's proof.
+
+        The issuer proof carries `proofPurpose: assertionMethod` and a
+        `verificationMethod`, so verification must resolve the assertion
+        key (by id when named), not blindly the first authentication key.
+        Falls back to the authentication key only when the document has no
+        assertionMethod entries — preserving the legacy single-key shape.
+        """
+        vm_id = proof.get("verificationMethod") if isinstance(proof, dict) else None
+        methods = list(issuer_doc.verificationMethod or [])
+        if vm_id:
+            for method in methods:
+                if method.get("id") == vm_id:
+                    return method
+        assertions = list(issuer_doc.assertionMethod or [])
+        for ref in assertions:
+            if isinstance(ref, dict):
+                return ref
+            key_id = str(ref).split("#")[-1]
+            for method in methods:
+                if method.get("id") == key_id or method.get("id") == ref:
+                    return method
+        if assertions:
+            return None  # assertion keys named but none resolvable: fail closed
+        try:
+            return self.resolver.get_authentication_key(issuer_doc)
+        except Exception:
+            return None
 
     def _verify_proof(self, vc: VerifiableCredential, issuer_doc: DIDDocument) -> str | None:
         """Verify the VC proof against the issuer DID document.
@@ -393,7 +442,7 @@ class VCVerifier:
             # 500 in server contexts).
             return "invalid_signature"
 
-        auth_key = self.resolver.get_authentication_key(issuer_doc)
+        auth_key = self._select_assertion_key(issuer_doc, vc.proof)
         public_key_bytes = self._extract_public_key(auth_key)
 
         if public_key_bytes is None:
@@ -410,6 +459,7 @@ class VCVerifier:
         *,
         valid: bool,
         revoked: bool = False,
+        revocation_unchecked: bool = False,
         expired: bool = False,
         explanation: str,
     ) -> VCVerificationResult:
@@ -419,8 +469,33 @@ class VCVerifier:
             subject_did=vc.credentialSubject.get("id"),
             schema_id=vc.credentialSchema.get("id") if vc.credentialSchema else None,
             revoked=revoked,
+            revocation_unchecked=revocation_unchecked,
             expired=expired,
             explanation=explanation,
+        )
+
+    def _revocation_verdict(self, vc: VerifiableCredential) -> tuple[bool, bool, str]:
+        """Fail-closed revocation (2026-12-12).
+
+        Returns (valid, revocation_unchecked, explanation_suffix). A
+        credential that ASSERTS a status can never be `valid=True` here:
+        this SDK has no on-chain RevocationAnchor reader, so an asserted
+        status is unverifiable and must fail closed — the previous code
+        returned valid=True with only explanatory text, i.e. silently
+        fail-open. `revoked` (result field) is reserved for a positively
+        confirmed revocation; an asserted-but-unchecked status reports
+        `revocation_unchecked=True` with valid=False.
+        """
+        status = vc.credentialStatus
+        if not status:
+            return True, False, ""
+        if isinstance(status, dict) and status.get("revoked") is True:
+            return False, False, "; credentialStatus asserts revoked=true"
+        return (
+            False,
+            True,
+            "; credentialStatus present but revocation cannot be checked "
+            "by this SDK (no RevocationAnchor reader configured)",
         )
 
     async def verify_credential(self, vc: VerifiableCredential) -> VCVerificationResult:
@@ -452,13 +527,15 @@ class VCVerifier:
         if reason is not None:
             return self._result(vc, valid=False, explanation=reason)
 
-        # 5. Revocation status (informational until on-chain root check runs)
-        revoked = False
-        explanation = "Ed25519 signature verified"
-        if vc.credentialStatus:
-            explanation += "; revocation check requires on-chain root verification"
-
-        return self._result(vc, valid=True, revoked=revoked, explanation=explanation)
+        # 5. Revocation: fail closed when a status is asserted but cannot
+        # be checked (no anchor reader in this SDK) — never valid=True.
+        rev_ok, unchecked, suffix = self._revocation_verdict(vc)
+        return self._result(
+            vc,
+            valid=rev_ok,
+            revocation_unchecked=unchecked,
+            explanation="Ed25519 signature verified" + suffix,
+        )
 
     def verify_credential_sync(self, vc: VerifiableCredential) -> VCVerificationResult:
         """Synchronous verification of a VC."""
@@ -489,10 +566,12 @@ class VCVerifier:
         if reason is not None:
             return self._result(vc, valid=False, explanation=reason)
 
-        # 5. Revocation status (informational until on-chain root check runs)
-        revoked = False
-        explanation = "Ed25519 signature verified"
-        if vc.credentialStatus:
-            explanation += "; revocation check requires on-chain root verification"
-
-        return self._result(vc, valid=True, revoked=revoked, explanation=explanation)
+        # 5. Revocation: fail closed when a status is asserted but cannot
+        # be checked (no anchor reader in this SDK) — never valid=True.
+        rev_ok, unchecked, suffix = self._revocation_verdict(vc)
+        return self._result(
+            vc,
+            valid=rev_ok,
+            revocation_unchecked=unchecked,
+            explanation="Ed25519 signature verified" + suffix,
+        )

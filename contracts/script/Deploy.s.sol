@@ -21,6 +21,11 @@ contract Deploy is Script {
     // post-deploy verification scripts. Ephemeral per-run script storage.
     TimelockController public lastTimelock;
     QTrustGovernance public lastGovernance;
+    // Trust-infrastructure handles (audit H-1 regression coverage).
+    RevocationAnchor public lastRevocationAnchor;
+    PolicyCommitment public lastPolicyCommitment;
+    SchemaRegistry public lastSchemaRegistry;
+    TrustAnchorRegistry public lastTrustAnchorRegistry;
 
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("QTRUST_DEPLOYER_PRIVATE_KEY");
@@ -50,6 +55,9 @@ contract Deploy is Script {
         );
         timelock.grantRole(timelock.PROPOSER_ROLE(), address(governance));
         timelock.grantRole(timelock.EXECUTOR_ROLE(), address(governance));
+        // Audit H-2b (2026-12-12): governance (via its PROPOSER-gated cancel
+        // wrapper) can stop a mistaken scheduled operation inside the delay.
+        timelock.grantRole(timelock.CANCELLER_ROLE(), address(governance));
 
         console2.log("TimelockController deployed: ", address(timelock));
         console2.log("QTrustGovernance deployed:   ", address(governance));
@@ -152,6 +160,17 @@ contract Deploy is Script {
     }
 
     function _deployTrustInfrastructure(address deployer, TimelockController timelock) internal {
+        bytes32 adminRole = 0x00;
+        // Audit H-1 (2026-12-12): mirror the core-6 handover — grant the
+        // operational role to the timelock, grant admin to the timelock,
+        // then renounce BOTH deployer roles. Previously only admin was
+        // renounced, leaving the deployer able to update revocation roots,
+        // commit policy, create schemas and accredit issuers with no delay.
+        // Dev/E2E exception mirrors _handAdminToTimelock: a deployer listed
+        // in QTRUST_DEV_GRANTEE keeps operational roles for local E2E only.
+        address[] memory devGrantees = _devGrantees();
+        bool keepOperational = _isDevGrantee(deployer, devGrantees);
+
         // RevocationAnchor
         RevocationAnchor revocationImpl = new RevocationAnchor();
         RevocationAnchor revocation = RevocationAnchor(
@@ -160,13 +179,13 @@ contract Deploy is Script {
                 abi.encodeCall(RevocationAnchor.initialize, ())
             ))
         );
-        bytes32 adminRole = 0x00;
-        // Operational roles must not remain exclusively on the deployer:
-        // transfer them to the timelock BEFORE renouncing admin.
         revocation.grantRole(revocation.ISSUER_ADMIN_ROLE(), address(timelock));
         console2.log("  RevocationAnchor.ISSUER_ADMIN_ROLE ->", address(timelock));
         revocation.grantRole(adminRole, address(timelock));
-        revocation.renounceRole(adminRole, deployer);
+        _renounceDeployerRoles(
+            revocation, deployer, [revocation.ISSUER_ADMIN_ROLE(), bytes32(0)], keepOperational
+        );
+        lastRevocationAnchor = revocation;
 
         // PolicyCommitment
         PolicyCommitment policyImpl = new PolicyCommitment();
@@ -179,7 +198,10 @@ contract Deploy is Script {
         policy.grantRole(policy.POLICY_AUTHORITY_ROLE(), address(timelock));
         console2.log("  PolicyCommitment.POLICY_AUTHORITY_ROLE ->", address(timelock));
         policy.grantRole(adminRole, address(timelock));
-        policy.renounceRole(adminRole, deployer);
+        _renounceDeployerRoles(
+            policy, deployer, [policy.POLICY_AUTHORITY_ROLE(), bytes32(0)], keepOperational
+        );
+        lastPolicyCommitment = policy;
 
         // SchemaRegistry
         SchemaRegistry schemaImpl = new SchemaRegistry();
@@ -192,7 +214,10 @@ contract Deploy is Script {
         schema.grantRole(schema.SCHEMA_AUTHORITY_ROLE(), address(timelock));
         console2.log("  SchemaRegistry.SCHEMA_AUTHORITY_ROLE ->", address(timelock));
         schema.grantRole(adminRole, address(timelock));
-        schema.renounceRole(adminRole, deployer);
+        _renounceDeployerRoles(
+            schema, deployer, [schema.SCHEMA_AUTHORITY_ROLE(), bytes32(0)], keepOperational
+        );
+        lastSchemaRegistry = schema;
 
         // TrustAnchorRegistry
         TrustAnchorRegistry trustAnchorImpl = new TrustAnchorRegistry();
@@ -205,7 +230,10 @@ contract Deploy is Script {
         trustAnchor.grantRole(trustAnchor.GOVERNANCE_ROLE(), address(timelock));
         console2.log("  TrustAnchorRegistry.GOVERNANCE_ROLE ->", address(timelock));
         trustAnchor.grantRole(adminRole, address(timelock));
-        trustAnchor.renounceRole(adminRole, deployer);
+        _renounceDeployerRoles(
+            trustAnchor, deployer, [trustAnchor.GOVERNANCE_ROLE(), bytes32(0)], keepOperational
+        );
+        lastTrustAnchorRegistry = trustAnchor;
 
         console2.log("RevocationAnchor impl:      ", address(revocationImpl));
         console2.log("RevocationAnchor proxy:     ", address(revocation));

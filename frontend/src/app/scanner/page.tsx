@@ -76,8 +76,12 @@ export default function ScannerPage() {
                 ))}
               </ol>
               <p className="text-micro leading-5 text-muted-foreground sm:mt-5">
-                Web scans run against server-mounted demo directories and are open to
-                every visitor — no account, no wallet, no key. For live TLS host scans
+                Web scans run against server-mounted demo directories, so they
+                need an operator key (see Operator access below) — only if the
+                deployment has one configured; an unconfigured development
+                deployment stays open. Verification, risk scoring and compliance
+                evaluation are open to every visitor, no account, no wallet, no
+                key. For live TLS host scans
                 of your own network, use the{" "}
                 <code className="rounded bg-muted px-1 py-0.5 font-mono text-label text-foreground">
                   crypto-inspector

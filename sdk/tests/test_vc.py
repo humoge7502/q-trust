@@ -170,3 +170,81 @@ class TestMalformedProofValue:
         )
         # _verify_proof returns a reason string instead of raising ValueError.
         assert verifier._verify_proof(vc, None) == "invalid_signature"
+
+
+class TestRevocationFailClosed:
+    """2026-12-12: an asserted credentialStatus must never yield valid=True
+    when this SDK cannot check it (previously fail-open)."""
+
+    def _signed_vc(self, status):
+        from nacl.signing import SigningKey
+
+        sk = SigningKey.generate()
+        issuer = VCIssuer(
+            issuer_did="did:web:example.com", private_key=sk.encode()
+        )
+        vc = issuer.issue(
+            subject_did="did:web:subject.example.com",
+            claims={"claim": "x"},
+        )
+        if status is not None:
+            # Status is part of the signed payload: attach BEFORE signing by
+            # re-issuing with the field set, then re-sign via the issuer.
+            vc.credentialStatus = status
+            vc = issuer._sign(vc)
+        pub = sk.verify_key.encode()
+        import base58
+
+        mb = "z" + base58.b58encode(b"\xed\x01" + pub).decode()
+        doc = SimpleNamespace(
+            verificationMethod=[{"id": "did:web:example.com#key-1", "publicKeyMultibase": mb}],
+            authentication=["did:web:example.com#key-1"],
+            assertionMethod=[],
+        )
+        resolver = SimpleNamespace(
+            resolve_sync=lambda did: doc,
+            get_authentication_key=lambda d: d.verificationMethod[0],
+        )
+        return VCVerifier(resolver=resolver), vc
+
+    def test_asserted_status_fails_closed_unchecked(self):
+        verifier, vc = self._signed_vc(
+            {"id": "https://example.com/status/1", "type": "RevocationList2020Status"}
+        )
+        result = verifier.verify_credential_sync(vc)
+        assert result.valid is False
+        assert result.revocation_unchecked is True
+        assert "revocation" in result.explanation
+
+    def test_asserted_revoked_true_fails_closed(self):
+        verifier, vc = self._signed_vc(
+            {"id": "https://example.com/status/1", "type": "RevocationList2020Status", "revoked": True}
+        )
+        result = verifier.verify_credential_sync(vc)
+        assert result.valid is False
+        assert "revoked=true" in result.explanation
+
+    def test_no_status_still_valid_when_signature_ok(self):
+        verifier, vc = self._signed_vc(None)
+        result = verifier.verify_credential_sync(vc)
+        assert result.valid is True
+
+
+class TestMalformedKeyMaterial:
+    """Untrusted DID-document key material must fail closed, not raise."""
+
+    def test_bad_base58_returns_unavailable(self):
+        verifier = VCVerifier(resolver=None)
+        assert (
+            verifier._extract_public_key({"publicKeyMultibase": "z!!!not-base58!!!"})
+            is None
+        )
+
+    def test_bad_jwk_base64_returns_unavailable(self):
+        verifier = VCVerifier(resolver=None)
+        assert (
+            verifier._extract_public_key(
+                {"publicKeyJwk": {"kty": "OKP", "crv": "Ed25519", "x": "%%%"}}
+            )
+            is None
+        )

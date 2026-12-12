@@ -757,9 +757,10 @@ export async function verifyCertificationBundle(
         }
       }
     } catch (err) {
-      result.reasons.push(
-        `signature verification failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      // F7: generic reason — resolver/internal error text (URLs, statuses)
+      // must not reach anonymous verification callers.
+      void err;
+      result.reasons.push("signature verification failed");
     }
   }
   result.checked.signature = signatureOk;

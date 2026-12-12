@@ -12,6 +12,7 @@ import {MigrationRegistry} from "../src/MigrationRegistry.sol";
 import {AuditRegistry} from "../src/AuditRegistry.sol";
 import {ComplianceAttestation} from "../src/ComplianceAttestation.sol";
 import {PolicyCommitment} from "../src/PolicyCommitment.sol";
+import {RevocationAnchor} from "../src/RevocationAnchor.sol";
 import {SchemaRegistry} from "../src/SchemaRegistry.sol";
 import {TrustAnchorRegistry} from "../src/TrustAnchorRegistry.sol";
 import {QTrustGovernance} from "../src/QTrustGovernance.sol";
@@ -256,5 +257,70 @@ contract AuditRemediationsTest is Test {
         );
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(sk, digest);
         return abi.encodePacked(r, s, v);
+    }
+
+    // ------------------------------------------------------------------
+    // H-1 (2026-12-12): trust-infrastructure operational roles must leave
+    // the deployer with the timelock, exactly like the core six.
+    // ------------------------------------------------------------------
+    function test_H1_DeployScript_RenouncesTrustInfraOperationalRoles() public {
+        uint256 deployerKey = 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80;
+        vm.setEnv("QTRUST_DEPLOYER_PRIVATE_KEY", vm.toString(deployerKey));
+        address deployer = vm.addr(deployerKey);
+
+        Deploy script = new Deploy();
+        script.run();
+
+        TimelockController timelock = script.lastTimelock();
+        bytes32 adminRole = 0x00;
+
+        RevocationAnchor revocation = script.lastRevocationAnchor();
+        assertFalse(revocation.hasRole(adminRole, deployer), "H1: deployer keeps revocation admin");
+        assertFalse(
+            revocation.hasRole(revocation.ISSUER_ADMIN_ROLE(), deployer),
+            "H1: deployer keeps ISSUER_ADMIN_ROLE"
+        );
+        assertTrue(
+            revocation.hasRole(revocation.ISSUER_ADMIN_ROLE(), address(timelock)),
+            "H1: timelock must hold ISSUER_ADMIN_ROLE"
+        );
+
+        PolicyCommitment policy = script.lastPolicyCommitment();
+        assertFalse(
+            policy.hasRole(policy.POLICY_AUTHORITY_ROLE(), deployer),
+            "H1: deployer keeps POLICY_AUTHORITY_ROLE"
+        );
+        assertTrue(
+            policy.hasRole(policy.POLICY_AUTHORITY_ROLE(), address(timelock)),
+            "H1: timelock must hold POLICY_AUTHORITY_ROLE"
+        );
+
+        SchemaRegistry schema = script.lastSchemaRegistry();
+        assertFalse(
+            schema.hasRole(schema.SCHEMA_AUTHORITY_ROLE(), deployer),
+            "H1: deployer keeps SCHEMA_AUTHORITY_ROLE"
+        );
+        assertTrue(
+            schema.hasRole(schema.SCHEMA_AUTHORITY_ROLE(), address(timelock)),
+            "H1: timelock must hold SCHEMA_AUTHORITY_ROLE"
+        );
+
+        TrustAnchorRegistry trustAnchor = script.lastTrustAnchorRegistry();
+        assertFalse(
+            trustAnchor.hasRole(trustAnchor.GOVERNANCE_ROLE(), deployer),
+            "H1: deployer keeps trust-anchor GOVERNANCE_ROLE"
+        );
+        assertTrue(
+            trustAnchor.hasRole(trustAnchor.GOVERNANCE_ROLE(), address(timelock)),
+            "H1: timelock must hold GOVERNANCE_ROLE"
+        );
+        assertFalse(trustAnchor.hasRole(adminRole, deployer), "H1: deployer keeps trust-anchor admin");
+
+        // H-2b: governance holds CANCELLER so scheduled ops can be stopped.
+        QTrustGovernance governance = script.lastGovernance();
+        assertTrue(
+            timelock.hasRole(timelock.CANCELLER_ROLE(), address(governance)),
+            "H2b: governance must hold timelock CANCELLER_ROLE"
+        );
     }
 }

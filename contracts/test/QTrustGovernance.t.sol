@@ -219,4 +219,77 @@ contract QTrustGovernanceTest is Test {
         );
         assertFalse(vendors.isVendorActive(vendor), "executed by third party");
     }
+
+    // ------------------------------------------------------------------
+    // H-2b (2026-12-12): cancel stops a scheduled op; upgrades have exactly
+    // one sanctioned path (scheduleUpgrade), raw schedule stays blocked.
+    // ------------------------------------------------------------------
+    function _grantCanceller() internal {
+        // The timelock's admin is the timelock itself post-construction, so
+        // the grant must ride a self-administered timelock call — the same
+        // pattern Deploy uses between construction and renunciation.
+        bytes memory grantData = abi.encodeCall(
+            IAccessControl.grantRole, (timelock.CANCELLER_ROLE(), address(governance))
+        );
+        vm.prank(admin);
+        timelock.schedule(address(timelock), 0, grantData, bytes32(0), keccak256("grant-canceller"), 2 days);
+        vm.warp(block.timestamp + 2 days + 1);
+        vm.prank(admin);
+        timelock.execute(address(timelock), 0, grantData, bytes32(0), keccak256("grant-canceller"));
+    }
+
+    function test_CancelRemovesScheduledOperation() public {
+        _grantCanceller();
+        vm.startPrank(deployer);
+        vendors.registerVendor(vendor, "ACME", "ipfs://");
+        bytes32 salt = keccak256("cancel-me");
+        governance.scheduleDeactivateVendor(vendor, salt);
+        bytes memory data = abi.encodeCall(VendorRegistry.deactivateVendor, (vendor));
+        bytes32 id = keccak256(abi.encode(address(vendors), uint256(0), data, bytes32(0), salt));
+        assertTrue(timelock.isOperationPending(id), "H2b: op must be pending pre-cancel");
+        governance.cancel(address(vendors), data, salt);
+        vm.stopPrank();
+        assertFalse(timelock.isOperationPending(id), "H2b: op must be gone post-cancel");
+        assertTrue(vendors.isVendorActive(vendor), "H2b: vendor untouched by cancel");
+    }
+
+    function test_CancelRequiresProposerRole() public {
+        _grantCanceller();
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert();
+        governance.cancel(address(vendors), abi.encodeCall(VendorRegistry.deactivateVendor, (vendor)), keccak256("x"));
+    }
+
+    function test_ScheduleUpgradeQueuesTimelockUpgrade() public {
+        // A fresh UUPS implementation (code exists, never becomes admin).
+        address newImpl = address(new AssetRegistry());
+        bytes32 salt = keccak256("upgrade-assets");
+        vm.prank(deployer);
+        governance.scheduleUpgrade(address(assets), newImpl, salt);
+
+        bytes memory data = abi.encodeWithSelector(0x4f1ef286, newImpl, bytes(""));
+        bytes32 id = keccak256(abi.encode(address(assets), uint256(0), data, bytes32(0), salt));
+        assertTrue(timelock.isOperationPending(id), "H2b: upgrade must be queued on the timelock");
+    }
+
+    function test_ScheduleUpgradeRejectsZeroAddresses() public {
+        address newImpl = address(new AssetRegistry());
+        vm.startPrank(deployer);
+        vm.expectRevert(QTrustGovernance.ForbiddenGovernanceCall.selector);
+        governance.scheduleUpgrade(address(0), newImpl, keccak256("u1"));
+        vm.expectRevert(QTrustGovernance.ForbiddenGovernanceCall.selector);
+        governance.scheduleUpgrade(address(assets), address(0), keccak256("u2"));
+        vm.expectRevert(QTrustGovernance.ForbiddenGovernanceCall.selector);
+        governance.scheduleUpgrade(address(assets), address(0xBEEF), keccak256("u3"));
+        vm.stopPrank();
+    }
+
+    function test_RawScheduleStillBlocksUpgradeSelectors() public {
+        vm.startPrank(deployer);
+        vm.expectRevert(QTrustGovernance.ForbiddenGovernanceCall.selector);
+        governance.schedule(
+            address(assets), abi.encodeWithSelector(0x4f1ef286, address(0xBEEF), bytes("")), keccak256("raw-upgrade")
+        );
+        vm.stopPrank();
+    }
 }

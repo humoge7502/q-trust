@@ -712,6 +712,10 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/evidence/verify", {
+    // F5: a self-consistent entry triggers a full-chain re-hash. Throttle
+    // per route well below the global budget so chain growth cannot be
+    // turned into anonymous CPU/DB amplification.
+    config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: { body: EvidenceVerifySchema },
   }, async (request, reply) => {
     const { ledger } = request.body as {

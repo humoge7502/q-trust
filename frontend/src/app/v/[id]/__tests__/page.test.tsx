@@ -19,6 +19,7 @@ const apiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => apiMocks);
+vi.mock("@/lib/ipfs-fetch", () => ({ fetchIpfsJson: apiMocks.fetchIpfsJson }));
 
 // `notFound()` is only reached on a clean 404; the unavailable branch under
 // test never calls it. The stub keeps the module import hermetic.

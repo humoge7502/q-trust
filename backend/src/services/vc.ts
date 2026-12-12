@@ -209,14 +209,24 @@ export function didKeyToPublicKey(did: string): Uint8Array | null {
 /**
  * Resolve the issuer seed once per process so every credential has the same
  * issuer identity and can be verified after the credential was issued.
- * Production requires an operator-managed key; development uses a fixed,
- * clearly non-production seed rather than generating a new identity per call.
+ * Production requires an operator-managed key. The public development seed
+ * is accepted ONLY for an explicitly local, non-production process:
+ * `NODE_ENV=development|test` marks a local run, and any other value
+ * (unset, `staging`, …) on a reachable deployment must supply a real key
+ * or set `QTRUST_ALLOW_DEV_ISSUER=1` knowingly (F6, 2026-12-12 — a preview
+ * deploy with NODE_ENV unset previously signed forgeable bundles).
  */
 let cachedIssuerSeed: { key: string; seed: Uint8Array } | null = null;
 function issuerSeed(): Uint8Array {
   const env = process.env.QTRUST_VC_ISSUER_KEY?.trim() ?? "";
-  if (process.env.NODE_ENV === "production" && !/^[0-9a-fA-F]{64}$/.test(env)) {
-    throw new Error("QTRUST_VC_ISSUER_KEY must be a 32-byte hex key in production");
+  const nodeEnv = process.env.NODE_ENV ?? "";
+  const isLocalDev = nodeEnv === "development" || nodeEnv === "test";
+  const devIssuerOptIn = process.env.QTRUST_ALLOW_DEV_ISSUER === "1";
+  if (!/^[0-9a-fA-F]{64}$/.test(env) && !isLocalDev && !devIssuerOptIn) {
+    throw new Error(
+      "QTRUST_VC_ISSUER_KEY must be a 32-byte hex key outside local development " +
+        "(or set QTRUST_ALLOW_DEV_ISSUER=1 for an explicitly local run)",
+    );
   }
   if (cachedIssuerSeed?.key === env) return cachedIssuerSeed.seed;
 
@@ -615,7 +625,9 @@ export async function verifyCredential(raw: Record<string, unknown>): Promise<Ve
     return {
       valid: false,
       reason: "did_resolution_failed",
-      detail: err instanceof Error ? err.message : "DID resolution failed",
+      // F7: generic client detail — resolver errors embed URLs/statuses that
+      // aid SSRF reconnaissance. The cause is logged server-side instead.
+      detail: "Issuer DID could not be resolved",
       issuer_did: vc.issuer,
       subject_did: (vc.credentialSubject.id as string) ?? undefined,
       has_proof: true,
@@ -659,10 +671,13 @@ export async function verifyCredential(raw: Record<string, unknown>): Promise<Ve
       };
     }
   } catch (err) {
+    // F7: the thrown message ("invalid signature length") is already covered
+    // by the generic detail; never echo internal error text to callers.
+    void err;
     return {
       valid: false,
       reason: "invalid_signature",
-      detail: err instanceof Error ? err.message : "Signature verification failed",
+      detail: "Signature verification failed",
       issuer_did: vc.issuer,
       subject_did: (vc.credentialSubject.id as string) ?? undefined,
       has_proof: true,

@@ -24,18 +24,20 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.x509.oid import NameOID
 
 # (filename, common name, key builder, signature hash, days of validity, org)
+# The 2048-bit / P-256 entries are deliberate legacy fixtures: the key-size
+# spectrum (1024→2048→4096, EC256→EC384) is what the scanner demo audits.
 CERTS = [
     # Deliberately weak fixture: the demo estate is a legacy payments estate,
     # and this certificate exists so the scanner has a sub-2048-bit RSA asset
     # to find. It signs nothing and the key never leaves out/estate/.
     ("legacy-payments-rsa1024.pem", "payments.legacy.internal", lambda: rsa.generate_private_key(public_exponent=65537, key_size=1024), hashes.SHA256(), 400, "Bharat Payments Ltd"),  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
-    ("api-gateway-rsa2048.pem", "api.bharatpay.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), hashes.SHA256(), 300, "Bharat Payments Ltd"),
-    ("core-banking-rsa2048.pem", "core.bharatpay.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), hashes.SHA256(), 90, "Bharat Payments Ltd"),
+    ("api-gateway-rsa2048.pem", "api.bharatpay.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), hashes.SHA256(), 300, "Bharat Payments Ltd"),  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
+    ("core-banking-rsa2048.pem", "core.bharatpay.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), hashes.SHA256(), 90, "Bharat Payments Ltd"),  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
     ("hsm-signing-rsa4096.pem", "sign.hsm.bharatpay.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=4096), hashes.SHA256(), 720, "Bharat Payments Ltd"),
-    ("mobile-tls-ec256.pem", "m.bharatpay.in", lambda: ec.generate_private_key(ec.SECP256R1()), hashes.SHA256(), 200, "Bharat Payments Ltd"),
+    ("mobile-tls-ec256.pem", "m.bharatpay.in", lambda: ec.generate_private_key(ec.SECP256R1()), hashes.SHA256(), 200, "Bharat Payments Ltd"),  # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size
     ("partner-mtls-ec384.pem", "mtls.partner.bharatpay.in", lambda: ec.generate_private_key(ec.SECP384R1()), hashes.SHA384(), 365, "Bharat Payments Ltd"),
     ("modern-api-ed25519.pem", "modern-api.bharatpay.in", ed25519.Ed25519PrivateKey.generate, None, 365, "Bharat Payments Ltd"),
-    ("expiring-vendor-rsa2048.pem", "vendor.kyc-partner.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), hashes.SHA256(), 12, "KYC Partner Pvt Ltd"),
+    ("expiring-vendor-rsa2048.pem", "vendor.kyc-partner.in", lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), hashes.SHA256(), 12, "KYC Partner Pvt Ltd"),  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
 ]
 
 

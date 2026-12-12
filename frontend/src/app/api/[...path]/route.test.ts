@@ -67,7 +67,6 @@ describe("S-1 proxy route allowlist", () => {
 
   describe("public reads are proxied", () => {
     it.each([
-      ["GET", ["v1", "stats"]],
       ["GET", ["v1", "health"]],
       ["GET", ["v1", "assets", "asset-1"]],
       ["GET", ["v1", "assets", "asset-1", "verify"]],
@@ -94,32 +93,46 @@ describe("S-1 proxy route allowlist", () => {
       ["v1", "compliance", "full-report"],
       ["v1", "credentials", "verify"],
       ["v1", "evidence", "verify"],
-      // Demo surface: the shipped scanner, roadmap, evidence and planner
-      // controls are usable by anonymous visitors.
-      ["v1", "scan", "source"],
-      ["v1", "scan", "manifests"],
-      ["v1", "scan", "full"],
       ["v1", "roadmap", "generate"],
-      ["v1", "evidence", "create"],
-      ["v1", "plans"],
-      ["v1", "gpu", "side-channel", "analyze"],
-      ["v1", "gpu", "rl", "plan"],
-      ["v1", "gpu", "anomaly", "score"],
     ])("POST %j", async (...segments: string[]) => {
       const res = await call("POST", segments);
       expect(res.status).not.toBe(403);
     });
 
-    it("proxies GPU status and quantum estimation reads", async () => {
-      for (const segments of [
-        ["v1", "gpu", "status"],
-        ["v1", "gpu", "quantum", "estimate", "2048"],
-      ]) {
-        fetchMock.mockClear();
-        const res = await call("GET", segments);
-        expect(res.status).not.toBe(403);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-      }
+    // F1 (2026-12-12): scan/plans/gpu/evidence-create/assurance are
+    // requireApiKey-gated at the backend, so they are operator routes now.
+    // Anonymous callers get the machine-readable operator prompt; with a
+    // caller credential the proxy forwards it (never the server key).
+    it.each([
+      ["POST", ["v1", "scan", "source"]],
+      ["POST", ["v1", "scan", "manifests"]],
+      ["POST", ["v1", "scan", "full"]],
+      ["POST", ["v1", "scan", "repo"]],
+      ["POST", ["v1", "scan", "snippet"]],
+      ["POST", ["v1", "evidence", "create"]],
+      ["POST", ["v1", "plans"]],
+      ["POST", ["v1", "plan", "objective"]],
+      ["POST", ["v1", "gpu", "side-channel", "analyze"]],
+      ["POST", ["v1", "gpu", "rl", "plan"]],
+      ["POST", ["v1", "gpu", "anomaly", "score"]],
+      ["POST", ["v1", "assurance", "report"]],
+      ["GET", ["v1", "gpu", "status"]],
+      ["GET", ["v1", "gpu", "quantum", "estimate", "2048"]],
+      ["GET", ["v1", "stats"]],
+    ])("%s %j requires the caller's own key (never the server key)", async (method, segments) => {
+      const anon = await call(method, segments as string[]);
+      expect(anon.status).toBe(403);
+      await expect(anon.json()).resolves.toMatchObject({ code: "operator_key_required" });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      const keyed = await call(method, segments as string[], {
+        "x-qtrust-api-key": "qtrust-fixture-caller-value",
+      });
+      expect(keyed.status).not.toBe(403);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const sent = upstreamHeaders();
+      expect(sent.get("x-api-key")).toBe("qtrust-fixture-caller-value");
+      expect(sent.get("x-api-key")).not.toBe("qtrust-fixture-server-value");
     });
   });
 
@@ -187,6 +200,13 @@ describe("S-1 proxy route allowlist", () => {
       ["GET", ["v1", "."]],
       ["GET", ["..", "health"]],
       ["POST", ["v1", "scan", "source", "..", "relay", "attestation"]],
+      // Encoded-slash variant: `%2e%2e%2fwrite` decodes to ONE segment
+      // "../write" — not "..", so the segment-equality guard alone passes,
+      // yet fetch URL normalization lands it on /v1/write. A segment must
+      // never contain a path separator (found 2026-12-12, F2).
+      ["POST", ["v1", "scan", "../write/assets"]],
+      ["GET", ["v1", "stats/../webhooks/subscribers"]],
+      ["POST", ["v1", "scan", "..\\write\\assets"]],
     ])("%s %j is rejected with 400 and never forwarded", async (method, segments) => {
       const res = await call(method, segments as string[]);
       expect(res.status).toBe(400);
@@ -316,8 +336,8 @@ describe("S-1 proxy route allowlist", () => {
       expect(upstreamHeaders().get("x-api-key")).toBe("qtrust-fixture-server-value");
     });
 
-    it("attaches the server key to public compute routes (scanner stays usable)", async () => {
-      await call("POST", ["v1", "scan", "full"], { "x-qtrust-api-key": "qtrust-fixture-caller-value" });
+    it("attaches the server key to public compute routes (roadmap stays usable)", async () => {
+      await call("POST", ["v1", "roadmap", "generate"], { "x-qtrust-api-key": "qtrust-fixture-caller-value" });
       expect(upstreamHeaders().get("x-api-key")).toBe("qtrust-fixture-server-value");
       expect(upstreamHeaders().get("x-qtrust-api-key")).toBeNull();
     });

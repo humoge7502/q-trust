@@ -12,13 +12,14 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import serialization
 
 
-TLS_KEY_SIZE = 2048
+TLS_KEY_SIZE = 2048  # demo-estate fixture: intentionally legacy (never deployed)
 SESSION_DIGEST = "sha256"
 
 
 def generate_termination_key():
     """RSA-2048 key used by the public TLS listener."""
-    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    # Deliberately classical-only demo target for the scanner (see module docstring).
+    return rsa.generate_private_key(public_exponent=65537, key_size=TLS_KEY_SIZE)  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
 
 
 def load_certificate_chain(path: str) -> bytes:

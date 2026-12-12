@@ -177,7 +177,7 @@ export const TABS: {
     icon: RadarIcon,
     step: "01",
     purpose:
-      "Parse a directory into CycloneDX-style findings. Open to every visitor — no key, no wallet.",
+      "Parse a directory into CycloneDX-style findings. Server-side scans need an operator key; the CLI scans locally with none.",
   },
   {
     id: "risk",

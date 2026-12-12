@@ -102,8 +102,10 @@ describe("API route policy", () => {
     expect(classifyEndpoint("/v1/plans/did:web:example", "GET")).toBeNull();
     // ...while the operator surface behind them still requires a key.
     expect(classifyEndpoint("/v1/relay/attestation", "POST")).toBe("operator");
-    // The planner, scanner and GPU panels are open compute (demo posture).
-    expect(classifyEndpoint("/v1/plans", "POST")).toBe("public-compute");
+    // Scanner/planner/GPU are backend requireApiKey routes, so the proxy
+    // classifies them operator too (F1, 2026-12-12) — lending them the
+    // server admin key made them anonymous-admin.
+    expect(classifyEndpoint("/v1/plans", "POST")).toBe("operator");
     // Planner liveness is a public read so the canary and the UI can observe
     // which planner is serving. Planning itself stays POST-only.
     expect(classifyEndpoint("/v1/planner/health", "GET")).toBe("public-read");
@@ -146,24 +148,36 @@ describe("API route policy", () => {
     expect(classifyEndpoint("/v1/auth/session", "GET")).toBeNull();
     expect(classifyEndpoint("/v1/auth/session/revoke", "GET")).toBeNull();
 
-    // Compute for anonymous browsers: scanner, planner, evidence, GPU panels.
+    // Backend requireApiKey surface (F1): filesystem scans, evidence
+    // appends, planner/GPU/assurance compute and scan-history reads. The
+    // proxy must never lend these the server admin key.
     for (const [path, method] of [
-      ["/v1/risk/score", "POST"],
-      ["/v1/compliance/evaluate", "POST"],
-      ["/v1/evidence/verify", "POST"],
       ["/v1/scan/full", "POST"],
       ["/v1/scan/source", "POST"],
       ["/v1/scan/manifests", "POST"],
       ["/v1/scan/repo", "POST"],
-      ["/v1/roadmap/generate", "POST"],
+      ["/v1/scan/snippet", "POST"],
       ["/v1/evidence/create", "POST"],
       ["/v1/plans", "POST"],
+      ["/v1/plan/objective", "POST"],
       ["/v1/gpu/side-channel/analyze", "POST"],
       ["/v1/gpu/rl/plan", "POST"],
       ["/v1/gpu/anomaly/score", "POST"],
       ["/v1/gpu/quantum/estimate/2048", "GET"],
-      ["/v1/certify/verify", "POST"],
       ["/v1/assurance/report", "POST"],
+      ["/v1/stats", "GET"],
+    ] as Array<[string, string]>) {
+      expect(endpointRequiresOperatorKey(path, method), `${method} ${path}`).toBe(true);
+      expect(classifyEndpoint(path, method), `${method} ${path}`).toBe("operator");
+    }
+
+    // Stateless compute for anonymous browsers (backend-open routes only).
+    for (const [path, method] of [
+      ["/v1/risk/score", "POST"],
+      ["/v1/compliance/evaluate", "POST"],
+      ["/v1/evidence/verify", "POST"],
+      ["/v1/roadmap/generate", "POST"],
+      ["/v1/certify/verify", "POST"],
     ] as Array<[string, string]>) {
       expect(endpointRequiresOperatorKey(path, method), `${method} ${path}`).toBe(false);
       expect(classifyEndpoint(path, method)).toBe("public-compute");
