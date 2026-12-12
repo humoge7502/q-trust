@@ -1,0 +1,8 @@
+=== RED-TEAM ADDENDUM (2026-12-12) ===
+Reviewer: 13 HOLDS, 2 PARTIAL (proxiableUUID scope-by-design; did double-encoding).
+Lead verification: did %252e%252e reproduced end-to-end (single unquote left
+ %2e%2e in URL; httpx wire-safe, server double-decode = traversal risk).
+FIX G-11: reject decoded segment/domain containing residual '%'.
+Tests: sdk test_did +7 cases; full SDK 109 passed | 1 skipped.
+Reviewer closing paragraph: incoherent, discarded (recorded in S12).
+Residuals unchanged: H-1 proposer, on-chain unknown, static-tier CSP (S17).
