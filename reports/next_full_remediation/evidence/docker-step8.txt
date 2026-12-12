@@ -1,0 +1,13 @@
+=== DOCKER / DEPLOYMENT VERIFICATION (Step 8) ===
+Local Docker daemon: DOWN (docker info fails) — real image builds BLOCKED locally.
+CI: .github/workflows/publish-docker.yml builds backend+planner ONLY on v* tags;
+ no PR-time docker build job exists. Frontend Dockerfile has NO CI build at all.
+Static audit (all 3 Dockerfiles):
+ - backend: node:20-bookworm-slim multi-stage, npm ci (lock), USER qtrust, HEALTHCHECK OK
+ - frontend: node:22-alpine multi-stage, npm ci, USER qtrust, HEALTHCHECK OK
+ - planner: python:3.14-slim (floating tag), pip -r requirements.lock, USER planner OK
+All base images are floating tags (no digests) — Dependabot docker bumps configured.
+Node version skew: CI backend 20 / frontend 22; images 20/22; PR #98 -> node:25 pending.
+VERDICT: BLOCKED on daemon; recommend (a) start Docker locally and build, or
+ (b) add a PR-time build-only docker job (no push) for all three images.
+ Owner action either way — recorded in evidence package §17.
