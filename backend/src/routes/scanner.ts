@@ -596,6 +596,10 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/risk/score", {
+    // Audit G-8 (2026-12-12): public-compute routes previously relied solely
+    // on the global 120/min limiter. A 60/min per-route ceiling matches the
+    // F5 pattern applied to keyed routes and bounds CPU per endpoint.
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: RiskScoreSchema, response: { 200: ScoredFindingsResponseSchema } },
   }, async (request) => {
     const { findings } = request.body as { findings: InspectorFinding[] };
@@ -604,6 +608,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/risk/summary", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: {
       body: RiskScoreSchema,
       response: {
@@ -642,6 +647,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/compliance/evaluate", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: ComplianceEvaluateSchema, response: { 200: ComplianceEvaluateResponseSchema } },
   }, async (request) => {
     const { findings, framework } = request.body as { findings: InspectorFinding[]; framework: string };
@@ -656,6 +662,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/compliance/full-report", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: RiskScoreSchema },
   }, async (request) => {
     const { findings } = request.body as { findings: InspectorFinding[] };
@@ -824,6 +831,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/roadmap/generate", {
+    config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: RiskScoreSchema },
   }, async (request) => {
     const { findings, dailyRate } = request.body as { findings: InspectorFinding[]; dailyRate?: number };

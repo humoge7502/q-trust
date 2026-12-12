@@ -1,0 +1,10 @@
+=== BACKEND RATE LIMITS (G-8) + SUBSCRIBERS PARITY ===
+G-8: /v1/risk/score, /v1/risk/summary, /v1/compliance/evaluate,
+ /v1/compliance/full-report, /v1/roadmap/generate gain 60/min per-route
+ limits (previously global 120/min only). Matches F5 pattern.
+GET /v1/webhooks/subscribers: backend requireApiKey, but proxy policy
+ exposes only POST /v1/webhooks/* as operator -> unreachable via proxy.
+ Decision: DOCUMENTED AS-IS. No frontend caller exists (only generated
+ api-schema.ts references it); safe-direction breakage (closed, not open).
+ Adding an operator GET rule would widen the proxy surface for zero UI need.
+Tests: backend 423p/2s, tsc clean.
