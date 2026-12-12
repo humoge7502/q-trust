@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import ipaddress
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -688,8 +689,19 @@ def passport_build(
     if generate_key:
         private_key, public_key = generate_keypair()
         key_file = output.with_suffix(".key")
-        key_file.write_text(private_key)
-        console.print(f"[yellow]New signing key written to {key_file} -- keep it private[/yellow]")
+        # Audit G-6: the passport signing key must not be world-readable.
+        # Create with 0o600 directly (open-with-mode avoids a window where a
+        # default-umask file is readable); on existing files, tighten after.
+        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, private_key.encode())
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(key_file, 0o600)
+        except OSError:
+            pass  # non-POSIX filesystems (e.g. Windows) may not support modes
+        console.print(f"[yellow]New signing key written to {key_file} (mode 0600) -- keep it private[/yellow]")
     elif key_file:
         private_key = key_file.read_text().strip()
     else:

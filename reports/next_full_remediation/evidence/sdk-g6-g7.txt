@@ -1,0 +1,11 @@
+=== SDK + INSPECTOR HARDENING (G-6/G-7, 2026-12-12) ===
+G-6: passport signing key written with default umask (world-readable).
+ Now created via os.open(...,0o600) + chmod 0600 (POSIX-safe, no-op fallback).
+G-7: did:web URL building never percent-decoded segments and allowed
+ '..' path segments into the fetched URL. Now: unquote per spec, reject
+ empty/./../backslash/slash-containing segments with ValueError.
+ GPU hook question RESOLVED: registerGPURoutes is called via
+ server.register(registerGPURoutes) (backend/src/server.ts:260) ->
+ encapsulated context; preHandler hook cannot gate unrelated routes.
+Tests: sdk test_did+test_vc green (see run log); inspector key-mode verified
+ by code inspection + ast.parse (full suite rerun in step-10 gate).
