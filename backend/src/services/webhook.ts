@@ -28,33 +28,23 @@ export function isPublicHttpsUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "https:") return false;
+    // Audit G-5: only the default HTTPS port. A subscriber-controlled custom
+    // port turns delivery into a port-scan/BEACON oracle against the target
+    // host; webhook receivers conventionally live on 443.
+    if (parsed.port && parsed.port !== "443") return false;
     const host = parsed.hostname.toLowerCase();
-    // Block obviously non-routable / private targets.
+    // Block obviously non-routable / private targets. IP literals are judged
+    // by the same expanded-hextet rules as DNS answers (isPrivateIp) —
+    // string-prefix checks miss spellings like 0:0:0:0:0:0:0:1. Plain DNS
+    // names are NOT IP literals: isPrivateIp fails closed on unparseable
+    // input, which is correct for addresses but would block every hostname;
+    // names are validated later against their resolved addresses.
+    const isIpLiteral = host.includes(":") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
     if (
       host === "localhost" ||
-      host === "0.0.0.0" ||
       host.endsWith(".local") ||
       host.endsWith(".internal") ||
-      /^127\./.test(host) ||
-      /^10\./.test(host) ||
-      /^192\.168\./.test(host) ||
-      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host) ||
-      /^169\.254\./.test(host) ||
-      /^100\.64\./.test(host) ||
-      /^198\.18\./.test(host) ||
-      /^192\.0\.0\./.test(host) ||
-      host === "::1" ||
-      host.startsWith("fe80:") ||
-      host.startsWith("fc") ||
-      host.startsWith("fd") ||
-      /^::ffff:/.test(host) ||
-      /^fec0:/.test(host) ||
-      /^\[::ffff:/.test(host) ||
-      /^\[fc/.test(host) ||
-      /^\[fd/.test(host) ||
-      /^\[fe80:/.test(host) ||
-      /^\[fec0:/.test(host) ||
-      /^\[::1\]/.test(host)
+      (isIpLiteral && isPrivateIp(host))
     ) {
       return false;
     }
@@ -97,36 +87,54 @@ const BLOCKED_IPV4_CIDRS = [
   "240.0.0.0/4", // reserved
 ];
 
-const BLOCKED_IPV6_PREFIXES = [
-  "::", // unspecified
-  "::1", // loopback
-  "fc", // fc00::/7 — unique local addresses (covers fd00::/8)
-  "fd",
-  "fe8", // fe80::/10 — link-local
-  "fe9",
-  "fea",
-  "feb",
-  "ff", // ff00::/8 — multicast
-  "fec0", // deprecated site-local
-];
-
-function mappedIpv4FromIpv6(address: string): string | null {
-  const match = address.toLowerCase().match(/^::ffff:(?:([0-9a-f]{1,4}):([0-9a-f]{1,4})|(\d{1,3}(?:\.\d{1,3}){3}))$/);
-  if (!match) return null;
-  if (match[3]) return match[3];
-  const high = Number.parseInt(match[1], 16);
-  const low = Number.parseInt(match[2], 16);
-  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+/** Expand an IPv6 address to eight zero-padded hextets, or null if unparseable. */
+function expandIpv6(address: string): string[] | null {
+  const lower = address.toLowerCase().split("%")[0]; // strip zone id
+  const halves = lower.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 ? (halves[1] ? halves[1].split(":") : []) : [];
+  // Embedded IPv4 in the final group, e.g. ::ffff:127.0.0.1
+  const last = tail.length ? tail : head;
+  if (last.length && last[last.length - 1].includes(".")) {
+    const v4 = last[last.length - 1];
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(v4)) return null;
+    const [a, b, c, d] = v4.split(".").map(Number);
+    if ([a, b, c, d].some((n) => n > 255)) return null;
+    last[last.length - 1] = ((a << 8) | b).toString(16);
+    last.push(((c << 8) | d).toString(16));
+  }
+  const missing = 8 - (head.length + tail.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (missing < 0) return null;
+  const groups = [...head, ...Array(Math.max(missing, 0)).fill("0"), ...tail];
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  return groups.map((g) => g.padStart(4, "0"));
 }
 
 export function isPrivateIp(address: string): boolean {
   if (address.includes(":")) {
-    const lower = address.toLowerCase();
-    // IPv4-mapped IPv6, including the URL parser's compressed hexadecimal
-    // form (::ffff:7f00:1), must use IPv4 CIDR rules.
-    const mapped = mappedIpv4FromIpv6(lower);
-    if (mapped) return isPrivateIp(mapped);
-    return BLOCKED_IPV6_PREFIXES.some((p) => lower === p || lower.startsWith(p));
+    const groups = expandIpv6(address);
+    if (!groups) return true;
+    const g = groups.map((x) => Number.parseInt(x, 16));
+    // ::ffff:a.b.c.d — judge by the embedded IPv4 (includes the URL parser's
+    // compressed hex form ::ffff:7f00:1).
+    if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+      return isPrivateIp(`${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`);
+    }
+    if (g.every((x) => x === 0)) return true; // :: unspecified
+    if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true; // ::1 loopback
+    if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+    if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+    if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (g[0] === 0x0100 && g.slice(1, 4).every((x) => x === 0)) return true; // 100::/64 discard
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+    // 64:ff9b::/96 NAT64 well-known prefix: embedded v4 in the low 32 bits.
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) {
+      return isPrivateIp(`${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`);
+    }
+    return false;
   }
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(address)) return true; // unparseable → treat as unsafe
   return BLOCKED_IPV4_CIDRS.some((cidr) => ipv4InCidr(address, cidr));
@@ -185,8 +193,9 @@ function deliverOnce(url: string, event: WebhookEvent, secret?: string): Promise
           "content-type": "application/json",
           "content-length": String(Buffer.byteLength(body)),
           // Pin Host to the original hostname — required for vhost routing
-          // since we dial the IP directly.
-          host: parsed.host,
+          // since we dial the IP directly. (Audit G-5: hostname only, never
+          // the raw host:port — delivery is pinned to port 443 below.)
+          host: parsed.hostname,
         };
         if (secret) {
           headers["x-webhook-signature"] = signPayload(body, secret);
@@ -195,7 +204,10 @@ function deliverOnce(url: string, event: WebhookEvent, secret?: string): Promise
           {
             protocol: "https:",
             hostname: address,
-            port: parsed.port ? Number(parsed.port) : 443,
+            // Audit G-5: pin delivery to 443 (isPublicHttpsUrl rejects any
+            // other port at subscribe time; this is the defense-in-depth
+            // twin for URLs that entered via other paths).
+            port: 443,
             path: `${parsed.pathname}${parsed.search}`,
             method: "POST",
             headers,

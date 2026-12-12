@@ -27,6 +27,17 @@ describe("isPrivateIp (mirrors backend webhook ranges)", () => {
     ["::ffff:127.0.0.1", true],
     ["::ffff:808:808", false], // ::ffff:8.8.8.8
     ["not-an-ip", true], // unparseable fails closed
+    // Audit G-5: expanded-hextet spellings the old string-prefix check missed.
+    ["0:0:0:0:0:0:0:1", true], // ::1 loopback, uncompressed
+    ["0:0:0:0:0:0:0:0", true], // :: unspecified, uncompressed
+    ["64:ff9b::7f00:1", true], // NAT64 embedding 127.0.0.1
+    ["64:ff9b::808:808", false], // NAT64 embedding 8.8.8.8
+    ["::ffff:7f00:1", true], // mapped hex form of 127.0.0.1
+    ["2001:4860:4860::8888", false], // public IPv6 (Google DNS)
+    ["2606:4700:4700::1111", false], // public IPv6 (Cloudflare DNS)
+    ["100::1", true], // discard prefix
+    ["2001:db8::1", true], // documentation prefix
+    ["ff02::1", true], // multicast
   ])("%s -> %s", (ip, expected) => {
     expect(isPrivateIp(ip)).toBe(expected);
   });
@@ -43,6 +54,12 @@ describe("fetchIpfsJson input gates", () => {
   it("rejects non-HTTPS and credentialed URLs", async () => {
     await expect(fetchIpfsJson("http://example.com/x.json")).resolves.toBeNull();
     await expect(fetchIpfsJson("https://user:pass@example.com/x.json")).resolves.toBeNull();
+  });
+
+  it("rejects non-default ports (audit G-5 port-scan oracle)", async () => {
+    await expect(fetchIpfsJson("https://example.com:22/x.json")).resolves.toBeNull();
+    await expect(fetchIpfsJson("https://example.com:2375/x.json")).resolves.toBeNull();
+    await expect(fetchIpfsJson("https://example.com:8443/x.json")).resolves.toBeNull();
   });
 
   it("rejects malformed CIDs", async () => {

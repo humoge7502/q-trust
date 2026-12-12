@@ -11,6 +11,7 @@ import {VendorRegistry} from "../src/VendorRegistry.sol";
 import {MigrationRegistry} from "../src/MigrationRegistry.sol";
 import {AuditRegistry} from "../src/AuditRegistry.sol";
 import {ComplianceAttestation} from "../src/ComplianceAttestation.sol";
+import {EvidenceRegistry} from "../src/EvidenceRegistry.sol";
 import {PolicyCommitment} from "../src/PolicyCommitment.sol";
 import {RevocationAnchor} from "../src/RevocationAnchor.sol";
 import {SchemaRegistry} from "../src/SchemaRegistry.sol";
@@ -208,19 +209,18 @@ contract AuditRemediationsTest is Test {
         vendors = ProxyDeploy.vendor();
         migrations = ProxyDeploy.migration(address(assets));
         audits = ProxyDeploy.audit(address(migrations));
-
+        // Audit G-2: governance immutably records all ten registries. The
+        // six trust-infra proxies are deployed by a helper returning only
+        // addresses, keeping _deployCore under the stack limit (it already
+        // returns eight values).
         address[] memory proposers = new address[](1);
         proposers[0] = admin;
         address[] memory executors = new address[](1);
         executors[0] = admin;
         timelock = new TimelockController(7 days, proposers, executors, admin);
 
-        governance = new QTrustGovernance(
-            address(timelock),
-            address(assets),
-            address(vendors),
-            address(migrations),
-            address(audits)
+        governance = _governanceFor(
+            timelock, assets, vendors, migrations, audits, _trustInfraProxies()
         );
         // Cache selectors BEFORE pranking — a staticcall would consume it.
         bytes32 proposerRole = timelock.PROPOSER_ROLE();
@@ -229,6 +229,45 @@ contract AuditRemediationsTest is Test {
         timelock.grantRole(proposerRole, address(governance));
         vm.prank(admin);
         timelock.grantRole(executorRole, address(governance));
+    }
+
+    /// @dev Builds governance over a full registry set (audit G-2). Split
+    ///      out of _deployCore to keep that helper under the stack limit:
+    ///      it already returns eight values.
+    function _governanceFor(
+        TimelockController timelock_,
+        AssetRegistry assets_,
+        VendorRegistry vendors_,
+        MigrationRegistry migrations_,
+        AuditRegistry audits_,
+        address[6] memory extras_
+    ) internal returns (QTrustGovernance) {
+        return new QTrustGovernance(
+            address(timelock_),
+            QTrustGovernance.Registries({
+                asset: address(assets_),
+                vendor: address(vendors_),
+                migration: address(migrations_),
+                audit: address(audits_),
+                compliance: extras_[0],
+                evidence: extras_[1],
+                revocation: extras_[2],
+                policy: extras_[3],
+                schema: extras_[4],
+                trustAnchor: extras_[5]
+            })
+        );
+    }
+
+    /// @dev Deploys the six trust-infra proxies, returning only addresses:
+    ///      compliance, evidence, revocation, policy, schema, trustAnchor.
+    function _trustInfraProxies() internal returns (address[6] memory proxies) {
+        proxies[0] = address(ProxyDeploy.compliance());
+        proxies[1] = address(ProxyDeploy.evidence());
+        proxies[2] = address(ProxyDeploy.revocation());
+        proxies[3] = address(ProxyDeploy.policy());
+        proxies[4] = address(ProxyDeploy.schema());
+        proxies[5] = address(ProxyDeploy.trustAnchor());
     }
 
     function _signAttestation(

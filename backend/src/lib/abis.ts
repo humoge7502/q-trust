@@ -4606,24 +4606,61 @@ export const QTrustGovernanceAbi = [
                   internalType: "address",
                 },
             {
-                  name: "assetRegistry_",
-                  type: "address",
-                  internalType: "address",
-                },
-            {
-                  name: "vendorRegistry_",
-                  type: "address",
-                  internalType: "address",
-                },
-            {
-                  name: "migrationRegistry_",
-                  type: "address",
-                  internalType: "address",
-                },
-            {
-                  name: "auditRegistry_",
-                  type: "address",
-                  internalType: "address",
+                  name: "registries_",
+                  type: "tuple",
+                  internalType: "struct QTrustGovernance.Registries",
+                  components: [
+                        {
+                              name: "asset",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "vendor",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "migration",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "audit",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "compliance",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "evidence",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "revocation",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "policy",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "schema",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "trustAnchor",
+                              type: "address",
+                              internalType: "address",
+                            },
+                      ],
                 },
           ],
       stateMutability: "nonpayable",
@@ -4715,6 +4752,32 @@ export const QTrustGovernanceAbi = [
           ],
       outputs: [],
       stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "complianceAttestation",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "address",
+                  internalType: "contract ComplianceAttestation",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "evidenceRegistry",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "address",
+                  internalType: "contract EvidenceRegistry",
+                },
+          ],
+      stateMutability: "view",
     },
     {
       type: "function",
@@ -4815,6 +4878,19 @@ export const QTrustGovernanceAbi = [
     },
     {
       type: "function",
+      name: "policyCommitment",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "address",
+                  internalType: "contract PolicyCommitment",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
       name: "renounceRole",
       inputs: [
             {
@@ -4830,6 +4906,19 @@ export const QTrustGovernanceAbi = [
           ],
       outputs: [],
       stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "revocationAnchor",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "address",
+                  internalType: "contract RevocationAnchor",
+                },
+          ],
+      stateMutability: "view",
     },
     {
       type: "function",
@@ -5061,6 +5150,19 @@ export const QTrustGovernanceAbi = [
     },
     {
       type: "function",
+      name: "schemaRegistry",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "address",
+                  internalType: "contract SchemaRegistry",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
       name: "supportsInterface",
       inputs: [
             {
@@ -5087,6 +5189,19 @@ export const QTrustGovernanceAbi = [
                   name: "",
                   type: "address",
                   internalType: "contract TimelockController",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "trustAnchorRegistry",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "address",
+                  internalType: "contract TrustAnchorRegistry",
                 },
           ],
       stateMutability: "view",
@@ -5285,6 +5400,17 @@ export const QTrustGovernanceAbi = [
       type: "error",
       name: "ForbiddenGovernanceCall",
       inputs: [],
+    },
+    {
+      type: "error",
+      name: "UnregisteredProxy",
+      inputs: [
+            {
+                  name: "proxy",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
     }
 ] as const;
 
@@ -7142,6 +7268,17 @@ export const RevocationAnchorAbi = [
       type: "error",
       name: "InvalidSignature",
       inputs: [],
+    },
+    {
+      type: "error",
+      name: "IssuerAlreadyRegistered",
+      inputs: [
+            {
+                  name: "issuer",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
     },
     {
       type: "error",

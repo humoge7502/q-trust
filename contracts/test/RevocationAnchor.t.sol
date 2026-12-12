@@ -162,6 +162,36 @@ contract RevocationAnchorTest is Test {
 
     // ======== Pausable ========
 
+    // Audit G-4 (2026-12-12): re-registering an issuer must NOT reset its
+    // revocation root or reactivate a deactivated issuer. Previously
+    // registerIssuer overwrote the record (root=0, active=true), silently
+    // un-revoking the issuer's whole tree.
+    function test_G4_ReRegisterRevertsAndPreservesRoot() public {
+        bytes32 root = keccak256("live-root");
+        anchor.updateRoot(issuer1, root);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(RevocationAnchor.IssuerAlreadyRegistered.selector, issuer1)
+        );
+        anchor.registerIssuer(issuer1, "did:web:attacker.example");
+
+        RevocationAnchor.IssuerInfo memory info = anchor.getIssuer(issuer1);
+        assertEq(info.currentRoot, root, "G4: root must survive rejected re-register");
+        assertEq(info.issuerDid, "did:web:trailofbits.com", "G4: DID must be unchanged");
+        assertTrue(info.active, "G4: active flag must be unchanged");
+    }
+
+    function test_G4_ReRegisterAfterDeactivateReverts() public {
+        anchor.deactivateIssuer(issuer1);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(RevocationAnchor.IssuerAlreadyRegistered.selector, issuer1)
+        );
+        anchor.registerIssuer(issuer1, "did:web:trailofbits.com");
+
+        assertFalse(anchor.isIssuerActive(issuer1), "G4: deactivation must be sticky");
+    }
+
     function test_Pause_Unpause() public {
         anchor.pause();
         vm.expectRevert(abi.encodeWithSignature("EnforcedPause()"));

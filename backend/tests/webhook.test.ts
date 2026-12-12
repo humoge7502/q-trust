@@ -51,6 +51,27 @@ describe("implemented SSRF filters", () => {
     expect(implementationIsPublicHttpsUrl("https://example.com/hook")).toBe(true);
     expect(implementationIsPublicHttpsUrl("http://example.com/hook")).toBe(false);
   });
+
+  // Audit G-5 (2026-12-12): expanded-hextet spellings the old string-prefix
+  // check missed — uncompressed loopback and NAT64-embedded private IPv4.
+  it("blocks uncompressed and NAT64/private IPv6 spellings", () => {
+    expect(isPrivateIp("0:0:0:0:0:0:0:1")).toBe(true); // ::1 uncompressed
+    expect(isPrivateIp("0:0:0:0:0:0:0:0")).toBe(true); // :: uncompressed
+    expect(isPrivateIp("64:ff9b::7f00:1")).toBe(true); // NAT64 -> 127.0.0.1
+    expect(isPrivateIp("64:ff9b::808:808")).toBe(false); // NAT64 -> 8.8.8.8
+    expect(isPrivateIp("100::1")).toBe(true); // discard prefix
+    expect(isPrivateIp("2001:db8::1")).toBe(true); // documentation prefix
+    expect(isPrivateIp("ff02::1")).toBe(true); // multicast
+    expect(isPrivateIp("2001:4860:4860::8888")).toBe(false); // public v6
+    expect(isPrivateIp("2606:4700:4700::1111")).toBe(false); // public v6
+  });
+
+  it("rejects non-default ports (audit G-5 port-scan oracle)", () => {
+    expect(implementationIsPublicHttpsUrl("https://example.com:22/hook")).toBe(false);
+    expect(implementationIsPublicHttpsUrl("https://example.com:2375/hook")).toBe(false);
+    expect(implementationIsPublicHttpsUrl("https://example.com:8443/hook")).toBe(false);
+    expect(implementationIsPublicHttpsUrl("https://example.com:443/hook")).toBe(true);
+  });
 });
 
 describe("SSRF filter — isPublicHttpsUrl", () => {

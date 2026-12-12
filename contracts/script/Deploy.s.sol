@@ -46,12 +46,27 @@ contract Deploy is Script {
             assets, vendors, migrations, audits, compliance, evidence, timelock, deployer, _devGrantees()
         );
 
+        // Deploy the trust-infrastructure registries BEFORE constructing
+        // governance (audit G-2): QTrustGovernance immutably records all ten
+        // registry proxies so scheduleUpgrade can allowlist exactly this
+        // deployment's proxies. Trust-infra admin handover (grant to
+        // timelock + deployer renounce) happens inside this call.
+        _deployTrustInfrastructure(deployer, timelock);
+
         QTrustGovernance governance = new QTrustGovernance(
             address(timelock),
-            address(assets),
-            address(vendors),
-            address(migrations),
-            address(audits)
+            QTrustGovernance.Registries({
+                asset: address(assets),
+                vendor: address(vendors),
+                migration: address(migrations),
+                audit: address(audits),
+                compliance: address(compliance),
+                evidence: address(evidence),
+                revocation: address(lastRevocationAnchor),
+                policy: address(lastPolicyCommitment),
+                schema: address(lastSchemaRegistry),
+                trustAnchor: address(lastTrustAnchorRegistry)
+            })
         );
         timelock.grantRole(timelock.PROPOSER_ROLE(), address(governance));
         timelock.grantRole(timelock.EXECUTOR_ROLE(), address(governance));
@@ -62,8 +77,8 @@ contract Deploy is Script {
         console2.log("TimelockController deployed: ", address(timelock));
         console2.log("QTrustGovernance deployed:   ", address(governance));
 
-        // Deploy new trust infrastructure contracts
-        _deployTrustInfrastructure(deployer, timelock);
+        // Trust-infrastructure registries were deployed above, before the
+        // governance construction (audit G-2 ordering).
 
         // Audit C-1 remediation: hand full control of the timelock and the
         // governance wrapper to the timelock itself, then renounce every
@@ -381,9 +396,15 @@ contract Deploy is Script {
     ///      operational roles IN ADDITION to the timelock, before the deployer
     ///      renounces. NEVER set in production — the timelock must remain the
     ///      sole authority. Used by sdk/tests/run_e2e.sh for local E2E tests.
+    ///      Audit G-3 (2026-12-12): enforced in code, not just documented —
+    ///      a non-empty value on any chain other than the local Foundry
+    ///      chain (31337) or Hardhat (1337) reverts the deploy outright.
     function _devGrantees() internal view returns (address[] memory) {
         string memory raw = vm.envOr("QTRUST_DEV_GRANTEE", string(""));
         if (bytes(raw).length == 0) return new address[](0);
+        if (block.chainid != 31337 && block.chainid != 1337) {
+            revert("QTRUST_DEV_GRANTEE must never be set outside local dev chains (31337/1337)");
+        }
         return _parseAddressList(raw);
     }
 

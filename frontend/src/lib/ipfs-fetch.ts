@@ -63,26 +63,64 @@ const BLOCKED_IPV4_CIDRS = [
   "240.0.0.0/4",
 ];
 
-const BLOCKED_IPV6_PREFIXES = ["::", "::1", "fc", "fd", "fe8", "fe9", "fea", "feb", "ff", "fec0"];
-
-function mappedIpv4FromIpv6(address: string): string | null {
-  const match = address
-    .toLowerCase()
-    .match(/^::ffff:(?:([0-9a-f]{1,4}):([0-9a-f]{1,4})|(\d{1,3}(?:\.\d{1,3}){3}))$/);
-  if (!match) return null;
-  if (match[3]) return match[3];
-  const high = Number.parseInt(match[1], 16);
-  const low = Number.parseInt(match[2], 16);
-  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+/** Expand an IPv6 address to eight zero-padded hextets, or null if unparseable. */
+function expandIpv6(address: string): string[] | null {
+  const lower = address.toLowerCase().split("%")[0]; // strip zone id
+  const halves = lower.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 ? (halves[1] ? halves[1].split(":") : []) : [];
+  // Embedded IPv4 in the final group, e.g. ::ffff:127.0.0.1
+  const last = tail.length ? tail : head;
+  if (last.length && last[last.length - 1].includes(".")) {
+    const v4 = last[last.length - 1];
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(v4)) return null;
+    const [a, b, c, d] = v4.split(".").map(Number);
+    if ([a, b, c, d].some((n) => n > 255)) return null;
+    last[last.length - 1] = ((a << 8) | b).toString(16);
+    last.push(((c << 8) | d).toString(16));
+  }
+  const missing = 8 - (head.length + tail.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (missing < 0) return null;
+  const groups = [...head, ...Array(Math.max(missing, 0)).fill("0"), ...tail];
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  return groups.map((g) => g.padStart(4, "0"));
 }
 
-/** True when `address` is private/reserved/unparseable (fail-closed). */
+/**
+ * True when `address` is private/reserved/unparseable (fail-closed).
+ *
+ * IPv6 is matched on EXPANDED hextets, not raw string prefixes: `::1` as a
+ * string prefix misses the un-compressed spelling `0:0:0:0:0:0:0:1`, and a
+ * mapped-v4 spelling like `::ffff:127.0.0.1` must be judged by its embedded
+ * IPv4 (audit G-5). Blocked: unspecified/loopback, unique-local fc00::/7,
+ * link-local fe80::/10, documentation 2001:db8::/32, NAT64 well-known
+ * 64:ff9b::/96 (embeds an IPv4 that bypasses the v4 checks), discard
+ * 100::/64, site-local fec0::/10, multicast ff00::/8.
+ */
 export function isPrivateIp(address: string): boolean {
   if (address.includes(":")) {
-    const lower = address.toLowerCase();
-    const mapped = mappedIpv4FromIpv6(lower);
-    if (mapped) return isPrivateIp(mapped);
-    return BLOCKED_IPV6_PREFIXES.some((p) => lower === p || lower.startsWith(p));
+    const groups = expandIpv6(address);
+    if (!groups) return true;
+    const g = groups.map((x) => Number.parseInt(x, 16));
+    // ::ffff:a.b.c.d — judge by the embedded IPv4.
+    if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+      return isPrivateIp(`${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`);
+    }
+    if (g.every((x) => x === 0)) return true; // :: unspecified
+    if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true; // ::1 loopback
+    if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+    if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+    if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (g[0] === 0x0100 && g.slice(1, 4).every((x) => x === 0)) return true; // 100::/64 discard
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+    // 64:ff9b::/96 NAT64 well-known prefix: embedded v4 in the low 32 bits.
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) {
+      return isPrivateIp(`${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`);
+    }
+    return false;
   }
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(address)) return true;
   return BLOCKED_IPV4_CIDRS.some((cidr) => ipv4InCidr(address, cidr));
@@ -115,10 +153,14 @@ function fetchPinnedJson(url: URL, address: string, family: number): Promise<Rec
         protocol: "https:",
         hostname: address,
         family,
-        port: url.port ? Number(url.port) : 443,
+        // Audit G-5: pin the port to 443. Honoring an attacker-chosen port
+        // would turn this into a port-scan oracle against public hosts
+        // (e.g. https://victim:22/, :2375/). HTTPS metadata gateways ×
+        // always live on 443; a non-default port is rejected below anyway.
+        port: 443,
         path: `${url.pathname}${url.search}`,
         method: "GET",
-        headers: { host: url.host, accept: "application/json" },
+        headers: { host: url.hostname, accept: "application/json" },
         servername: url.hostname, // SNI + certificate validation vs original hostname
         timeout: FETCH_TIMEOUT_MS,
       },
@@ -182,6 +224,11 @@ export async function fetchIpfsJson(cidOrUri: string): Promise<Record<string, un
       const parsed = new URL(cidOrUri);
       if (parsed.protocol !== "https:") return null;
       if (parsed.username || parsed.password) return null;
+      // Audit G-5: only the default HTTPS port. A custom port (22, 2375…)
+      // on an attacker-named host is a port-scan oracle; redirects are
+      // never followed either (https.request does not follow them, and a
+      // 3xx here simply yields null — safe and intentional).
+      if (parsed.port && parsed.port !== "443") return null;
       target = parsed;
     } catch {
       return null;
