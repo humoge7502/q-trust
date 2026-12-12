@@ -7,11 +7,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends tini curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
+COPY requirements.txt requirements.lock ./
 # Audit M-8 parity: no dev extras baked into the runtime image — requirements.txt
 # is already prod-only (torch + geometric + scipy + fastapi + uvicorn + pydantic).
+# Install from the uv-compiled lock for reproducible builds (REG-24); regenerate
+# with: uv pip compile requirements.txt --output-file requirements.lock
 # Use --no-cache-dir to keep the layer small and deterministic.
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.lock
 
 COPY qtrust_planner/ qtrust_planner/
 COPY server.py .
