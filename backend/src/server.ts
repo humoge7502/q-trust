@@ -61,7 +61,15 @@ let processHandlersInstalled = false;
  * still builds and starts the HTTP listener plus the on-chain indexer.
  */
 export async function buildServer(): Promise<FastifyInstance> {
-  const server = fastify({ logger: true, bodyLimit: 1 * 1024 * 1024 }).withTypeProvider<TypeBoxTypeProvider>();
+  // ajv coerceTypes:false — Mission 3 Phase 7: Fastify's default scalar
+  // coercion silently turns `code: 42` into "42" before schema validation,
+  // so mistyped JSON is scanned instead of rejected. Strict types at the
+  // boundary; full suite verifies no route depended on coercion.
+  const server = fastify({
+    logger: true,
+    bodyLimit: 1 * 1024 * 1024,
+    ajv: { customOptions: { coerceTypes: false } },
+  }).withTypeProvider<TypeBoxTypeProvider>();
 
   if (!processHandlersInstalled) {
     processHandlersInstalled = true;
