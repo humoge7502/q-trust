@@ -45,6 +45,42 @@ const scanResponseSchemas = {
   503: ErrorResponseSchema,
 };
 
+/**
+ * Wire shape of one inspector finding crossing the Python→TS boundary.
+ * Mirrors `AssetFinding` in `inspector/qtrust_inspector/models.py`; fields
+ * stay optional because the source sweeps emit partial records (name-only
+ * library rows, keySize camelCase from older emitters). Index signature
+ * preserves any extra emitter fields through the scoring spread below.
+ */
+export interface InspectorFinding {
+  asset_type?: string;
+  algorithm?: string | null;
+  name?: string;
+  key_size?: number | null;
+  keySize?: number | null;
+  criticality?: string;
+  first_seen?: string | null;
+  metadata?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+interface InspectorResult {
+  findings?: InspectorFinding[];
+  error?: string;
+}
+
+/** A finding after `computeRiskFinding` scoring (spread + computed fields). */
+export interface ScoredFinding extends InspectorFinding {
+  algorithmClassification: string;
+  quantumVulnerability: string;
+  nist800131aCompliant: boolean;
+  cnsa2Compliant: boolean;
+  hndlExposureScore: number;
+  riskScore: number;
+  overallRiskScore: number;
+  riskLevel: string;
+}
+
 const execFileAsync = promisify(execFile);
 
 const INSPECTOR_SCRIPT = fileURLToPath(new URL("../../scripts/run_inspector.py", import.meta.url));
@@ -53,7 +89,7 @@ const INSPECTOR_SCRIPT = fileURLToPath(new URL("../../scripts/run_inspector.py",
  * Execute the real Python inspector and parse its JSON output.
  * Fails loudly (throws) — callers must NEVER substitute fabricated findings.
  */
-async function runInspector(args: string[]): Promise<any> {
+async function runInspector(args: string[]): Promise<InspectorResult> {
   const pythonBin = process.env.QTRUST_INSPECTOR_PYTHON || "python3";
   const script = process.env.QTRUST_INSPECTOR_SCRIPT || INSPECTOR_SCRIPT;
   const { stdout } = await execFileAsync(pythonBin, [script, ...args], {
@@ -244,7 +280,7 @@ const PROTOCOL_ALGORITHMS = new Set(["TLS", "JWT", "SSH"]);
  * `riskLevel` (not the classification string) drives the roadmap buckets, so
  * the new labels are additive and do not change phase assignment.
  */
-function _classifyNonAlgorithm(finding: any): Record<string, unknown> | null {
+function _classifyNonAlgorithm(finding: InspectorFinding): ScoredFinding | null {
   const algorithm = finding.algorithm || finding.name || "unknown";
   const up = _normalizeAlg(algorithm);
   const meta = finding.metadata ?? {};
@@ -284,8 +320,8 @@ function _classifyNonAlgorithm(finding: any): Record<string, unknown> | null {
 }
 
 function _inventory(
-  finding: any, algorithm: string, score: number, message: string, classification: string,
-): Record<string, unknown> {
+  finding: InspectorFinding, algorithm: string, score: number, message: string, classification: string,
+): ScoredFinding {
   return {
     ...finding,
     algorithm,
@@ -301,7 +337,7 @@ function _inventory(
   };
 }
 
-function computeRiskFinding(finding: any) {
+function computeRiskFinding(finding: InspectorFinding): ScoredFinding {
   const inventory = _classifyNonAlgorithm(finding);
   if (inventory) return inventory;
   const algorithm = finding.algorithm || finding.name || "unknown";
@@ -335,12 +371,12 @@ function computeRiskFinding(finding: any) {
   };
 }
 
-function evaluateNISTCompliance(finding: any): { compliant: boolean; reason: string } {
+function evaluateNISTCompliance(finding: InspectorFinding): { compliant: boolean; reason: string } {
   const [compliant, deadline] = _checkNIST(finding.algorithm || "", finding.key_size ?? finding.keySize ?? null);
   if (!compliant) return { compliant:false, reason: `${finding.algorithm} is below NIST SP 800-131A deadline ${deadline}` };
   return { compliant:true, reason: "Algorithm is acceptable under NIST guidelines" };
 }
-function evaluateCNSACompliance(finding: any): { compliant: boolean; reason: string } {
+function evaluateCNSACompliance(finding: InspectorFinding): { compliant: boolean; reason: string } {
   const alg = finding.algorithm || "";
   if (_checkCNSA(alg)) return { compliant:true, reason: `${alg} is CNSA approved` };
   return { compliant:false, reason: `${alg} is not on the CNSA approved list` };
@@ -379,7 +415,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       reply.code(statusCode === 403 || statusCode === 503 ? statusCode : 400);
       return { error: (err as Error).message };
     }
-    let result: { findings?: any[]; error?: string };
+    let result: InspectorResult;
     try {
       result = await runInspector(["--scan-type", "source", "--path", resolvedDir]);
     } catch (err) {
@@ -413,7 +449,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       reply.code(statusCode === 403 || statusCode === 503 ? statusCode : 400);
       return { error: (err as Error).message };
     }
-    let result: { findings?: any[]; error?: string };
+    let result: InspectorResult;
     try {
       result = await runInspector(["--scan-type", "manifests", "--path", resolvedDir]);
     } catch (err) {
@@ -457,7 +493,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
     const scanType =
       includeSource && includeManifests ? "full" : includeSource ? "source" : "manifests";
-    let result: { findings?: any[]; error?: string };
+    let result: InspectorResult;
     try {
       result = await runInspector(["--scan-type", scanType, "--path", resolvedTarget]);
     } catch (err) {
@@ -562,7 +598,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   app.post("/v1/risk/score", {
     schema: { body: RiskScoreSchema, response: { 200: ScoredFindingsResponseSchema } },
   }, async (request) => {
-    const { findings } = request.body as { findings: any[] };
+    const { findings } = request.body as { findings: InspectorFinding[] };
     const scored = findings.map(computeRiskFinding);
     return { findings: scored };
   });
@@ -584,7 +620,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       },
     },
   }, async (request) => {
-    const { findings } = request.body as { findings: any[] };
+    const { findings } = request.body as { findings: InspectorFinding[] };
     const scored = findings.map(computeRiskFinding);
     const critical = scored.filter((f) => f.riskLevel === "CRITICAL").length;
     const high = scored.filter((f) => f.riskLevel === "HIGH").length;
@@ -608,7 +644,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   app.post("/v1/compliance/evaluate", {
     schema: { body: ComplianceEvaluateSchema, response: { 200: ComplianceEvaluateResponseSchema } },
   }, async (request) => {
-    const { findings, framework } = request.body as { findings: any[]; framework: string };
+    const { findings, framework } = request.body as { findings: InspectorFinding[]; framework: string };
     const evaluator = framework.toUpperCase() === "CNSA" ? evaluateCNSACompliance : evaluateNISTCompliance;
     const results = findings.map((f) => ({
       ...f,
@@ -622,7 +658,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   app.post("/v1/compliance/full-report", {
     schema: { body: RiskScoreSchema },
   }, async (request) => {
-    const { findings } = request.body as { findings: any[] };
+    const { findings } = request.body as { findings: InspectorFinding[] };
     const frameworks = ["NIST", "CNSA"];
     const reports: Record<string, any> = {};
     for (const fw of frameworks) {
@@ -678,7 +714,9 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   app.post("/v1/evidence/verify", {
     schema: { body: EvidenceVerifySchema },
   }, async (request, reply) => {
-    const { ledger } = request.body as { ledger: any };
+    const { ledger } = request.body as {
+      ledger: Partial<LedgerEntry> & { data: unknown; integrityHash: string };
+    };
     if (typeof ledger.previousHash !== "string" || typeof ledger.chainIndex !== "number") {
       return {
         valid: false,
@@ -688,9 +726,19 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
         providedHash: ledger.integrityHash,
       };
     }
+    // Past the guard, previousHash/chainIndex are known strings/numbers.
+    // `version` is hashed but not required by the verify schema, so default
+    // it the way the store does for legacy entries — never invent data here
+    // beyond making the already-validated shape type-complete.
+    const entry: Omit<LedgerEntry, "integrityHash"> = {
+      version: typeof ledger.version === "string" ? ledger.version : "1",
+      data: ledger.data,
+      previousHash: ledger.previousHash,
+      chainIndex: ledger.chainIndex,
+    };
 
     // 1. Re-compute the submitted entry's own integrity hash.
-    const recomputed = computeIntegrityHash(ledger);
+    const recomputed = computeIntegrityHash(entry);
     if (recomputed !== ledger.integrityHash) {
       return {
         valid: false,
@@ -774,7 +822,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   app.post("/v1/roadmap/generate", {
     schema: { body: RiskScoreSchema },
   }, async (request) => {
-    const { findings, dailyRate } = request.body as { findings: any[]; dailyRate?: number };
+    const { findings, dailyRate } = request.body as { findings: InspectorFinding[]; dailyRate?: number };
     const rate = dailyRate || 1500;
     const scored = findings.map(computeRiskFinding);
     const broken = scored.filter((f) => f.riskLevel === "CRITICAL");
