@@ -70,7 +70,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={fontVariables}>
+    <html lang="en" className={fontVariables} suppressHydrationWarning>
       <head>
         {/* No-JS reveal gate: marks JS availability before first paint so the
             CSS reveal system (globals.css `html.js .reveal`) only hides content
@@ -83,6 +83,7 @@ export default function RootLayout({
             __html: "document.documentElement.classList.add('js')",
           }}
         />
+        {/* suppressHydrationWarning on <html> above covers the 'js' class added by this inline script before hydration (React 19 treats class changes on the root element as a hydration mismatch and the smoke E2E fails on the console error). It suppresses mismatches for this element's attributes only; descendants still hydrate strictly. */}
         <meta httpEquiv="X-Content-Type-Options" content="nosniff" />
         {/* X-Frame-Options is set as an HTTP header in next.config.mjs — it
             cannot be set via <meta> (browsers ignore and warn on it). */}

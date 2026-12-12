@@ -1,0 +1,18 @@
+=== TEST EVIDENCE TALLY (Mission 2, 2026-12-12) ===
+backend: 423 passed | 2 skipped (32 files) — rerun after G-8, G-9
+frontend: 339 passed (46 files) — rerun after G-10
+forge: 225 passed | 0 failed (20 suites) — after G-2/G-4
+sdk pytest: 102 passed | 1 skipped — after G-7
+inspector: cli.py ast-parse OK (full suite in CI Inspector Tests job)
+frontend build: rc=0 (21 static pages generated) x3 rebuilds
+CI PR#185 latest HEAD: 34 pass / 3 skipping / 0 fail (final)
+inspector (local pytest): 327 passed | 13 skipped
+
+=== SEMGREP INTEGRITY (Phase A finding, first-hand verified) ===
+CI config: --config auto, image semgrep/semgrep:1.187.0 pinned.
+Exclusions: 2 directory-scoped (inspector/benchmarks, benchmarks/external
+ = fixtures only, verified) + 1 rule-scoped (pickles-in-pytorch).
+All 29 torch.load sites pass weights_only=True (grep-verified).
+Residual: rule exclusion is repo-wide — a future unflagged torch.load
+ would be silently unscanned by semgrep (CodeQL python overlaps).
+CI Semgrep SAST job: pass (confirmed Mission 2).
