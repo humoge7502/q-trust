@@ -1,5 +1,16 @@
 # Q-Trust — Full Codebase Gap Analysis
 
+> **⚠️ SUPERSEDED IN PART (2026-12-12, Mission 3).** This report is
+> dated 2026-10-23 and predates the v4 cleanup it audits. Its metric
+> findings (the stale-F1 discrepancy, "no CI gate") were closed by the
+> corrected reanalysis + `scripts/verify_metric_consistency.py` — the
+> stale figure it quotes was corrected, not reproduced; see
+> `paper/REANALYSIS.md` and `reports/mission_3/02_canonical_ml_evaluation.md`.
+> Its contract/deployment observations (incl. `broadcast/` on Base
+> Sepolia as fact) were not confirmed in the current tree — Mission 2
+> found no broadcast artifacts. Read the TL;DR below as a historical
+> snapshot, not current state.
+
 **Date:** 2026-10-23 · **Scope:** entire `q-trust` repo + siblings (`q-trust-datasets`, `q-trust-codebert`)
 **Method:** 5 parallel subsystem audits (contracts, ML/planner/AI, web-stack, docs/infra/data, metrics reconciliation) + direct source verification of every headline claim. Claims were checked against code, not against the project's own scorecard.
 

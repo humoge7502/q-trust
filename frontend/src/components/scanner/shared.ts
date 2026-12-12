@@ -63,6 +63,20 @@ export interface ScanSummary {
   algorithmsDetected: string[];
 }
 
+/**
+ * Versioned detector identity returned by POST /v1/scan/snippet.
+ * Mirrors backend `SnippetDetectorIdentity`: the snippet engine is a
+ * deterministic pattern matcher — `model` is null and no inference ran.
+ * The HF CodeBERTa detector is a separate browser-ONNX path (HF Space).
+ */
+export interface SnippetDetectorIdentity {
+  schema_version: 1;
+  engine_id: "qtrust-pattern-ast-v1";
+  engine_type: "pattern";
+  inference: { ran: false; location: "backend"; method: "regex_pattern_matching" };
+  model: null;
+}
+
 /** Shape returned by POST /v1/scan/full (summary is computed client-side). */
 export interface ScanResult {
   target: string;
@@ -70,10 +84,12 @@ export interface ScanResult {
   timestamp: string;
   findings: ScanFinding[];
   summary: ScanSummary;
-  /** Present for API-originated scans (repository or snippet ingestion). */
+  /** Present for API-originated scans (repository or snippet ingestion).
+   * Snippet scans carry the typed pattern-engine identity; repo scans
+   * forward the Python worker's freeform detector map. */
   origin?: "path" | "repo" | "snippet";
   filesScanned?: number;
-  detector?: Record<string, unknown>;
+  detector?: SnippetDetectorIdentity | Record<string, unknown>;
 }
 
 type RiskLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "NONE";

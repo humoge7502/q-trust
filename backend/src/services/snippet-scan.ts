@@ -7,6 +7,15 @@
  * flow seamlessly into `/v1/risk/score`, `/v1/compliance/evaluate`,
  * `/v1/plan/objective`, `/v1/evidence/create`, CycloneDX CBOM, SARIF 2.1, and
  * NIST OSCAL 1.1.2 exports.
+ *
+ * Identity (Mission 3, scientific integrity): this engine is a deterministic
+ * regex/pattern matcher. It runs no ML model and loads no checkpoint, so its
+ * results carry `model: null` and an explicit `inference` block stating that
+ * no model inference ran. The CodeBERTa detector checkpoints published on
+ * Hugging Face (`KRISHNAPURI/q-trust-crypto-detector`) are a *separate*
+ * inference path (browser ONNX in the HF Space) — their evaluation metrics
+ * must never be stamped onto pattern-engine results. See
+ * `reports/mission_3/02_canonical_ml_evaluation.md`.
  */
 
 export interface SnippetFinding {
@@ -24,8 +33,31 @@ export interface SnippetFinding {
     language: string;
     line: number;
     matched_token: string;
-    detector_lineage: string;
+    /** Engine that produced this finding. Never an ML model id: the regex
+     * engine must not claim model lineage (Mission 3 P0). */
+    engine_id: string;
   };
+}
+
+/**
+ * Versioned detector identity for snippet scans.
+ *
+ * `engine_type: "pattern"` and `inference.ran: false` are the truthful
+ * statement for this engine. `model` is null because no checkpoint is
+ * loaded; evaluation metrics of the separate HF CodeBERTa detector are
+ * deliberately absent (they describe a different inference path).
+ */
+export interface SnippetDetectorIdentity {
+  /** Schema version of this identity block. */
+  schema_version: 1;
+  engine_id: "qtrust-pattern-ast-v1";
+  engine_type: "pattern";
+  inference: {
+    ran: false;
+    location: "backend";
+    method: "regex_pattern_matching";
+  };
+  model: null;
 }
 
 export interface SnippetScanResult {
@@ -34,13 +66,7 @@ export interface SnippetScanResult {
   language: string;
   linesScanned: number;
   findings: SnippetFinding[];
-  detector: {
-    engine: string;
-    model_id: string;
-    legacy_model_id: string;
-    dataset_id: string;
-    clean_eval_f1: number;
-  };
+  detector: SnippetDetectorIdentity;
   timestamp: string;
 }
 
@@ -185,6 +211,23 @@ const RULES: readonly PatternRule[] = [
 
 export const MAX_SNIPPET_BYTES = 64 * 1024;
 
+/** Single source of truth for this engine's identity string. */
+export const SNIPPET_ENGINE_ID = "qtrust-pattern-ast-v1" as const;
+
+/** The only detector identity this service may emit. Frozen so no caller
+ * (or forged request path) can mutate it into an ML-model claim. */
+export const PATTERN_DETECTOR_IDENTITY: SnippetDetectorIdentity = Object.freeze({
+  schema_version: 1,
+  engine_id: SNIPPET_ENGINE_ID,
+  engine_type: "pattern",
+  inference: Object.freeze({
+    ran: false as const,
+    location: "backend" as const,
+    method: "regex_pattern_matching" as const,
+  }),
+  model: null,
+});
+
 export function inferLanguage(filename?: string, explicit?: string): string {
   if (explicit && explicit.trim()) return explicit.trim().toLowerCase();
   const name = (filename ?? "").toLowerCase();
@@ -236,7 +279,7 @@ export function scanCodeSnippet(input: {
           language,
           line: lineNum,
           matched_token: match[0],
-          detector_lineage: "KRISHNAPURI/q-trust-crypto-detector",
+          engine_id: SNIPPET_ENGINE_ID,
         },
       });
     }
@@ -248,13 +291,7 @@ export function scanCodeSnippet(input: {
     language,
     linesScanned: lines.length,
     findings,
-    detector: {
-      engine: "qtrust-pattern-ast-v1",
-      model_id: "KRISHNAPURI/q-trust-crypto-detector",
-      legacy_model_id: "KRISHNAPURI/q-trust-codebert",
-      dataset_id: "KRISHNAPURI/q-trust-datasets",
-      clean_eval_f1: 0.9205,
-    },
+    detector: PATTERN_DETECTOR_IDENTITY,
     timestamp: new Date().toISOString(),
   };
 }

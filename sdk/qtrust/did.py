@@ -117,14 +117,26 @@ class DIDResolver:
         parts = authority.split(":")
 
         domain = unquote(parts[0]).lower()
-        if not domain or "/" in domain or "\\" in domain:
+        if not domain or "/" in domain or "\\" in domain or "%" in domain:
             raise ValueError(f"Invalid did:web domain: {parts[0]!r}")
 
         if len(parts) > 1:
             segments: list[str] = []
             for raw_segment in parts[1:]:
                 segment = unquote(raw_segment)
-                if not segment or segment in {".", ".."} or "/" in segment or "\\" in segment:
+                # Audit G-11 (red-team double-encoding): a decoded '%' means
+                # the DID doubly-encoded the segment (%252e -> %2e). Servers
+                # differ on re-decoding, so reject rather than depend on
+                # downstream normalization. Singly-encoded segments whose
+                # decoded form is a literal '%' (%25) are likewise refused —
+                # legitimate did:web paths never need one.
+                if (
+                    not segment
+                    or segment in {".", ".."}
+                    or "/" in segment
+                    or "\\" in segment
+                    or "%" in segment
+                ):
                     raise ValueError(f"Invalid did:web path segment: {raw_segment!r}")
                 segments.append(segment)
             path = "/".join(segments)

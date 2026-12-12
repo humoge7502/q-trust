@@ -1,0 +1,11 @@
+HF GAP AUDIT EVIDENCE (2026-12-12)
+Local commands:
+ shasum -a 256 -c models.sha256 -> 7/7 OK
+ HF reports/models.sha256 == local models.sha256 (7/7 identical)
+ eval_leakage_audit.json: v1 overlap 1559/1779=0.8763, v3 0.9224, v4 0.0
+ eval_dedup_v4.json:59 f1=0.9205 gate=0.5; training_report_v4 f1 0.8966/0.9077
+ snippet-scan.ts:239-256 engine=qtrust-pattern-ast-v1 + model_id=v4 detector
+ code_detector.py:11 ML stub w/ deterministic fallback
+ v4 checkpoint dir absent locally (gitignored); corpora absent locally
+NOT VERIFIED (egress): Space interactive inference; SHA256SUMS line-by-line;
+ ONNX byte-match vs fresh export (checkpoint absent).

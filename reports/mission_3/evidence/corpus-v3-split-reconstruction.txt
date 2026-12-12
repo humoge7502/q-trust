@@ -1,0 +1,9 @@
+fit/cal/eval: 11985 1877 2238
+eval raw: 2238 unique(source,path): 1779 duplicates: 459
+eval crypto-ish: 0
+sopaque fingerprint (order as in file): 67cf9ec811b8e556
+ sample keys: ['code', 'is_crypto', 'label', 'language', 'path', 'source']
+is_crypto sum: 1217
+label values: ['AES', 'AES-256', 'CERT', 'DATAFLOW', 'HASH', 'HMAC-SHA256']
+sample: {'source': 'pyca/cryptography', 'path': 'noxfile.py', 'language': 'python', 'is_crypto': 'True', 'label': 'DATAFLOW'}
+code len sample: 10124

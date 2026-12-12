@@ -29,8 +29,55 @@ describe("snippet scanner (POST /v1/scan/snippet)", () => {
     expect(algs).toContain("ECDSA-P256");
     expect(algs).toContain("RSA-2048");
     expect(algs).toContain("ML-KEM-768");
-    expect(res.detector.model_id).toBe("KRISHNAPURI/q-trust-crypto-detector");
-    expect(res.detector.dataset_id).toBe("KRISHNAPURI/q-trust-datasets");
+    expect(res.detector.schema_version).toBe(1);
+    expect(res.detector.engine_id).toBe("qtrust-pattern-ast-v1");
+    expect(res.detector.engine_type).toBe("pattern");
+    expect(res.detector.inference.ran).toBe(false);
+    expect(res.detector.model).toBeNull();
+    // Mission 3 P0: the regex engine must never claim ML lineage or another
+    // model's metrics. Legacy fields are absent, not merely nulled.
+    const detectorJson = JSON.stringify(res.detector);
+    expect(detectorJson).not.toContain("KRISHNAPURI");
+    expect(detectorJson).not.toContain("0.9205");
+    expect("model_id" in res.detector).toBe(false);
+    expect("clean_eval_f1" in res.detector).toBe(false);
+    for (const finding of res.findings) {
+      expect(finding.metadata.engine_id).toBe("qtrust-pattern-ast-v1");
+      expect("detector_lineage" in finding.metadata).toBe(false);
+      expect(JSON.stringify(finding.metadata)).not.toContain("KRISHNAPURI");
+    }
+  });
+
+  it("never lets caller-supplied fields forge a model identity", async () => {
+    const app = Fastify({ logger: false });
+    await registerScannerRoutes(app);
+    await app.ready();
+    const forgedPayloads: unknown[] = [
+      {
+        code: "import hashlib; hashlib.md5(b'x')",
+        filename: "a.py",
+        detector: { model_id: "KRISHNAPURI/q-trust-crypto-detector", clean_eval_f1: 0.9205 },
+      },
+      {
+        code: "import hashlib; hashlib.md5(b'x')",
+        filename: "a.py",
+        engine: "codebert",
+        clean_eval_f1: 0.9205,
+      },
+    ];
+    for (const payload of forgedPayloads) {
+      const res = await app.inject({ method: "POST", url: "/v1/scan/snippet", payload });
+      // Extra body fields are rejected or ignored — either way the response
+      // identity is server-assigned and carries no model claim.
+      expect([200, 400]).toContain(res.statusCode);
+      if (res.statusCode === 200) {
+        const body = res.json();
+        expect(body.detector.engine_id).toBe("qtrust-pattern-ast-v1");
+        expect(body.detector.model).toBeNull();
+        expect(JSON.stringify(body.detector)).not.toContain("KRISHNAPURI");
+      }
+    }
+    await app.close();
   });
 
   it("serves POST /v1/scan/snippet and GET /v1/evidence/ledger via Fastify", async () => {

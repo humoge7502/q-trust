@@ -32,6 +32,14 @@ def test_did_to_url_percent_decodes_segments():
         "did:web:example.com:a%2Fb",  # encoded slash in segment
         "did:web:example.com:.%2e",  # mixed-case encoded dot
         "did:web:example.com::double",  # empty segment
+        # Audit G-11 (red-team): double-encoded forms decode once to a
+        # '%' bearing segment (%252e -> %2e); downstream servers differ on
+        # re-decoding, so these must reject after the single unquote.
+        "did:web:example.com:%252e%252e:admin",  # double-encoded ..
+        "did:web:example.com:%252e%252e%252fadmin",  # double-encoded ../
+        "did:web:example.com:a%252fb",  # double-encoded slash
+        "did:web:example.com:user%253aalice",  # double-encoded colon
+        "did:web:example.com:100%25",  # literal '%' after decode
     ],
 )
 def test_did_to_url_rejects_traversal_segments(did):
@@ -39,6 +47,21 @@ def test_did_to_url_rejects_traversal_segments(did):
     # fetched URL.
     resolver = DIDResolver()
     with pytest.raises(ValueError, match="Invalid did:web path segment"):
+        resolver._did_to_url(did)
+
+
+@pytest.mark.parametrize(
+    "did",
+    [
+        "did:web:example%252ecom",  # double-encoded dot in domain
+        "did:web:example.com%2fadmin",  # encoded slash in domain
+    ],
+)
+def test_did_to_url_rejects_bad_domains(did):
+    # Audit G-11: domain must be a plain hostname after one decode; a
+    # residual '%' or '/' means double-encoding or smuggling.
+    resolver = DIDResolver()
+    with pytest.raises(ValueError, match="Invalid did:web domain"):
         resolver._did_to_url(did)
 
 
