@@ -32,6 +32,8 @@ jobs:
     name: Foundry invariant fuzzing
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      invariant_failure: ${{ steps.record-marker.outputs.invariant_failure }}
     env:
       FUZZ_RUNS: ${{ github.event.inputs.fuzz_runs || '20000' }}
       INVARIANT_RUNS: ${{ github.event.inputs.invariant_depth || '500' }}
@@ -43,7 +45,16 @@ jobs:
         with:
           version: stable
 
+      # Audit 2026-12-12 (issue #154): the 2026-11-08 nightly "failure" was a
+      # GitHub 504 while downloading the Foundry tarball — zero fuzz ran, yet
+      # notify-on-failure filed a "deep invariant violation" issue. To keep
+      # infra flakes from masquerading as invariant bugs, the fuzz steps below
+      # set a job output ONLY when forge test itself fails; notify-on-failure
+      # requires that output (see its `if:`).
+
       - name: Fuzz registry invariants (high-run profile)
+        id: fuzz-registry
+        continue-on-error: true
         working-directory: contracts
         env:
           FOUNDRY_PROFILE: fuzz-nightly
@@ -65,10 +76,23 @@ jobs:
           forge test --match-path "test/invariant/*" -vvv
 
       - name: Fuzz pausability invariants (adversarial surface)
+        id: fuzz-pausability
+        continue-on-error: true
         working-directory: contracts
         env:
           FOUNDRY_PROFILE: fuzz-nightly
         run: forge test --match-path "test/PausabilityInvariant.t.sol" -vvv
+
+      - name: Record invariant failure marker
+        id: record-marker
+        if: steps.fuzz-registry.outcome == 'failure' || steps.fuzz-pausability.outcome == 'failure'
+        run: |
+          echo "invariant_failure=true" >> "$GITHUB_OUTPUT"
+          echo "Invariant test failure recorded — notify-on-failure may open an issue."
+
+      - name: Fail job on invariant failure
+        if: steps.fuzz-registry.outcome == 'failure' || steps.fuzz-pausability.outcome == 'failure'
+        run: exit 1
 
       - name: Summary
         if: always()
@@ -77,7 +101,10 @@ jobs:
   notify-on-failure:
     name: Open issue on failure
     needs: fuzz
-    if: failure()
+    # Only real invariant failures (marker present) open an issue. Infra
+    # failures (toolchain download 504, checkout errors, timeouts) fail the
+    # run red without filing a misleading "invariant violation" issue (#154).
+    if: failure() && needs.fuzz.outputs.invariant_failure == 'true'
     runs-on: ubuntu-latest
     permissions:
       issues: write

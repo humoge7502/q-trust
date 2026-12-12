@@ -1,4 +1,4 @@
-﻿"""Northwind payments â€” request signing and payload encryption.
+"""Northwind payments â€” request signing and payload encryption.
 
 Synthetic demo service for the Q-Trust scanner. Classical-only on purpose.
 """
@@ -13,13 +13,14 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 
-SIGNING_CURVE = ec.SECP256R1()
+SIGNING_CURVE = ec.SECP256R1()  # demo-estate fixture: intentionally legacy (never deployed)
 PAYLOAD_KEY_BYTES = 16  # AES-128-GCM
 
 
 def generate_signing_key():
     """ECDSA P-256 key used to sign payment instructions."""
-    return ec.generate_private_key(ec.SECP256R1())
+    # Deliberately classical-only demo target for the scanner (see module docstring).
+    return ec.generate_private_key(SIGNING_CURVE)  # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size
 
 
 def sign_instruction(private_key, instruction: bytes) -> bytes:

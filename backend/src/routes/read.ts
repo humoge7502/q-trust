@@ -53,6 +53,16 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     if (!isValidBytes32(id)) {
       return reply.status(400).send({ error: "Invalid asset ID format (expected 0x-prefixed 66-char hex)" });
     }
+    // Audit G-9 (2026-12-12): without a configured registry the chain call
+    // targets the 0x0 sentinel and 500s with a viem internals dump. Report
+    // the real condition (service unavailable: contracts not configured) —
+    // matches the revocation/policy/schema guards below.
+    if (isZeroAddress(CONTRACTS.assetRegistry)) {
+      return reply.status(503).send({
+        error: "Asset registry is not configured on this deployment",
+        code: "contracts_not_configured",
+      });
+    }
     const asset = await getAsset(id);
     if (!asset) return reply.status(404).send({ error: "Asset not found" });
     return asset;
@@ -188,6 +198,13 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   app.get("/v1/orgs/:did/assets", async (request, reply) => {
     const did = validateDid((request.params as { did: string }).did, reply);
     if (!did) return;
+    // Audit G-9: same unconfigured-registry guard as /v1/assets/:id.
+    if (isZeroAddress(CONTRACTS.assetRegistry)) {
+      return reply.status(503).send({
+        error: "Asset registry is not configured on this deployment",
+        code: "contracts_not_configured",
+      });
+    }
     const pageParams = parsePagination(request.query);
     if (!pageParams) return reply.status(400).send({ error: "offset must be a non-negative integer and limit must be 1-200" });
     const page = await getAssetsByOrg(did as `0x${string}`, pageParams.offset, pageParams.limit);
@@ -242,7 +259,10 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     return checkProductSupport(productId, q.version, q.algorithm);
   });
 
-  app.post("/v1/plans", { preHandler: requireApiKey }, async (request, reply) => {
+  app.post("/v1/plans", {
+    preHandler: requireApiKey,
+    config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
     const body = request.body as { cbom?: Record<string, unknown>; deadline?: string };
     if (!body.cbom || !Array.isArray((body.cbom as any).assets) || !(body.cbom as any).assets.length) {
       return reply.status(400).send({ error: "cbom.assets (non-empty array) is required" });
@@ -296,7 +316,10 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/v1/plan/objective", { preHandler: requireApiKey }, async (request, reply) => {
+  app.post("/v1/plan/objective", {
+    preHandler: requireApiKey,
+    config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+  }, async (request, reply) => {
     const body = request.body as {
       cbom?: Record<string, unknown>;
       deps?: unknown;
@@ -553,6 +576,13 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     reply.header("Deprecation", "true");
     reply.header("Sunset", "2026-12-31");
     reply.header("Link", `</v1/assets/${(request.params as { id: string }).id}>; rel="successor-version"`);
+    // Audit G-9: same unconfigured-registry guard as the /v1 route.
+    if (isZeroAddress(CONTRACTS.assetRegistry)) {
+      return reply.status(503).send({
+        error: "Asset registry is not configured on this deployment",
+        code: "contracts_not_configured",
+      });
+    }
     const asset = await getAsset((request.params as { id: string }).id);
     if (!asset) return reply.status(404).send({ error: "Asset not found" });
     return asset;

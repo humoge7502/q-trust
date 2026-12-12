@@ -119,9 +119,25 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
   // `/v1/stats` rule — while undici normalizes dot segments before the backend
   // sees the URL, landing the request on `/v1/admin`. Reject dot segments
   // outright, before any policy decision is made.
-  if (path.some((segment) => segment === "." || segment === "..")) {
+  //
+  // Encoded-slash variant (same class, found 2026-12-12): `%2e%2e%2fwrite`
+  // decodes to ONE segment `"../write"` — not `".."`, so the check above
+  // passes, yet joining + WHATWG URL normalization on fetch still lands on
+  // `/v1/write`. Reject any segment containing a path separator, and rebuild
+  // the upstream URL from per-segment encodings so no decoded segment can
+  // ever re-introduce structure the policy match did not see.
+  if (
+    path.some(
+      (segment) =>
+        segment === "." ||
+        segment === ".." ||
+        segment.includes("/") ||
+        segment.includes("\\"),
+    )
+  ) {
     return jsonError("API path is not available through this proxy", 400);
   }
+  const upstreamPath = `/${path.map((segment) => encodeURIComponent(segment)).join("/")}`;
 
   // Only the versioned API surface (and bare health) is proxied at all.
   if (!pathName.startsWith("/v1/") && pathName !== "/health") {
@@ -179,7 +195,7 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
   }
 
   try {
-    const response = await fetch(`${backendUrl()}${pathName}${new URL(request.url).search}`, init);
+    const response = await fetch(`${backendUrl()}${upstreamPath}${new URL(request.url).search}`, init);
     const responseHeaders = new Headers();
     const responseType = response.headers.get("content-type");
     if (responseType) responseHeaders.set("content-type", responseType);

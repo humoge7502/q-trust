@@ -9,6 +9,12 @@ import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {VendorRegistry} from "../src/VendorRegistry.sol";
 import {MigrationRegistry} from "../src/MigrationRegistry.sol";
 import {AuditRegistry} from "../src/AuditRegistry.sol";
+import {ComplianceAttestation} from "../src/ComplianceAttestation.sol";
+import {EvidenceRegistry} from "../src/EvidenceRegistry.sol";
+import {RevocationAnchor} from "../src/RevocationAnchor.sol";
+import {PolicyCommitment} from "../src/PolicyCommitment.sol";
+import {SchemaRegistry} from "../src/SchemaRegistry.sol";
+import {TrustAnchorRegistry} from "../src/TrustAnchorRegistry.sol";
 import {QTrustGovernance} from "../src/QTrustGovernance.sol";
 
 contract QTrustGovernanceTest is Test {
@@ -16,6 +22,12 @@ contract QTrustGovernanceTest is Test {
     VendorRegistry vendors;
     MigrationRegistry migrations;
     AuditRegistry audits;
+    ComplianceAttestation compliance;
+    EvidenceRegistry evidence;
+    RevocationAnchor revocation;
+    PolicyCommitment policy;
+    SchemaRegistry schemas;
+    TrustAnchorRegistry trustAnchors;
     TimelockController timelock;
     QTrustGovernance governance;
 
@@ -29,6 +41,13 @@ contract QTrustGovernanceTest is Test {
         vendors = ProxyDeploy.vendor();
         migrations = ProxyDeploy.migration(address(assets));
         audits = ProxyDeploy.audit(address(migrations));
+        // Audit G-2: governance now immutably records all ten registries.
+        compliance = ProxyDeploy.compliance();
+        evidence = ProxyDeploy.evidence();
+        revocation = ProxyDeploy.revocation();
+        policy = ProxyDeploy.policy();
+        schemas = ProxyDeploy.schema();
+        trustAnchors = ProxyDeploy.trustAnchor();
 
         address[] memory proposers = new address[](1);
         proposers[0] = admin;
@@ -44,10 +63,18 @@ contract QTrustGovernanceTest is Test {
 
         governance = new QTrustGovernance(
             address(timelock),
-            address(assets),
-            address(vendors),
-            address(migrations),
-            address(audits)
+            QTrustGovernance.Registries({
+                asset: address(assets),
+                vendor: address(vendors),
+                migration: address(migrations),
+                audit: address(audits),
+                compliance: address(compliance),
+                evidence: address(evidence),
+                revocation: address(revocation),
+                policy: address(policy),
+                schema: address(schemas),
+                trustAnchor: address(trustAnchors)
+            })
         );
         vm.stopPrank();
 
@@ -218,5 +245,159 @@ contract QTrustGovernanceTest is Test {
             salt
         );
         assertFalse(vendors.isVendorActive(vendor), "executed by third party");
+    }
+
+    // ------------------------------------------------------------------
+    // H-2b (2026-12-12): cancel stops a scheduled op; upgrades have exactly
+    // one sanctioned path (scheduleUpgrade), raw schedule stays blocked.
+    // ------------------------------------------------------------------
+    function _grantCanceller() internal {
+        // The timelock's admin is the timelock itself post-construction, so
+        // the grant must ride a self-administered timelock call — the same
+        // pattern Deploy uses between construction and renunciation.
+        bytes memory grantData = abi.encodeCall(
+            IAccessControl.grantRole, (timelock.CANCELLER_ROLE(), address(governance))
+        );
+        vm.prank(admin);
+        timelock.schedule(address(timelock), 0, grantData, bytes32(0), keccak256("grant-canceller"), 2 days);
+        vm.warp(block.timestamp + 2 days + 1);
+        vm.prank(admin);
+        timelock.execute(address(timelock), 0, grantData, bytes32(0), keccak256("grant-canceller"));
+    }
+
+    function test_CancelRemovesScheduledOperation() public {
+        _grantCanceller();
+        vm.startPrank(deployer);
+        vendors.registerVendor(vendor, "ACME", "ipfs://");
+        bytes32 salt = keccak256("cancel-me");
+        governance.scheduleDeactivateVendor(vendor, salt);
+        bytes memory data = abi.encodeCall(VendorRegistry.deactivateVendor, (vendor));
+        bytes32 id = keccak256(abi.encode(address(vendors), uint256(0), data, bytes32(0), salt));
+        assertTrue(timelock.isOperationPending(id), "H2b: op must be pending pre-cancel");
+        governance.cancel(address(vendors), data, salt);
+        vm.stopPrank();
+        assertFalse(timelock.isOperationPending(id), "H2b: op must be gone post-cancel");
+        assertTrue(vendors.isVendorActive(vendor), "H2b: vendor untouched by cancel");
+    }
+
+    function test_CancelRequiresProposerRole() public {
+        _grantCanceller();
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert();
+        governance.cancel(address(vendors), abi.encodeCall(VendorRegistry.deactivateVendor, (vendor)), keccak256("x"));
+    }
+
+    function test_ScheduleUpgradeQueuesTimelockUpgrade() public {
+        // A fresh UUPS implementation (code exists, never becomes admin).
+        address newImpl = address(new AssetRegistry());
+        bytes32 salt = keccak256("upgrade-assets");
+        vm.prank(deployer);
+        governance.scheduleUpgrade(address(assets), newImpl, salt);
+
+        bytes memory data = abi.encodeWithSelector(0x4f1ef286, newImpl, bytes(""));
+        bytes32 id = keccak256(abi.encode(address(assets), uint256(0), data, bytes32(0), salt));
+        assertTrue(timelock.isOperationPending(id), "H2b: upgrade must be queued on the timelock");
+    }
+
+    function test_ScheduleUpgradeRejectsZeroAddresses() public {
+        address newImpl = address(new AssetRegistry());
+        vm.startPrank(deployer);
+        vm.expectRevert(QTrustGovernance.ForbiddenGovernanceCall.selector);
+        governance.scheduleUpgrade(address(0), newImpl, keccak256("u1"));
+        vm.expectRevert(QTrustGovernance.ForbiddenGovernanceCall.selector);
+        governance.scheduleUpgrade(address(assets), address(0), keccak256("u2"));
+        vm.expectRevert(QTrustGovernance.ForbiddenGovernanceCall.selector);
+        governance.scheduleUpgrade(address(assets), address(0xBEEF), keccak256("u3"));
+        vm.stopPrank();
+    }
+
+    function test_RawScheduleStillBlocksUpgradeSelectors() public {
+        vm.startPrank(deployer);
+        vm.expectRevert(QTrustGovernance.ForbiddenGovernanceCall.selector);
+        governance.schedule(
+            address(assets), abi.encodeWithSelector(0x4f1ef286, address(0xBEEF), bytes("")), keccak256("raw-upgrade")
+        );
+        vm.stopPrank();
+    }
+
+    // ------------------------------------------------------------------
+    // Audit G-2 (2026-12-12): scheduleUpgrade must allowlist the ten
+    // registered registry proxies and probe UUPS compatibility at
+    // schedule time — previously any proxy/impl with code was accepted.
+    // ------------------------------------------------------------------
+
+    /// @dev Minimal non-UUPS contract: has code, no proxiableUUID().
+    function _nonUupsImpl() internal returns (address) {
+        return address(new NonUups());
+    }
+
+    function test_G2_ScheduleUpgradeRejectsUnregisteredProxy() public {
+        address newImpl = address(new AssetRegistry());
+        address strangerProxy = address(new AssetRegistry()); // codeless-target
+        // A real proxy that is simply not one of the ten registered ones:
+        address foreign = address(ProxyDeploy.asset());
+        vm.startPrank(deployer);
+        vm.expectRevert(
+            abi.encodeWithSelector(QTrustGovernance.UnregisteredProxy.selector, foreign)
+        );
+        governance.scheduleUpgrade(foreign, newImpl, keccak256("g2-foreign"));
+        // The timelock and governance themselves are never upgrade targets.
+        vm.expectRevert(
+            abi.encodeWithSelector(QTrustGovernance.UnregisteredProxy.selector, address(timelock))
+        );
+        governance.scheduleUpgrade(address(timelock), newImpl, keccak256("g2-timelock"));
+        vm.expectRevert(
+            abi.encodeWithSelector(QTrustGovernance.UnregisteredProxy.selector, address(governance))
+        );
+        governance.scheduleUpgrade(address(governance), newImpl, keccak256("g2-self"));
+        vm.stopPrank();
+        // silence unused-var lint for the codeless-target fixture
+        assertGt(strangerProxy.code.length, 0);
+    }
+
+    function test_G2_ScheduleUpgradeRejectsNonUupsImplementation() public {
+        // Deploy BEFORE expectRevert: argument evaluation would otherwise
+        // consume the armed expectation.
+        address nonUups = _nonUupsImpl();
+        vm.prank(deployer);
+        vm.expectRevert(bytes("governance: implementation is not UUPS-compatible"));
+        governance.scheduleUpgrade(address(assets), nonUups, keccak256("g2-non-uups"));
+    }
+
+    function test_G2_ScheduleUpgradeAcceptsRegisteredTrustInfraProxy() public {
+        // RevocationAnchor is one of the six newly-registered proxies.
+        address newImpl = address(new RevocationAnchor());
+        bytes32 salt = keccak256("g2-revocation");
+        vm.prank(deployer);
+        governance.scheduleUpgrade(address(revocation), newImpl, salt);
+
+        bytes memory data = abi.encodeWithSelector(0x4f1ef286, newImpl, bytes(""));
+        bytes32 id = keccak256(abi.encode(address(revocation), uint256(0), data, bytes32(0), salt));
+        assertTrue(timelock.isOperationPending(id), "G2: trust-infra proxy upgrade must queue");
+    }
+
+    function test_G2_ConstructorRejectsZeroRegistry() public {
+        vm.expectRevert(QTrustGovernance.ForbiddenGovernanceCall.selector);
+        new QTrustGovernance(
+            address(timelock),
+            QTrustGovernance.Registries({
+                asset: address(assets),
+                vendor: address(vendors),
+                migration: address(migrations),
+                audit: address(audits),
+                compliance: address(compliance),
+                evidence: address(evidence),
+                revocation: address(revocation),
+                policy: address(policy),
+                schema: address(schemas),
+                trustAnchor: address(0)
+            })
+        );
+    }
+}
+
+contract NonUups {
+    function ping() external pure returns (uint256) {
+        return 1;
     }
 }

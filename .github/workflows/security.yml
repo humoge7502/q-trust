@@ -46,7 +46,9 @@ jobs:
     name: Semgrep SAST
     runs-on: ubuntu-latest
     container:
-      image: semgrep/semgrep
+      # Pinned (was implicit :latest): an upstream engine/ruleset change must
+      # not be able to red main with zero code changes (2026-12-12).
+      image: semgrep/semgrep:1.187.0
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

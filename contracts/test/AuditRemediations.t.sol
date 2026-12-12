@@ -11,7 +11,9 @@ import {VendorRegistry} from "../src/VendorRegistry.sol";
 import {MigrationRegistry} from "../src/MigrationRegistry.sol";
 import {AuditRegistry} from "../src/AuditRegistry.sol";
 import {ComplianceAttestation} from "../src/ComplianceAttestation.sol";
+import {EvidenceRegistry} from "../src/EvidenceRegistry.sol";
 import {PolicyCommitment} from "../src/PolicyCommitment.sol";
+import {RevocationAnchor} from "../src/RevocationAnchor.sol";
 import {SchemaRegistry} from "../src/SchemaRegistry.sol";
 import {TrustAnchorRegistry} from "../src/TrustAnchorRegistry.sol";
 import {QTrustGovernance} from "../src/QTrustGovernance.sol";
@@ -207,19 +209,18 @@ contract AuditRemediationsTest is Test {
         vendors = ProxyDeploy.vendor();
         migrations = ProxyDeploy.migration(address(assets));
         audits = ProxyDeploy.audit(address(migrations));
-
+        // Audit G-2: governance immutably records all ten registries. The
+        // six trust-infra proxies are deployed by a helper returning only
+        // addresses, keeping _deployCore under the stack limit (it already
+        // returns eight values).
         address[] memory proposers = new address[](1);
         proposers[0] = admin;
         address[] memory executors = new address[](1);
         executors[0] = admin;
         timelock = new TimelockController(7 days, proposers, executors, admin);
 
-        governance = new QTrustGovernance(
-            address(timelock),
-            address(assets),
-            address(vendors),
-            address(migrations),
-            address(audits)
+        governance = _governanceFor(
+            timelock, assets, vendors, migrations, audits, _trustInfraProxies()
         );
         // Cache selectors BEFORE pranking — a staticcall would consume it.
         bytes32 proposerRole = timelock.PROPOSER_ROLE();
@@ -228,6 +229,45 @@ contract AuditRemediationsTest is Test {
         timelock.grantRole(proposerRole, address(governance));
         vm.prank(admin);
         timelock.grantRole(executorRole, address(governance));
+    }
+
+    /// @dev Builds governance over a full registry set (audit G-2). Split
+    ///      out of _deployCore to keep that helper under the stack limit:
+    ///      it already returns eight values.
+    function _governanceFor(
+        TimelockController timelock_,
+        AssetRegistry assets_,
+        VendorRegistry vendors_,
+        MigrationRegistry migrations_,
+        AuditRegistry audits_,
+        address[6] memory extras_
+    ) internal returns (QTrustGovernance) {
+        return new QTrustGovernance(
+            address(timelock_),
+            QTrustGovernance.Registries({
+                asset: address(assets_),
+                vendor: address(vendors_),
+                migration: address(migrations_),
+                audit: address(audits_),
+                compliance: extras_[0],
+                evidence: extras_[1],
+                revocation: extras_[2],
+                policy: extras_[3],
+                schema: extras_[4],
+                trustAnchor: extras_[5]
+            })
+        );
+    }
+
+    /// @dev Deploys the six trust-infra proxies, returning only addresses:
+    ///      compliance, evidence, revocation, policy, schema, trustAnchor.
+    function _trustInfraProxies() internal returns (address[6] memory proxies) {
+        proxies[0] = address(ProxyDeploy.compliance());
+        proxies[1] = address(ProxyDeploy.evidence());
+        proxies[2] = address(ProxyDeploy.revocation());
+        proxies[3] = address(ProxyDeploy.policy());
+        proxies[4] = address(ProxyDeploy.schema());
+        proxies[5] = address(ProxyDeploy.trustAnchor());
     }
 
     function _signAttestation(
@@ -256,5 +296,70 @@ contract AuditRemediationsTest is Test {
         );
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(sk, digest);
         return abi.encodePacked(r, s, v);
+    }
+
+    // ------------------------------------------------------------------
+    // H-1 (2026-12-12): trust-infrastructure operational roles must leave
+    // the deployer with the timelock, exactly like the core six.
+    // ------------------------------------------------------------------
+    function test_H1_DeployScript_RenouncesTrustInfraOperationalRoles() public {
+        uint256 deployerKey = 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80;
+        vm.setEnv("QTRUST_DEPLOYER_PRIVATE_KEY", vm.toString(deployerKey));
+        address deployer = vm.addr(deployerKey);
+
+        Deploy script = new Deploy();
+        script.run();
+
+        TimelockController timelock = script.lastTimelock();
+        bytes32 adminRole = 0x00;
+
+        RevocationAnchor revocation = script.lastRevocationAnchor();
+        assertFalse(revocation.hasRole(adminRole, deployer), "H1: deployer keeps revocation admin");
+        assertFalse(
+            revocation.hasRole(revocation.ISSUER_ADMIN_ROLE(), deployer),
+            "H1: deployer keeps ISSUER_ADMIN_ROLE"
+        );
+        assertTrue(
+            revocation.hasRole(revocation.ISSUER_ADMIN_ROLE(), address(timelock)),
+            "H1: timelock must hold ISSUER_ADMIN_ROLE"
+        );
+
+        PolicyCommitment policy = script.lastPolicyCommitment();
+        assertFalse(
+            policy.hasRole(policy.POLICY_AUTHORITY_ROLE(), deployer),
+            "H1: deployer keeps POLICY_AUTHORITY_ROLE"
+        );
+        assertTrue(
+            policy.hasRole(policy.POLICY_AUTHORITY_ROLE(), address(timelock)),
+            "H1: timelock must hold POLICY_AUTHORITY_ROLE"
+        );
+
+        SchemaRegistry schema = script.lastSchemaRegistry();
+        assertFalse(
+            schema.hasRole(schema.SCHEMA_AUTHORITY_ROLE(), deployer),
+            "H1: deployer keeps SCHEMA_AUTHORITY_ROLE"
+        );
+        assertTrue(
+            schema.hasRole(schema.SCHEMA_AUTHORITY_ROLE(), address(timelock)),
+            "H1: timelock must hold SCHEMA_AUTHORITY_ROLE"
+        );
+
+        TrustAnchorRegistry trustAnchor = script.lastTrustAnchorRegistry();
+        assertFalse(
+            trustAnchor.hasRole(trustAnchor.GOVERNANCE_ROLE(), deployer),
+            "H1: deployer keeps trust-anchor GOVERNANCE_ROLE"
+        );
+        assertTrue(
+            trustAnchor.hasRole(trustAnchor.GOVERNANCE_ROLE(), address(timelock)),
+            "H1: timelock must hold GOVERNANCE_ROLE"
+        );
+        assertFalse(trustAnchor.hasRole(adminRole, deployer), "H1: deployer keeps trust-anchor admin");
+
+        // H-2b: governance holds CANCELLER so scheduled ops can be stopped.
+        QTrustGovernance governance = script.lastGovernance();
+        assertTrue(
+            timelock.hasRole(timelock.CANCELLER_ROLE(), address(governance)),
+            "H2b: governance must hold timelock CANCELLER_ROLE"
+        );
     }
 }

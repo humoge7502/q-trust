@@ -15,7 +15,7 @@ import path from "node:path";
 process.env.QTRUST_PLANNER_MODE = "embedded";
 process.env.QTRUST_PLANNER_TODAY = "2026-10-28";
 
-const { planEmbedded, rlPlanEmbedded, plannerHealth, plannerErrorResponse } =
+const { planEmbedded, rlPlanEmbedded, plannerHealth, plannerErrorResponse, planObjectiveEmbedded, PlannerValidationError } =
   await import("../src/services/planner-embedded.js");
 const { registerReadRoutes } = await import("../src/routes/read.js");
 
@@ -197,4 +197,40 @@ describe("POST /v1/plans (embedded mode)", () => {
 afterAll(() => {
   delete process.env.QTRUST_PLANNER_MODE;
   delete process.env.QTRUST_PLANNER_TODAY;
+});
+
+describe("objective planner bounds (F3)", () => {
+
+  function mkAssets(n: number): Array<Record<string, unknown>> {
+    return Array.from({ length: n }, (_, i) => ({
+      asset_id: `a-${i}`,
+      algorithm: i % 2 ? "RSA-2048" : "ECDSA-P256",
+      key_size: 2048,
+      criticality: "high",
+      pqc_ready: false,
+    }));
+  }
+
+  it("rejects objective planning beyond the asset cap", async () => {
+    await expect(
+      planObjectiveEmbedded({ cbom: { assets: mkAssets(201) } }),
+    ).rejects.toBeInstanceOf(PlannerValidationError);
+  });
+
+  it("rejects objective planning beyond the edge cap", async () => {
+    const edges = Array.from({ length: 5001 }, () => [0, 1]);
+    await expect(
+      planObjectiveEmbedded({ cbom: { assets: mkAssets(4) }, deps: { edges } }),
+    ).rejects.toBeInstanceOf(PlannerValidationError);
+  });
+
+  it("plans at the cap boundary without a validation error", async () => {
+    const result = (await planObjectiveEmbedded({
+      cbom: { assets: mkAssets(40) },
+      beam_width: 256,
+    })) as { n_assets: number; solver: string };
+    expect(result.n_assets).toBe(40);
+    // Beam width scales down with n (256 requested -> clamped for n=40).
+    expect(result.solver).not.toContain("w256");
+  });
 });

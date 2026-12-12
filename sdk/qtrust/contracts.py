@@ -4606,24 +4606,61 @@ Q_TRUST_GOVERNANCE_ABI = [
         "internalType": "address"
       },
       {
-        "name": "assetRegistry_",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "vendorRegistry_",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "migrationRegistry_",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "auditRegistry_",
-        "type": "address",
-        "internalType": "address"
+        "name": "registries_",
+        "type": "tuple",
+        "internalType": "struct QTrustGovernance.Registries",
+        "components": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "vendor",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "migration",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "audit",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "compliance",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "evidence",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "revocation",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "policy",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "schema",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "trustAnchor",
+            "type": "address",
+            "internalType": "address"
+          }
+        ]
       }
     ],
     "stateMutability": "nonpayable"
@@ -4689,6 +4726,55 @@ Q_TRUST_GOVERNANCE_ABI = [
         "name": "",
         "type": "address",
         "internalType": "contract AuditRegistry"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "cancel",
+    "inputs": [
+      {
+        "name": "target",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "data",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "complianceAttestation",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract ComplianceAttestation"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "evidenceRegistry",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract EvidenceRegistry"
       }
     ],
     "stateMutability": "view"
@@ -4792,6 +4878,19 @@ Q_TRUST_GOVERNANCE_ABI = [
   },
   {
     "type": "function",
+    "name": "policyCommitment",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract PolicyCommitment"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "renounceRole",
     "inputs": [
       {
@@ -4807,6 +4906,19 @@ Q_TRUST_GOVERNANCE_ABI = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "revocationAnchor",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract RevocationAnchor"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -5015,6 +5127,42 @@ Q_TRUST_GOVERNANCE_ABI = [
   },
   {
     "type": "function",
+    "name": "scheduleUpgrade",
+    "inputs": [
+      {
+        "name": "proxy",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "newImplementation",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "schemaRegistry",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract SchemaRegistry"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "supportsInterface",
     "inputs": [
       {
@@ -5047,6 +5195,19 @@ Q_TRUST_GOVERNANCE_ABI = [
   },
   {
     "type": "function",
+    "name": "trustAnchorRegistry",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract TrustAnchorRegistry"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "vendorRegistry",
     "inputs": [],
     "outputs": [
@@ -5057,6 +5218,31 @@ Q_TRUST_GOVERNANCE_ABI = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "event",
+    "name": "GovernanceCallCancelled",
+    "inputs": [
+      {
+        "name": "target",
+        "type": "address",
+        "indexed": True,
+        "internalType": "address"
+      },
+      {
+        "name": "data",
+        "type": "bytes",
+        "indexed": False,
+        "internalType": "bytes"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "indexed": False,
+        "internalType": "bytes32"
+      }
+    ],
+    "anonymous": False
   },
   {
     "type": "event",
@@ -5079,6 +5265,31 @@ Q_TRUST_GOVERNANCE_ABI = [
         "type": "uint256",
         "indexed": False,
         "internalType": "uint256"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "indexed": False,
+        "internalType": "bytes32"
+      }
+    ],
+    "anonymous": False
+  },
+  {
+    "type": "event",
+    "name": "GovernanceUpgradeScheduled",
+    "inputs": [
+      {
+        "name": "proxy",
+        "type": "address",
+        "indexed": True,
+        "internalType": "address"
+      },
+      {
+        "name": "newImplementation",
+        "type": "address",
+        "indexed": True,
+        "internalType": "address"
       },
       {
         "name": "salt",
@@ -5189,6 +5400,17 @@ Q_TRUST_GOVERNANCE_ABI = [
     "type": "error",
     "name": "ForbiddenGovernanceCall",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "UnregisteredProxy",
+    "inputs": [
+      {
+        "name": "proxy",
+        "type": "address",
+        "internalType": "address"
+      }
+    ]
   }
 ]
 
@@ -7046,6 +7268,17 @@ REVOCATION_ANCHOR_ABI = [
     "type": "error",
     "name": "InvalidSignature",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "IssuerAlreadyRegistered",
+    "inputs": [
+      {
+        "name": "issuer",
+        "type": "address",
+        "internalType": "address"
+      }
+    ]
   },
   {
     "type": "error",

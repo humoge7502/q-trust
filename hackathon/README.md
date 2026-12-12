@@ -23,6 +23,7 @@ and to win the room when you get there.
 | [`08-GAP-VERIFICATION.md`](08-GAP-VERIFICATION.md) | Every claim in an external gap assessment checked against the code and chain — what is true, stale, or wrong | Before you repeat any of those claims |
 | [`09-ROUND2-SCOPE.md`](09-ROUND2-SCOPE.md) | The three-item 24-hour delta, hour by hour — also the answer to "what did you build here?" | Now, and at the event |
 | [`10-PQC-AND-PASSPORT.md`](10-PQC-AND-PASSPORT.md) | The PQC lab (`pqc`), the Quantum Readiness Passport, and migration narration — commands, measured numbers, and the scope limits stated up front | When a judge asks "show me the post-quantum part" |
+| [`11-WEB3-POSITIONING-AND-JANUARY-BUILD.md`](11-WEB3-POSITIONING-AND-JANUARY-BUILD.md) | The external "QuantumShield for Web3" strategy reconciled against verified reality — what was adopted, what was rejected (track stays TRK-02, pricing unchanged), and the January P0 audit | Before quoting any external review |
 | [`demo/`](demo/) | The one-command offline demo | At the event |
 
 ---
@@ -31,7 +32,7 @@ and to win the room when you get there.
 
 ```bash
 cd hackathon/demo
-pip install -e ../../inspector -e ../../sdk
+pip install -e ../../inspector   # plus: pip install -e ../../sdk
 python build_estate.py          # generate a real cryptographic estate
 python run_demo.py --open       # scan → score → plan → attest → verify → tamper-test
 ```

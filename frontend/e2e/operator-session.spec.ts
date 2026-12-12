@@ -162,7 +162,7 @@ test.describe("operator session tokens", () => {
     expect(exchange?.headers["x-qtrust-session"]).toBeUndefined();
   });
 
-  test("public scanner calls carry no caller credential while a session is active", async ({ page }) => {
+  test("operator scanner calls carry the session token and never the raw key", async ({ page }) => {
     const captured: CapturedRequest[] = [];
     await seedOperatorSession(page);
     await routeBackend(
@@ -179,11 +179,13 @@ test.describe("operator session tokens", () => {
     // The seeded session is what the app read (anti-vacuity for the seed).
     expect(await page.evaluate(() => window.sessionStorage.getItem("qtrust.operatorSession"))).not.toBeNull();
 
-    // Header scoping: public-compute routes attach NEITHER header — the old
-    // behaviour attached the raw key to every request.
+    // Header scoping (updated F1, 2026-12-12): /v1/scan/* is an OPERATOR
+    // route, so the short-lived session token MUST ride on it — and the raw
+    // key must never appear anywhere. (When this spec was written, scan was
+    // public-compute and carried neither header.)
     const scan = captured.find((r) => r.pathname === "/api/v1/scan/full");
     expect(scan).toBeDefined();
-    expect(scan?.headers["x-qtrust-session"]).toBeUndefined();
+    expect(scan?.headers["x-qtrust-session"]).toBe(SESSION_TOKEN);
     expect(scan?.headers["x-qtrust-api-key"]).toBeUndefined();
   });
 

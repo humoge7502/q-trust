@@ -17,6 +17,31 @@ def test_did_to_url_with_path():
     assert url == "https://example.com/users/alice/did.json"
 
 
+def test_did_to_url_percent_decodes_segments():
+    # did:web spec: path segments are percent-encoded in the DID.
+    resolver = DIDResolver()
+    url = resolver._did_to_url("did:web:example.com:user%3Aalice")
+    assert url == "https://example.com/user:alice/did.json"
+
+
+@pytest.mark.parametrize(
+    "did",
+    [
+        "did:web:example.com:..:admin",  # literal traversal
+        "did:web:example.com:%2E%2E:admin",  # encoded traversal
+        "did:web:example.com:a%2Fb",  # encoded slash in segment
+        "did:web:example.com:.%2e",  # mixed-case encoded dot
+        "did:web:example.com::double",  # empty segment
+    ],
+)
+def test_did_to_url_rejects_traversal_segments(did):
+    # Audit G-7: a DID string must never smuggle path traversal into the
+    # fetched URL.
+    resolver = DIDResolver()
+    with pytest.raises(ValueError, match="Invalid did:web path segment"):
+        resolver._did_to_url(did)
+
+
 def test_parse_did():
     resolver = DIDResolver()
     method, identifier, fragment = resolver._parse_did("did:web:example.com#key-1")

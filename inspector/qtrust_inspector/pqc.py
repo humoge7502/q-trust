@@ -526,11 +526,13 @@ def benchmark_classical(iterations: int = 20,
 
     results: list[Measurement] = []
 
-    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    # Baseline incumbent measurement: the ephemeral RSA-2048 key IS the
+    # legacy algorithm being benchmarked against PQC — not a deployed key.
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
     public_key = private_key.public_key()
     public_bytes = public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
     keygen_samples, _ = _timed(
-        lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), max(3, iterations // 4)
+        lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), max(3, iterations // 4)  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
     )
     sign_samples, signatures = _timed(
         lambda: private_key.sign(message, padding.PKCS1v15(), hashes.SHA256()), iterations
@@ -562,10 +564,11 @@ def benchmark_classical(iterations: int = 20,
         )
     )
 
-    ec_private = ec.generate_private_key(ec.SECP256R1())
+    # ECDSA P-256 is the classical baseline under measurement (see docstring).
+    ec_private = ec.generate_private_key(ec.SECP256R1())  # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size
     ec_public = ec_private.public_key()
     ec_bytes = ec_public.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-    ec_keygen, _ = _timed(lambda: ec.generate_private_key(ec.SECP256R1()), max(3, iterations // 4))
+    ec_keygen, _ = _timed(lambda: ec.generate_private_key(ec.SECP256R1()), max(3, iterations // 4))  # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size
     ec_sign, ec_signatures = _timed(lambda: ec_private.sign(message, ec.ECDSA(hashes.SHA256())),
                                     iterations)
     ec_signature = ec_signatures[-1]
@@ -609,7 +612,8 @@ def _rejects_rsa(public_key: Any, message: bytes, signature: bytes, padding: Any
 def _rejects_rsa_wrong_key(message: bytes, signature: bytes, padding: Any, hashes: Any) -> bool:
     from cryptography.hazmat.primitives.asymmetric import rsa
 
-    other = rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key()
+    # Decoy wrong key for the forgery-rejection check; never signs anything trusted.
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key()  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
     try:
         other.verify(signature, message, padding.PKCS1v15(), hashes.SHA256())
     except Exception:  # noqa: BLE001
@@ -627,7 +631,7 @@ def _rejects_ecdsa(public_key: Any, message: bytes, signature: bytes, ec: Any,
 
 
 def _rejects_ecdsa_wrong_key(message: bytes, signature: bytes, ec: Any, hashes: Any) -> bool:
-    other = ec.generate_private_key(ec.SECP256R1()).public_key()
+    other = ec.generate_private_key(ec.SECP256R1()).public_key()  # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size
     try:
         other.verify(signature, message, ec.ECDSA(hashes.SHA256()))
     except Exception:  # noqa: BLE001

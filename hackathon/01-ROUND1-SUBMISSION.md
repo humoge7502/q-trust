@@ -93,6 +93,8 @@ Two properties are load-bearing and cannot be reproduced off-chain:
 - **Non-retractable revocation.** If an attestation is withdrawn because a key was compromised, that withdrawal must be globally visible and must not be quietly reversible by the issuer. A Merkle-rooted revocation anchor makes "we un-revoked it" impossible.
 - **Composability.** Because the attestation is a public on-chain record, *other protocols can read it*. A lending market can require a valid PQC attestation before extending credit; an exchange can gate listing on it. A database cannot be read by a smart contract. This is the difference between a report and a primitive.
 
+**What stays off-chain, deliberately:** source code, the full CBOM, AI analysis and migration recommendations never go on-chain. The chain carries only the evidence root, issuer, timestamp, revocation status and policy commitments — integrity, provenance and revocation that anyone can check without trusting our database or seeing anyone's source. The public face of that record is the **Quantum Readiness Passport**: a minimal, signed, expiring statement of what was found, what still needs migrating, and what has been *verified* migrated (built and tested in this repository; it ships on the live site with the next deployment — see the route table above). A passport is evidence-backed assessment of specified controls, not a certification that a protocol is safe, and we word it that way.
+
 This is not a hypothetical. Anyone can verify it right now with a public RPC and no permission from us — the identical four bytes of calldata a Solidity contract would emit:
 
 ```

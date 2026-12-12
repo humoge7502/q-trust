@@ -19,6 +19,9 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     error IssuerNotRegistered(address issuer);
     error IssuerInactive(address issuer);
+    /// @notice Re-registering an existing issuer would reset its revocation
+    ///         root to zero and silently un-revoke its whole tree (audit G-4).
+    error IssuerAlreadyRegistered(address issuer);
     error EmptyRoot();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
     error InvalidSignature();
@@ -176,6 +179,13 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
         // from "not registered" (the sentinel checked in _updateRoot), making
         // it unrevokable and invisible to verifiers. Reject it.
         if (issuer == address(0)) revert IssuerNotRegistered(issuer);
+        // Audit G-4 (2026-12-12): never overwrite an existing issuer record.
+        // Re-registration previously reset currentRoot to zero and set
+        // active=true, silently un-revoking the issuer's entire tree and
+        // undoing a deactivateIssuer() — a timelocked admin op could erase
+        // revocation history. Registration is one-shot; the DID of a live
+        // issuer is immutable here.
+        if (bytes(_issuers[issuer].issuerDid).length != 0) revert IssuerAlreadyRegistered(issuer);
         _issuers[issuer] = IssuerInfo({
             issuerDid: issuerDid,
             currentRoot: bytes32(0),

@@ -7,6 +7,7 @@ import os
 import socket
 import time
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 from pydantic import BaseModel, Field
@@ -95,18 +96,38 @@ class DIDResolver:
             return frozenset()
 
     def _did_to_url(self, did: str) -> str:
-        """Convert a did:web to an HTTPS URL for the DID document."""
+        """Convert a did:web to an HTTPS URL for the DID document.
+
+        Per the did:web spec, path segments are percent-encoded in the DID;
+        they must be decoded before building the URL (e.g.
+        ``did:web:example.com:user:alice`` -> ``https://example.com/user/alice/did.json``
+        and ``%3A`` -> ``:``). Each decoded segment is validated: it must be
+        non-empty and must not be ``.`` or ``..`` (path traversal) — anything
+        else raises ValueError rather than fetching an unintended path
+        (audit G-7).
+        """
         if not did.startswith("did:web:"):
             raise ValueError(f"Only did:web is supported, got: {did}")
 
         # did:web:example.com -> https://example.com/.well-known/did.json
         # did:web:example.com:custom-path -> https://example.com/custom-path/did.json
         authority = did[len("did:web:"):]
+        # A fragment is not part of the document URL.
+        authority = authority.split("#", 1)[0]
         parts = authority.split(":")
 
-        domain = parts[0]
+        domain = unquote(parts[0]).lower()
+        if not domain or "/" in domain or "\\" in domain:
+            raise ValueError(f"Invalid did:web domain: {parts[0]!r}")
+
         if len(parts) > 1:
-            path = "/".join(parts[1:])
+            segments: list[str] = []
+            for raw_segment in parts[1:]:
+                segment = unquote(raw_segment)
+                if not segment or segment in {".", ".."} or "/" in segment or "\\" in segment:
+                    raise ValueError(f"Invalid did:web path segment: {raw_segment!r}")
+                segments.append(segment)
+            path = "/".join(segments)
             return f"https://{domain}/{path}/did.json"
         else:
             return f"https://{domain}/.well-known/did.json"
@@ -128,7 +149,7 @@ class DIDResolver:
     @staticmethod
     def _did_to_domain(identifier: str) -> str:
         """Extract the bare domain (first path segment) from a did:web identifier."""
-        return identifier.split(":")[0]
+        return unquote(identifier.split("#", 1)[0].split(":")[0]).lower()
 
     async def resolve(self, did: str) -> DIDDocument:
         """Resolve a did:web DID asynchronously."""

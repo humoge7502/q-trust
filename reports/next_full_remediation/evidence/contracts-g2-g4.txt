@@ -1,0 +1,14 @@
+=== CONTRACT HARDENING (2026-12-12) ===
+forge targeted: 49 passed (QTrustGovernance 20, RevocationAnchor 21, AuditRemediations 8)
+forge full: 225 passed, 0 failed (20 suites)
+ABI regen: 2 files, +310/-36; idempotent (second run identical stat)
+
+Findings verified first-hand against source (agent report spot-checked):
+ H1 deployer keeps governance PROPOSER_ROLE - CONFIRMED (Deploy.s.sol ctor grant, never renounced; rotation kinematically blocked by account==timelock checks at QTrustGovernance.sol:95,118)
+ M2 scheduleUpgrade accepted any proxy/impl - CONFIRMED -> FIXED (G-2 allowlist + UUPS probe)
+ M3 RevocationAnchor re-register rollback - CONFIRMED -> FIXED (G-4)
+ M4 no __gap - CONFIRMED, documented (needs pre-upgrade deployment)
+ M5 7-day emergency pause - CONFIRMED, documented (product decision)
+ L8 QTRUST_DEV_GRANTEE no chainid guard - CONFIRMED -> FIXED (G-3 code-level revert on live chains)
+ L6 cancel griefing - CONFIRMED, documented (shared canceller = feature)
+ L7 VendorRegistry re-attest - CONFIRMED, documented (by design REG-25)

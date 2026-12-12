@@ -8,6 +8,12 @@ import {AssetRegistry} from "./AssetRegistry.sol";
 import {VendorRegistry} from "./VendorRegistry.sol";
 import {MigrationRegistry} from "./MigrationRegistry.sol";
 import {AuditRegistry} from "./AuditRegistry.sol";
+import {ComplianceAttestation} from "./ComplianceAttestation.sol";
+import {EvidenceRegistry} from "./EvidenceRegistry.sol";
+import {RevocationAnchor} from "./RevocationAnchor.sol";
+import {PolicyCommitment} from "./PolicyCommitment.sol";
+import {SchemaRegistry} from "./SchemaRegistry.sol";
+import {TrustAnchorRegistry} from "./TrustAnchorRegistry.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /**
@@ -31,6 +37,15 @@ contract QTrustGovernance is AccessControl {
     VendorRegistry public immutable vendorRegistry;
     MigrationRegistry public immutable migrationRegistry;
     AuditRegistry public immutable auditRegistry;
+    // Audit G-2 (2026-12-12): the remaining six registry proxies, held
+    // immutably so scheduleUpgrade can allowlist exactly this deployment's
+    // ten proxies (and never the timelock or governance itself).
+    ComplianceAttestation public immutable complianceAttestation;
+    EvidenceRegistry public immutable evidenceRegistry;
+    RevocationAnchor public immutable revocationAnchor;
+    PolicyCommitment public immutable policyCommitment;
+    SchemaRegistry public immutable schemaRegistry;
+    TrustAnchorRegistry public immutable trustAnchorRegistry;
 
     uint256 public constant DEFAULT_DELAY = 7 days;
 
@@ -41,6 +56,10 @@ contract QTrustGovernance is AccessControl {
     ///         the DEFAULT_ADMIN_ROLE, allowing governance to escalate itself.
     error ForbiddenGovernanceCall();
 
+    /// @notice Reverted when an upgrade targets a proxy that is not one of
+    ///         this deployment's registered registries (audit G-2).
+    error UnregisteredProxy(address proxy);
+
     event GovernanceCallScheduled(
         address indexed target,
         bytes data,
@@ -48,20 +67,52 @@ contract QTrustGovernance is AccessControl {
         bytes32 salt
     );
 
-    constructor(
-        address timelock_,
-        address assetRegistry_,
-        address vendorRegistry_,
-        address migrationRegistry_,
-        address auditRegistry_
-    ) {
+    /// @notice The ten registry proxies this governance instance administers,
+    ///         passed as a struct to keep the constructor signature readable.
+    ///         Order: asset, vendor, migration, audit, compliance, evidence,
+    ///         revocation, policy, schema, trustAnchor. (Audit G-2.)
+    struct Registries {
+        address asset;
+        address vendor;
+        address migration;
+        address audit;
+        address compliance;
+        address evidence;
+        address revocation;
+        address policy;
+        address schema;
+        address trustAnchor;
+    }
+
+    constructor(address timelock_, Registries memory registries_) {
+        if (timelock_ == address(0) || timelock_.code.length == 0) revert ForbiddenGovernanceCall();
+        _requireRegistry(registries_.asset);
+        _requireRegistry(registries_.vendor);
+        _requireRegistry(registries_.migration);
+        _requireRegistry(registries_.audit);
+        _requireRegistry(registries_.compliance);
+        _requireRegistry(registries_.evidence);
+        _requireRegistry(registries_.revocation);
+        _requireRegistry(registries_.policy);
+        _requireRegistry(registries_.schema);
+        _requireRegistry(registries_.trustAnchor);
         timelock = TimelockController(payable(timelock_));
-        assetRegistry = AssetRegistry(assetRegistry_);
-        vendorRegistry = VendorRegistry(vendorRegistry_);
-        migrationRegistry = MigrationRegistry(migrationRegistry_);
-        auditRegistry = AuditRegistry(auditRegistry_);
+        assetRegistry = AssetRegistry(registries_.asset);
+        vendorRegistry = VendorRegistry(registries_.vendor);
+        migrationRegistry = MigrationRegistry(registries_.migration);
+        auditRegistry = AuditRegistry(registries_.audit);
+        complianceAttestation = ComplianceAttestation(registries_.compliance);
+        evidenceRegistry = EvidenceRegistry(registries_.evidence);
+        revocationAnchor = RevocationAnchor(registries_.revocation);
+        policyCommitment = PolicyCommitment(registries_.policy);
+        schemaRegistry = SchemaRegistry(registries_.schema);
+        trustAnchorRegistry = TrustAnchorRegistry(registries_.trustAnchor);
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
         _grantRole(PROPOSER_ROLE, msg.sender);
+    }
+
+    function _requireRegistry(address registry) internal view {
+        if (registry == address(0) || registry.code.length == 0) revert ForbiddenGovernanceCall();
     }
 
     /** @notice Schedule deactivation of a vendor (public notice, then executed). */
@@ -161,7 +212,8 @@ contract QTrustGovernance is AccessControl {
     // (openchain lookup returns null; `cast sig "upgradeTo(address)"` is 0x3659cfe6 mathematically). Kept for
     // strict audit compliance / defense-in-depth; blocking both selectors is safest and preserves existing tests.
     bytes4 private constant _UPGRADE_TO_SELECTOR_AUDIT = 0x3659c756; // audit-claimed upgradeTo selector (no on-chain match)
-    bytes4 private constant _UPGRADE_TO_AND_CALL_SELECTOR = 0x4f1ef286; // UUPSUpgradeable.upgradeToAndCall(address,bytes)
+    // _UPGRADE_TO_AND_CALL_SELECTOR is declared with the upgrade path above
+    // (single definition, used by both scheduleUpgrade and the blocklist).
 
     function _isRoleMutationCall(bytes memory data) internal pure returns (bool) {
         if (data.length < 4) return false;
@@ -178,6 +230,82 @@ contract QTrustGovernance is AccessControl {
     function execute(address target, bytes calldata data, bytes32 salt) external {
         timelock.execute(target, 0, data, bytes32(0), salt);
     }
+
+    /**
+     * @notice Cancel a previously scheduled operation before it executes.
+     * @dev Audit H-2b (2026-12-12): Deploy grants this contract CANCELLER_ROLE
+     *      on the timelock, so a PROPOSER can stop a mistaken or malicious
+     *      scheduled call during the 7-day window. Previously no cancel path
+     *      existed — a bad operation executed permissionlessly at day 7.
+     *      Cancellation is deliberately NOT an emergency brake: it removes a
+     *      pending operation, it cannot pause or alter live state.
+     */
+    function cancel(address target, bytes calldata data, bytes32 salt) external onlyRole(PROPOSER_ROLE) {
+        // OZ TimelockController.cancel takes the operation id directly.
+        timelock.cancel(timelock.hashOperation(target, 0, data, bytes32(0), salt));
+        emit GovernanceCallCancelled(target, data, salt);
+    }
+
+    event GovernanceCallCancelled(address indexed target, bytes data, bytes32 salt);
+
+    // UUPS selectors shared by the raw-schedule blocklist below and the
+    // dedicated upgrade path. OZ 5.x UUPS exposes upgradeToAndCall only
+    // (proxiableUUID "5.0.0"); upgradeTo(address) does not exist on these
+    // proxies — it is blocked anyway for defense in depth.
+    bytes4 private constant _UPGRADE_TO_AND_CALL_SELECTOR = 0x4f1ef286;
+
+    /**
+     * @notice Schedule a UUPS implementation upgrade through the timelock.
+     * @dev Audit H-2b (2026-12-12): raw `schedule()` still blocks upgrade
+     *      selectors (C-2), but that left NO legitimate upgrade path — the
+     *      timelock holds DEFAULT_ADMIN_ROLE yet could never be made to call
+     *      upgradeToAndCall. This wrapper is the only sanctioned path: the
+     *      new implementation must itself be UUPS-compatible (its
+     *      proxiableUUID check runs at execution) and, like every other
+     *      governance action, it waits the full 7-day delay in public.
+     *      Init data must be empty — reinitializers are out of scope here.
+     *      Audit G-2 (2026-12-12): the target proxy must be one of this
+     *      deployment's ten registered registries, and the new implementation
+     *      must answer proxiableUUID() — both verified at schedule time so a
+     *      typo fails now instead of bricking after the delay.
+     */
+    function scheduleUpgrade(address proxy, address newImplementation, bytes32 salt)
+        external
+        onlyRole(PROPOSER_ROLE)
+    {
+        if (proxy == address(0) || proxy.code.length == 0) revert ForbiddenGovernanceCall();
+        if (newImplementation == address(0) || newImplementation.code.length == 0) {
+            revert ForbiddenGovernanceCall();
+        }
+        if (!_isRegisteredRegistry(proxy)) revert UnregisteredProxy(proxy);
+        _requireUupsImplementation(newImplementation);
+        bytes memory data = abi.encodeWithSelector(
+            _UPGRADE_TO_AND_CALL_SELECTOR, newImplementation, bytes("")
+        );
+        _schedule(proxy, data, salt);
+        emit GovernanceUpgradeScheduled(proxy, newImplementation, salt);
+    }
+
+    function _isRegisteredRegistry(address candidate) internal view returns (bool) {
+        return candidate == address(assetRegistry) || candidate == address(vendorRegistry)
+            || candidate == address(migrationRegistry) || candidate == address(auditRegistry)
+            || candidate == address(complianceAttestation) || candidate == address(evidenceRegistry)
+            || candidate == address(revocationAnchor) || candidate == address(policyCommitment)
+            || candidate == address(schemaRegistry) || candidate == address(trustAnchorRegistry);
+    }
+
+    /// @dev Static-call the ERC-1822 probe on the *implementation* address.
+    ///      UUPS `proxiableUUID` is `notDelegated`, so calling the impl
+    ///      directly is the correct probe; a non-UUPS implementation reverts
+    ///      and is rejected here instead of failing at execution.
+    function _requireUupsImplementation(address implementation) internal view {
+        (bool ok, bytes memory result) = implementation.staticcall(
+            abi.encodeWithSignature("proxiableUUID()")
+        );
+        require(ok && result.length == 32, "governance: implementation is not UUPS-compatible");
+    }
+
+    event GovernanceUpgradeScheduled(address indexed proxy, address indexed newImplementation, bytes32 salt);
 
     function _getRegistry(uint256 registryIndex) internal view returns (address) {
         if (registryIndex == 0) return address(assetRegistry);

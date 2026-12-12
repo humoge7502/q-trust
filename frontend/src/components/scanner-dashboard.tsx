@@ -55,15 +55,15 @@ export function ScannerDashboard() {
 
   return (
     <Tabs.Root value={state.tab} onValueChange={(value) => state.setTab(value as TabId)}>
-      {/* Surface bar: states up front that nothing here needs credentials, and
-          keeps the operator key reachable without making it the first thing a
+      {/* Surface bar: states up front which parts are open, and keeps the
+          operator key reachable without making it the first thing a
           visitor reads. */}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <p className="flex items-center gap-2 text-micro text-muted-foreground">
           <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true" />
-          Public surface
+          Verification, risk &amp; compliance open
           <span aria-hidden="true">·</span>
-          <span>no key, no wallet, no account</span>
+          <span>scans &amp; planner need an operator key</span>
         </p>
         <OperatorAccessPanel variant="strip" />
       </div>

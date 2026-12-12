@@ -80,6 +80,17 @@ function maxCbomAssets(): number {
 
 const RL_BUDGET_MS = 2_000;
 
+// Objective planning runs an exponential-family search (exact subset DP to
+// 14 assets, beam search above). The generic 5,000-asset CBOM cap is safe
+// for the linear ONNX/heuristic paths but a 5,000-asset beam search is
+// O(n * beam * n) with O(n) array copies per state — minutes of pinned
+// event loop per request (F3, 2026-12-12). The objective solver therefore
+// gets its own, much smaller budget, a hard edge cap, a beam width scaled
+// to n, and a wall-clock deadline that falls back to the greedy order.
+const OBJECTIVE_MAX_ASSETS = 200;
+const OBJECTIVE_MAX_EDGES = 5_000;
+const OBJECTIVE_BEAM_BUDGET_MS = 5_000;
+
 export class PlannerValidationError extends Error {
   constructor(message: string) {
     super(message);
@@ -910,8 +921,12 @@ function beamOptimalOrder(
   assets: ObjectiveAsset[],
   prereqs: number[][],
   beamWidth: number,
+  deadlineMs: number = OBJECTIVE_BEAM_BUDGET_MS,
 ): number[] {
   const n = assets.length;
+  const startedAt = Date.now();
+  const smithScore = (a: ObjectiveAsset): number =>
+    a.exposure_weight / Math.max(a.duration_days, 0.1);
   interface BeamState {
     done: boolean[];
     order: number[];
@@ -920,6 +935,12 @@ function beamOptimalOrder(
   }
   let beam: BeamState[] = [{ done: new Array<boolean>(n).fill(false), order: [], elapsed: 0, qrd: 0 }];
   for (let step = 0; step < n; step++) {
+    // Wall-clock guard (F3): past the budget, abandon the search and fall
+    // back to the O(n^2) greedy lane instead of pinning the event loop.
+    // Date.now() is called once per step, not per candidate.
+    if (Date.now() - startedAt > deadlineMs) {
+      return greedyTopologicalOrder(assets, prereqs, smithScore);
+    }
     const candidates: BeamState[] = [];
     for (const st of beam) {
       let pushed = false;
@@ -938,11 +959,7 @@ function beamOptimalOrder(
         });
       }
       if (!pushed) {
-        return greedyTopologicalOrder(
-          assets,
-          prereqs,
-          (a) => a.exposure_weight / Math.max(a.duration_days, 0.1),
-        );
+        return greedyTopologicalOrder(assets, prereqs, smithScore);
       }
     }
     candidates.sort((a, b) => a.qrd - b.qrd);
@@ -1007,7 +1024,16 @@ export async function planObjectiveEmbedded(
   const cbom = payloadCbom(payload);
   const rawAssets = parseAssets(cbom);
   const n = rawAssets.length;
-  const beamWidth = Math.min(Math.max(Number(payload.beam_width ?? 64) || 64, 8), 256);
+  if (n > OBJECTIVE_MAX_ASSETS) {
+    throw new PlannerValidationError(
+      `Objective planning caps at ${OBJECTIVE_MAX_ASSETS} assets (got ${n}); ` +
+        "use POST /v1/plans for the linear planner, or prune the CBOM",
+    );
+  }
+  const requestedBeam = Math.min(Math.max(Number(payload.beam_width ?? 64) || 64, 8), 256);
+  // Scale the beam down as n grows so worst-case work stays bounded
+  // (n=200 -> width 8; n<=32 keeps the requested width).
+  const beamWidth = Math.min(requestedBeam, Math.max(8, Math.floor(256 / Math.max(1, Math.ceil(n / 32)))));
   const dailyRate = Math.max(Number(payload.daily_rate ?? 1500) || 1500, 100);
 
   const assets: ObjectiveAsset[] = rawAssets.map((a, idx) => {
@@ -1032,6 +1058,11 @@ export async function planObjectiveEmbedded(
   });
 
   const edges = parseExplicitDeps(payload.deps, n);
+  if (edges.length > OBJECTIVE_MAX_EDGES) {
+    throw new PlannerValidationError(
+      `Objective planning caps at ${OBJECTIVE_MAX_EDGES} dependency edges (got ${edges.length})`,
+    );
+  }
   const prereqs: number[][] = Array.from({ length: n }, () => []);
   const unlocksCount = new Array<number>(n).fill(0);
   for (const [src, tgt] of edges) {

@@ -1,12 +1,15 @@
 # Hosted-mode override: while the API still runs locally (planner, scanner and
-# the indexer live on this machine), its Postgres connection is redirected to
-# the hosted database so the Vercel serverless API and the local indexer share
-# one database. Set QTRUST_COMPOSE_PG_URL in .env to enable; without it, the
-# base compose file's local Postgres is used.
+# the indexer live on this machine), its Postgres connection can be redirected
+# to the hosted database so the Vercel serverless API and the local indexer
+# share one database. Compose AUTO-LOADS this file on every `docker compose`
+# invocation, so it must never REQUIRE a variable the base file does not need:
+# QTRUST_COMPOSE_PG_URL defaults to empty and the base file's local-Postgres
+# URL is kept unless the operator explicitly sets it in .env (F-compose,
+# 2026-12-12 — previously plain `docker compose up` failed outright).
 services:
   api:
     environment:
-      - QTRUST_PG_URL=${QTRUST_COMPOSE_PG_URL:?QTRUST_COMPOSE_PG_URL must be set in .env}
+      - QTRUST_PG_URL=${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}
       # The local API must never proxy scanner/GPU routes: .env carries the
       # public tunnel URL for the Vercel deploy, and forwarding to it from the
       # local container loops back into this same API. The hosted function is

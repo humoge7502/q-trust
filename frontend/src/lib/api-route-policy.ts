@@ -24,22 +24,26 @@
  * ---------------------
  *  - `public-read`     GET-only, safe to expose to anonymous browsers. The
  *                      proxy attaches the server-side key when configured.
- *  - `public-compute`  Compute and demo routes every visitor may use without
- *                      an account: scoring, evaluation, verification, the
- *                      scanner, roadmap/evidence generation, the planner and
- *                      the GPU/ML panels. The proxy attaches the server-side
- *                      key when configured; all of these are rate limited on
- *                      the backend and constrained by QTRUST_SCAN_ALLOWED_ROOTS.
- *  - `operator`        Money/state-mutating surface: relayer submissions
- *                      (spends gas), workspace writes (`/v1/write/*`), webhook
- *                      mutations and credential issuance, plus the operator
- *                      session endpoints (`/v1/auth/session[/...]`). The proxy
- *                      NEVER attaches the server-side admin key to these
- *                      routes. A caller must present its own credential — a
- *                      raw key via `x-qtrust-api-key`, or (preferred) a
- *                      short-lived session token via `x-qtrust-session` — which
- *                      the proxy forwards as `x-api-key`. Anonymous callers
- *                      get 403.
+ *  - `public-compute`  Stateless, filesystem-free compute every visitor may
+ *                      use without an account: scoring, evaluation, and
+ *                      verification. The backend leaves these open (no
+ *                      `requireApiKey`), so the server key the proxy attaches
+ *                      is inert — it grants nothing the route does not
+ *                      already allow anonymously. Every public-compute route
+ *                      MUST stay backend-open; if a route gains
+ *                      `requireApiKey`, it must move to `operator` here.
+ *  - `operator`        Routes the backend gates with `requireApiKey`. The
+ *                      proxy NEVER attaches the server-side admin key to
+ *                      these routes — doing so (the pre-2026-12-12 demo
+ *                      posture) lent every anonymous visitor the full admin
+ *                      credential: filesystem scans over
+ *                      QTRUST_SCAN_ALLOWED_ROOTS, evidence-chain appends,
+ *                      planner/GPU compute and scan-history reads. A caller
+ *                      must present its own credential — a raw key via
+ *                      `x-qtrust-api-key`, or (preferred) a short-lived
+ *                      session token via `x-qtrust-session` — which the proxy
+ *                      forwards as `x-api-key`. Anonymous callers get 403
+ *                      `operator_key_required` and the UI prompts.
  */
 
 export type RouteClass = "public-read" | "public-compute" | "operator";
@@ -99,7 +103,6 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
 
   // ---- Public reads (dashboards + public verification pages) ----
   { prefix: "/v1/assets/", methods: GET, routeClass: "public-read" },
-  { prefix: "/v1/stats", methods: GET, routeClass: "public-read" },
   { prefix: "/v1/health", methods: GET, routeClass: "public-read" },
   { prefix: "/v1/orgs/", methods: GET, routeClass: "public-read" },
   { prefix: "/v1/vendors/", methods: GET, routeClass: "public-read" },
@@ -122,7 +125,7 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/passport/", methods: GET, routeClass: "public-read" },
   { prefix: "/v1/pqc/benchmark", methods: GET, routeClass: "public-read" },
 
-  // ---- Stateless compute (no writes, no filesystem) ----
+  // ---- Stateless compute (no writes, no filesystem, backend-open) ----
   { prefix: "/v1/evaluate", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/risk/score", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/risk/summary", methods: POST, routeClass: "public-compute" },
@@ -131,32 +134,31 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/credentials/verify", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/evidence/verify", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/certify/verify", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/assurance/report", methods: POST, routeClass: "public-compute" },
 
-  // ---- Public demo surface: scanner, planner, evidence and GPU panels ----
-  //
-  // These were operator-gated originally, which meant the shipped scanner,
-  // planner and GPU panels returned 403 for every visitor of the demo site.
-  // They are compute-only (no gas, no secrets): the backend rate limits them,
-  // QTRUST_SCAN_ALLOWED_ROOTS constrains filesystem scans, evidence records are
-  // append-only and GPU jobs run on the operator's local model server. The
-  // server-side key is attached so anonymous visitors can use them.
-  { prefix: "/v1/scan/", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/evidence/create", methods: POST, routeClass: "public-compute" },
+  // ---- Anonymous compute that stays public ----
   { prefix: "/v1/roadmap/generate", methods: POST, routeClass: "public-compute" },
+  { prefix: "/v1/passport", methods: POST, routeClass: "public-compute" },
+  { prefix: "/v1/pqc/verify", methods: POST, routeClass: "public-compute" },
+  { prefix: "/v1/advise", methods: POST, routeClass: "public-compute" },
   // GET is deliberately allowed here: a read-only liveness probe that reports
   // which planner implementation is serving plans. `public-read` keeps it
   // observable from a browser and from the production canary, and it exposes
   // no plan data. POST stays on the compute class for planning itself.
   { prefix: "/v1/planner/health", methods: GET, routeClass: "public-read" },
-  { prefix: "/v1/plans", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/plan/objective", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/passport", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/pqc/verify", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/advise", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/gpu/", methods: GET_POST, routeClass: "public-compute" },
 
   // ---- Operator surface: requires the caller's own API key ----
+  // Every route below is `requireApiKey`-gated at the backend, so the proxy
+  // must never lend it the server admin key (pre-2026-12-12 this lent
+  // anonymous visitors filesystem scans, evidence appends, planner/GPU
+  // compute and scan-history reads — F1). In dev (no key configured,
+  // non-production) the proxy's dev-open path keeps the local demo working.
+  { prefix: "/v1/stats", methods: GET, routeClass: "operator" },
+  { prefix: "/v1/scan/", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/evidence/create", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/plans", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/plan/objective", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/gpu/", methods: GET_POST, routeClass: "operator" },
+  { prefix: "/v1/assurance/report", methods: POST, routeClass: "operator" },
   { prefix: "/v1/relay/", methods: POST, routeClass: "operator" },
   { prefix: "/v1/write/", methods: POST, routeClass: "operator" },
   { prefix: "/v1/webhooks/", methods: POST, routeClass: "operator" },

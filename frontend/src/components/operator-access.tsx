@@ -6,10 +6,13 @@
  * The same-origin proxy refuses the money/state-mutating surface (relayer
  * submissions, workspace writes, webhook mutations, credential issuance)
  * unless the caller presents its own credential — see
- * `lib/api-route-policy.ts`. Scanner, planner, evidence and GPU compute are
- * open to every visitor and never need this panel. Before this component the
- * affected controls simply failed with an opaque 403; they now render either a
- * proactive "Operator access" panel or an in-context prompt.
+ * `lib/api-route-policy.ts`. Server-side scans, the AI planner, evidence
+ * creation, GPU analysis and estate statistics likewise require an operator
+ * key; only verification, risk scoring, compliance evaluation and the
+ * migration roadmap are open to every visitor and never need this panel.
+ * Before this component the affected controls simply failed with an opaque
+ * 403; they now render either a proactive "Operator access" panel or an
+ * in-context prompt.
  *
  * CREDENTIAL HANDLING
  * -------------------
@@ -200,10 +203,11 @@ export function OperatorAccessPanel({
         </summary>
         <div className="mt-3 rounded-xl border border-border bg-white p-4">
           <p className="max-w-prose text-micro leading-6 text-muted-foreground">
-            Only relayer submissions, workspace writes, webhook mutations and
-            credential issuance require the caller&rsquo;s own key. Scanning, the AI
-            planner, evidence records, GPU analysis, public verification, risk scoring
-            and compliance evaluation are open to every visitor and need no key.
+            Server-side scans, the AI planner, evidence creation, GPU analysis,
+            relayer submissions, workspace writes, webhook mutations and
+            credential issuance require the caller&rsquo;s own key. Public
+            verification, risk scoring, compliance evaluation and the migration
+            roadmap are open to every visitor and need no key.
           </p>
           <KeyField />
         </div>
@@ -223,10 +227,11 @@ export function OperatorAccessPanel({
         </StatusPill>
       </summary>
       <p className="mt-3 max-w-prose text-micro leading-6 text-muted-foreground">
-        Only relayer submissions, workspace writes, webhook mutations and credential
-        issuance require the caller&rsquo;s own key. Scanning, the AI planner, evidence
-        records, GPU analysis, public verification, risk scoring and compliance
-        evaluation are open to every visitor and need no key.
+        Server-side scans, the AI planner, evidence creation, GPU analysis,
+        relayer submissions, workspace writes, webhook mutations and credential
+        issuance require the caller&rsquo;s own key. Public verification, risk
+        scoring, compliance evaluation and the migration roadmap are open to
+        every visitor and need no key.
       </p>
       <KeyField />
     </details>

@@ -1,0 +1,11 @@
+=== SSRF HARDENING (G-5, 2026-12-12) ===
+Bug class: IPv6 string-prefix matching on unnormalized text in BOTH twins
+ (frontend ipfs-fetch.ts + backend webhook.ts). Uncompressed ::1 (0:0...:1) evaded.
+Fix: expand to 8 hextets, range-check numerically; NAT64 64:ff9b::/96 judged by
+ embedded IPv4; discard 100::/64, documentation 2001:db8::/32 blocked.
+Port pinning: arbitrary URL ports (22/2375) were honored -> port-scan oracle.
+ Both fetchers now dial 443 only; subscription gate rejects non-443 at ingress.
+Tests: frontend ipfs-fetch 30/30 (+11 new), backend webhook 16/16 (+2 new cases),
+ full suites backend 423p/2s, frontend 338p. tsc clean both.
+Caught en route: URL-gate called isPrivateIp on DNS names (fail-closed=true)
+ -> fixed with IP-literal discrimination; names still validated at resolve time.
