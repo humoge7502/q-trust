@@ -442,7 +442,7 @@ export function ScanPanel({ state }: { state: ScannerState }) {
                 {scanResult.origin === "repo"
                   ? `GitHub · ${scanResult.filesScanned ?? "—"} files scanned`
                   : scanResult.origin === "snippet"
-                    ? "In-process detector · CodeBERTa v4 lineage"
+                    ? "Pattern engine · no ML model loaded"
                     : "summary computed client-side"}
               </p>
             </div>

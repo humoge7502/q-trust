@@ -200,12 +200,36 @@ export const ScanSnippetRequestSchema = Type.Object({
   language: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
 });
 
+/**
+ * Truthful detector identity for the snippet pattern engine (Mission 3).
+ * Closed shape: no model fields exist, so a response can never assert an
+ * ML checkpoint ran. `additionalProperties: false` keeps Fastify response
+ * serialization from silently passing through mislabeled fields.
+ */
+export const SnippetDetectorSchema = Type.Object(
+  {
+    schema_version: Type.Literal(1),
+    engine_id: Type.Literal("qtrust-pattern-ast-v1"),
+    engine_type: Type.Literal("pattern"),
+    inference: Type.Object(
+      {
+        ran: Type.Literal(false),
+        location: Type.Literal("backend"),
+        method: Type.Literal("regex_pattern_matching"),
+      },
+      { additionalProperties: false },
+    ),
+    model: Type.Null(),
+  },
+  { additionalProperties: false },
+);
+
 export const ScanSnippetResponseSchema = Type.Object({
   target: Type.String(),
   scanType: Type.Literal("snippet"),
   language: Type.String(),
   linesScanned: Type.Integer(),
   findings: Type.Array(FindingItem),
-  detector: FreeformObject,
+  detector: SnippetDetectorSchema,
   timestamp: Type.String(),
 });

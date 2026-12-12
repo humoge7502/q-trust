@@ -568,7 +568,9 @@ export function scanRepository<TFinding = Record<string, unknown>>(payload: {
   return apiPostJson("/v1/scan/repo", payload);
 }
 
-/** Scan a pasted code snippet in-process (no filesystem or GitHub archive needed). */
+/** Scan a pasted code snippet in-process (no filesystem or GitHub archive needed).
+ * The backend runs a deterministic pattern engine — no ML model is loaded;
+ * `detector` is the versioned pattern identity (model: null). */
 export function scanSnippet<TFinding = Record<string, unknown>>(payload: {
   code: string;
   filename?: string;
@@ -579,7 +581,13 @@ export function scanSnippet<TFinding = Record<string, unknown>>(payload: {
   language: string;
   linesScanned: number;
   findings: TFinding[];
-  detector?: Record<string, unknown>;
+  detector?: {
+    schema_version: 1;
+    engine_id: "qtrust-pattern-ast-v1";
+    engine_type: "pattern";
+    inference: { ran: false; location: "backend"; method: "regex_pattern_matching" };
+    model: null;
+  };
   timestamp: string;
 }> {
   return apiPostJson("/v1/scan/snippet", payload);
