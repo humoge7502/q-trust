@@ -1,0 +1,75 @@
+{
+  "registry": "qtrust-ml-metric-registry",
+  "schema_version": 1,
+  "created": "2026-12-12",
+  "mission": "Mission 3 Phase 2 — canonical ML evaluation",
+  "note": "One canonical result per checkpoint. All other figures are historical/non-canonical and must carry that qualifier wherever quoted. Every P/R/F1 below was recomputed from stored confusion counts in this session (reports/mission_3/evidence/eval-arithmetic-check.txt) — all MATCH.",
+  "canonical": {
+    "evaluation_id": "E-CANON-V4-DET-2026-10-26",
+    "checkpoint": "KRISHNAPURI/q-trust-crypto-detector (v4, CodeBERTa-small-v1 fine-tune)",
+    "checkpoint_local_path": "qtrust_ai/artifacts/crypto_codebert_v4 (absent in fresh clone; HF-only)",
+    "split": "pinned digest split of corpus v3 (seed 42, source-keyed SHA-256 buckets 0/1, 8 repos), repo-disjoint",
+    "dedup_policy": "keep_longest (one record per unique (source,path); longest code kept; label-blind selection)",
+    "gate": 0.5,
+    "gate_selection": "selected on native split via scripts/analyze_ensemble_threshold.py, reported on pinned (never selected on the reported split)",
+    "n": 1779,
+    "confusion": { "tp": 932, "fp": 74, "fn": 87, "tn": 686 },
+    "precision": 0.9264,
+    "recall": 0.9146,
+    "f1": 0.9205,
+    "accuracy": 0.9095,
+    "fn_rate": 0.0854,
+    "leakage": "0.0 exact-path overlap with v4 training corpus (clean held-out)",
+    "source_artifact": "qtrust_ai/artifacts/eval_dedup_v4.json (generated_at 2026-10-26T00:50:34Z)",
+    "scope": "Describes the HF browser-ONNX detector checkpoint only. It does NOT describe the backend regex snippet engine, the repo-scan worker output, or the Python CryptoCodeDetector stub/fallback."
+  },
+  "non_canonical_historical": [
+    {
+      "figure": "F1 0.9144 (P 0.9201 / R 0.9088, n=2238)",
+      "what": "v4 canonical checkpoint at gate 0.5 on the RAW pinned split (459 duplicate (source,path) records counted repeatedly)",
+      "verdict": "superseded by E-CANON-V4-DET-2026-10-26 (dedup policy); valid as raw-policy row only",
+      "source_artifact": "qtrust_ai/artifacts/eval_dedup_v4.json policies.raw (raw_reproduces_shipped=true)"
+    },
+    {
+      "figure": "F1 0.8966 (P 0.9429 / R 0.8546, n=2238)",
+      "what": "v4 at the legacy 0.85 ensemble gate on raw pinned split (training report headline)",
+      "verdict": "historical; gate superseded by 0.5 selection; duplicates unhandled",
+      "source_artifact": "qtrust_ai/artifacts/training_report_v4.json eval_pinned"
+    },
+    {
+      "figure": "F1 0.9077 (P 0.9444 / R 0.8737, n=2566)",
+      "what": "v4 on its native repo-disjoint 80/20 split (includes new v4 repos), legacy gate",
+      "verdict": "historical native-split row; this split's role is gate selection, not headline reporting",
+      "source_artifact": "qtrust_ai/artifacts/training_report_v4.json eval_native_split"
+    },
+    {
+      "figure": "F1 0.9208 / 0.9223 / 0.9167 (keep_first / keep_last / unique_content)",
+      "what": "Sensitivity rows bounding dedup-policy dependence at gate 0.5",
+      "verdict": "sensitivity only; keep_longest is the designated primary policy (label-blind, most complete version)",
+      "source_artifact": "qtrust_ai/artifacts/eval_dedup_v4.json policies"
+    },
+    {
+      "figure": "P 0.9279 / R 0.9514 / F1 0.9395 (legacy v1)",
+      "what": "Historical v1 headline on its original split",
+      "verdict": "NOT a held-out estimate: 87.63% exact-path overlap with v1 training corpus (memorization). Must never be quoted as generalization performance.",
+      "source_artifact": "eval_leakage_audit.json checkpoints.v1 (1559/1779)"
+    },
+    {
+      "figure": "v3 overlap 92.24%",
+      "what": "v3 checkpoint exact-path overlap on the same eval split",
+      "verdict": "v3 scores on this split are likewise invalid as held-out metrics",
+      "source_artifact": "eval_leakage_audit.json checkpoints.v3 (1641/1779)"
+    }
+  ],
+  "verified_invariants": {
+    "arithmetic": "All P/R/F1 recomputed from confusion counts MATCH stored values (8/8 rows)",
+    "leakage_audit": "v1 0.8763 / v3 0.9224 / v4 0.0 exact-path overlap",
+    "duplicate_hygiene": "2238 raw records, 1779 unique keys, 459 extra records, 194 keys with differing code, 22 keys with conflicting labels",
+    "canonical_checkpoint_raw_row": "raw_reproduces_shipped=true at gate 0.5 (and 0.85 per script assertion design)"
+  },
+  "unresolved": [
+    "Near-duplicate/content-level leakage beyond exact (source,path) was not measured; 0.0 is exact-path overlap only.",
+    "No confidence intervals are stored in any artifact; none are invented here.",
+    "Per-language rows exist for the legacy-gate reports but not for the canonical dedup row in machine-readable form beyond per_language_keep_longest counts (present in eval_dedup_v4.json)."
+  ]
+}

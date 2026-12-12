@@ -1,0 +1,8 @@
+raw recomputed (0.9201, 0.9088, 0.9144) stored (0.9201, 0.9088, 0.9144) MATCH
+keep_first recomputed (0.9272, 0.9145, 0.9208) stored (0.9272, 0.9145, 0.9208) MATCH
+keep_last recomputed (0.9288, 0.9159, 0.9223) stored (0.9288, 0.9159, 0.9223) MATCH
+keep_longest recomputed (0.9264, 0.9146, 0.9205) stored (0.9264, 0.9146, 0.9205) MATCH
+unique_content recomputed (0.9198, 0.9137, 0.9167) stored (0.9198, 0.9137, 0.9167) MATCH
+eval_pinned sums-> (0.9429, 0.8546, 0.8966) stored (0.9429, 0.8546, 0.8966) tp/fp/fn 1040 63 177
+eval_native_split sums-> (0.9444, 0.8737, 0.9077) stored (0.9444, 0.8737, 0.9077) tp/fp/fn 1273 75 184
+vintage overall recomputed (0.9253, 0.885, 0.9047) stored (0.9253, 0.885, 0.9047)
