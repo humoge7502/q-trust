@@ -18,7 +18,7 @@ import { ArrowTopRightOnSquareIcon, ShieldCheckIcon, XCircleIcon, ClockIcon } fr
 import { ProvenanceGraph } from "@/components/provenance-graph";
 import { CodeBlock } from "@/components/ui/code-block";
 
-import { fetchAsset, fetchAssetVerification, type AssetInfo, type AssetVerification } from "@/lib/api";
+import { ApiError, fetchAsset, fetchAssetVerification, type AssetInfo, type AssetVerification } from "@/lib/api";
 import { fetchIpfsJson } from "@/lib/ipfs-fetch";
 import { parseAssetId } from "@/lib/config";
 import { BadgeEmbed } from "@/components/badge-embed";
@@ -46,6 +46,16 @@ export default async function VerificationPage({ params }: Props) {
     // page exists to establish.
     if (err instanceof Error && err.message.includes("404")) {
       notFound();
+    }
+    // Audit G-10 (2026-12-12): the backend's contracts_not_configured 503 is
+    // neither a crash nor a missing record — this deployment simply has no
+    // registry wired. Say exactly that instead of "service not responding".
+    if (
+      err instanceof ApiError &&
+      err.status === 503 &&
+      err.detail.includes("contracts_not_configured")
+    ) {
+      return <VerificationNotConfigured assetId={id} />;
     }
     return <VerificationUnavailable assetId={id} />;
   }
@@ -199,6 +209,55 @@ crypto-inspector verify ${safeAssetId}`}</code>
 // ------------------------------------------------------------------
 // Sub-components
 // ------------------------------------------------------------------
+
+/**
+ * Shown when this deployment has no contract registry configured at all
+ * (audit G-10): the backend answers 503 contracts_not_configured. Distinct
+ * from VerificationUnavailable — the service is up and answering honestly;
+ * there is simply nothing wired to read. The independent CLI path remains.
+ */
+function VerificationNotConfigured({ assetId }: { assetId: string }) {
+  let safeAssetId: string;
+  try {
+    safeAssetId = parseAssetId(assetId);
+  } catch {
+    safeAssetId = "<asset-id>";
+  }
+  return (
+    <main className="flex-1 bg-canvas text-foreground">
+      <div className="mx-auto max-w-2xl px-5 py-20 sm:px-8 sm:py-28 lg:px-12">
+        <p className="font-mono text-micro font-semibold uppercase tracking-[0.16em] text-risk-medium">
+          Verification not configured
+        </p>
+        <h1 className="mt-6 font-display text-3xl font-semibold leading-[0.95] tracking-[-0.04em] text-foreground sm:text-4xl">
+          This deployment cannot read attestations yet.
+        </h1>
+        <p className="mt-5 text-sm leading-7 text-muted-foreground">
+          The verification service is running, but no contract registry is
+          configured for it, so it cannot read on-chain records. That says
+          nothing about whether this attestation is valid.
+        </p>
+
+        <div className="mt-8 rounded-xl border border-border bg-canvas-raised p-5 shadow-sm">
+          <p className="font-mono text-label font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+            Asset ID
+          </p>
+          <p className="mt-2 break-all font-mono text-xs text-foreground">{assetId}</p>
+        </div>
+
+        <p className="mt-8 text-sm leading-7 text-muted-foreground">
+          Verify the same record without this deployment:
+        </p>
+        <CodeBlock
+          label="Independent verification command"
+          className="mt-4 overflow-x-auto rounded-xl border border-night-edge bg-night p-4 font-mono text-xs leading-6 text-night-ink"
+        >
+          <code>crypto-inspector verify {safeAssetId}</code>
+        </CodeBlock>
+      </div>
+    </main>
+  );
+}
 
 /**
  * Shown when the record itself cannot be fetched. Deliberately distinct from

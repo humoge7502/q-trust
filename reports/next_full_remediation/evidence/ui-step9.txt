@@ -1,0 +1,16 @@
+=== UI WORKFLOW + PERFORMANCE (Step 9, 2026-12-12) ===
+Routes (prod :3022): all 12 probed = HTTP 200, 1.5-11.6ms local.
+Dashboard unauthenticated: wallet-connect gate renders correctly.
+/v example flow: 'use the example' fills ID, Verify navigates /v/[id].
+FINDING (G-9): with no contract addresses configured (0x0 sentinel),
+ GET /v1/assets/:id 500'd with a raw viem error (Address 0x0 invalid)
+ leaking internals; /v showed misleading 'service not responding'.
+FIX G-9: asset routes return 503 contracts_not_configured (matches
+ revocation/policy/schema guards). FIX G-10: readErrorMessage preserves
+ body code; /v/[id] renders distinct 'Verification not configured' state.
+Verified: curl 503 shape x2 routes; browser snapshot+screenshot of new
+ state (evidence/verify-not-configured.jpg); anon scan still 403.
+Perf (local, warm): JS chunks 311-420KB raw per route (pre-gzip);
+ backend health <1ms; risk/score (empty) 2ms. No optimization claimed —
+ numbers recorded as baseline only.
+Tests: backend 423p/2s; frontend 339p; tsc+lint clean; prod build rc=0.

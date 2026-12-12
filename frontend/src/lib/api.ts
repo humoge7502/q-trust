@@ -62,8 +62,12 @@ export function endpointNeedsOperatorKey(path: string, method: string): boolean 
 
 async function readErrorMessage(response: Response): Promise<string> {
   try {
-    const body = (await response.json()) as { error?: string; detail?: string };
-    return body.detail ?? body.error ?? "";
+    const body = (await response.json()) as { error?: string; detail?: string; code?: string };
+    const message = body.detail ?? body.error ?? "";
+    // Audit G-10: preserve a machine-readable `code` alongside the prose so
+    // callers can branch on it (e.g. contracts_not_configured 503 on /v/[id])
+    // without re-parsing the body. Appended only when present.
+    return body.code ? `${message} [${body.code}]` : message;
   } catch {
     try {
       return await response.text();
