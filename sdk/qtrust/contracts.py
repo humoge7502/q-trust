@@ -4695,6 +4695,29 @@ Q_TRUST_GOVERNANCE_ABI = [
   },
   {
     "type": "function",
+    "name": "cancel",
+    "inputs": [
+      {
+        "name": "target",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "data",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "execute",
     "inputs": [
       {
@@ -5015,6 +5038,29 @@ Q_TRUST_GOVERNANCE_ABI = [
   },
   {
     "type": "function",
+    "name": "scheduleUpgrade",
+    "inputs": [
+      {
+        "name": "proxy",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "newImplementation",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "supportsInterface",
     "inputs": [
       {
@@ -5060,6 +5106,31 @@ Q_TRUST_GOVERNANCE_ABI = [
   },
   {
     "type": "event",
+    "name": "GovernanceCallCancelled",
+    "inputs": [
+      {
+        "name": "target",
+        "type": "address",
+        "indexed": True,
+        "internalType": "address"
+      },
+      {
+        "name": "data",
+        "type": "bytes",
+        "indexed": False,
+        "internalType": "bytes"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "indexed": False,
+        "internalType": "bytes32"
+      }
+    ],
+    "anonymous": False
+  },
+  {
+    "type": "event",
     "name": "GovernanceCallScheduled",
     "inputs": [
       {
@@ -5079,6 +5150,31 @@ Q_TRUST_GOVERNANCE_ABI = [
         "type": "uint256",
         "indexed": False,
         "internalType": "uint256"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "indexed": False,
+        "internalType": "bytes32"
+      }
+    ],
+    "anonymous": False
+  },
+  {
+    "type": "event",
+    "name": "GovernanceUpgradeScheduled",
+    "inputs": [
+      {
+        "name": "proxy",
+        "type": "address",
+        "indexed": True,
+        "internalType": "address"
+      },
+      {
+        "name": "newImplementation",
+        "type": "address",
+        "indexed": True,
+        "internalType": "address"
       },
       {
         "name": "salt",
