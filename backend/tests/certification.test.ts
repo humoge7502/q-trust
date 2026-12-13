@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { createHash } from "node:crypto";
 import type { Address } from "viem";
-import { canonicalJson, didKeyToPublicKey } from "../src/services/vc.js";
+import { canonicalJson, didKeyToPublicKey, issuerKeyPair } from "../src/services/vc.js";
+import { ed25519 } from "@noble/curves/ed25519";
 import {
   BUNDLE_SCHEMA,
   CertificationPolicyError,
@@ -116,6 +117,7 @@ describe("certification bundle issuance", () => {
 
     const result = await verifyCertificationBundle(bundle, { now: NOW });
     expect(result.valid).toBe(true);
+    expect(result.lifecycle_state).toBe("ACTIVE");
     expect(result.reasons).toEqual([]);
     expect(result.checked).toEqual({
       structure: true,
@@ -198,7 +200,9 @@ describe("certification bundle issuance", () => {
       migrations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
       attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
       audit: async () => ({ org_address: ORG, exists: false, result: "None", result_code: 0, timestamp: 0 }),
-      revocation: async () => ({ checked: false, root: null, configured: false }),
+      // Root present + checked so the assets gate is the only refusal (Phase 6
+      // made a missing/unchecked root a refusal under every policy).
+      revocation: async () => ({ checked: true, root: `0x${"9".repeat(64)}`, configured: true }),
     });
     await expect(issueCertification({ org: ORG, now: NOW }, deps)).rejects.toBeInstanceOf(
       CertificationRefusedError,
@@ -242,15 +246,27 @@ describe("certification bundle issuance", () => {
   });
 
   it("issues a CONDITIONAL bundle when an optional check is unavailable", async () => {
+    // Mission 4 Phase 6: a missing revocation root is now a refusal under the
+    // default policy too, so the CONDITIONAL path is exercised with a missing
+    // audit only (revocation root present from makeDeps).
     const deps = makeDeps({
       audit: async () => ({ org_address: ORG, exists: false, result: "None", result_code: 0, timestamp: 0 }),
-      revocation: async () => ({ checked: true, root: null, configured: true }),
     });
     const bundle = await issueCertification({ org: ORG, now: NOW }, deps);
     expect(bundle.verdict).toBe("CONDITIONAL");
     expect(bundle.caveats.join(" ")).toMatch(/no audit recorded/);
-    expect(bundle.caveats.join(" ")).toMatch(/no revocation root/);
     expect((await verifyCertificationBundle(bundle, { now: NOW })).valid).toBe(true);
+  });
+
+  it("refuses when no revocation root is published, even under the default policy", async () => {
+    const deps = makeDeps({
+      revocation: async () => ({ checked: true, root: null, configured: true }),
+    });
+    await expect(issueCertification({ org: ORG, now: NOW }, deps)).rejects.toMatchObject({
+      reasons: expect.arrayContaining([
+        expect.stringContaining("policy requires a published revocation root"),
+      ]),
+    });
   });
 
   it("refuses under the strict policy when migrations are unverified", async () => {
@@ -369,12 +385,58 @@ describe("certification bundle verification (fail-closed)", () => {
     const expired = await verifyCertificationBundle(bundle, { now: after });
     expect(expired.valid).toBe(false);
     expect(expired.expired).toBe(true);
+    expect(expired.lifecycle_state).toBe("EXPIRED");
     expect(expired.checked.validity).toBe(false);
 
     const before = new Date(Date.parse(bundle.valid_from) - 1000);
     const early = await verifyCertificationBundle(bundle, { now: before });
     expect(early.valid).toBe(false);
+    expect(early.lifecycle_state).toBe("NOT_YET_VALID");
     expect(early.checked.validity).toBe(false);
+  });
+
+  it("reports REVOKED_UNCHECKED when a revocation-requiring bundle carries no root (Phase 6)", async () => {
+    // Construct a VALIDLY-SIGNED bundle whose embedded policy requires a
+    // revocation root but whose claims snapshot carries root:null — the
+    // shape a pre-Phase-6 issuer could have produced. Re-signing with the
+    // test issuer key (env-pinned) keeps digest+signature green so ONLY
+    // the revocation-proof guard can fail it. This positively asserts the
+    // REVOKED_UNCHECKED branch (independent-review finding F2).
+    const regulated = await issueCertification(
+      { org: ORG, policy: "regulated", now: NOW },
+      makeDeps(),
+    );
+    const copy = JSON.parse(JSON.stringify(regulated)) as Record<string, unknown>;
+    const claims = copy.claims as Record<string, unknown>;
+    const rev = claims.revocation as Record<string, unknown>;
+    rev.root = null;
+    delete copy.digest;
+    delete copy.proof;
+    const digest = bundleDigest(copy);
+    const withDigest = { ...copy, digest };
+    const { privateKey } = issuerKeyPair();
+    const signature = ed25519.sign(
+      Buffer.from(canonicalJson(withDigest), "utf8"),
+      privateKey,
+    );
+    const forged = {
+      ...withDigest,
+      proof: {
+        type: "Ed25519Signature2020",
+        created: NOW.toISOString(),
+        verificationMethod: `${regulated.issuer}#key-1`,
+        proofPurpose: "assertionMethod",
+        proofValue: Buffer.from(signature).toString("hex"),
+      },
+    };
+    const result = await verifyCertificationBundle(forged, { now: NOW });
+    // Crypto checks pass; only the revocation-proof guard fails it.
+    expect(result.checked.digest).toBe(true);
+    expect(result.checked.signature).toBe(true);
+    expect(result.checked.validity).toBe(true);
+    expect(result.lifecycle_state).toBe("REVOKED_UNCHECKED");
+    expect(result.valid).toBe(false);
+    expect(result.reasons.join(" ")).toMatch(/revocation proof/);
   });
 
   it("rejects non-bundles and unsupported schemas", async () => {

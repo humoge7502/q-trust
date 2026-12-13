@@ -130,7 +130,13 @@ def test_verifier_never_raises_on_arbitrary_json(payload):
 @settings(max_examples=20, deadline=None)
 def test_claim_mutation_breaks_the_digest(asset_count):
     doc = _load()
-    doc["claims"]["asset_count"] = asset_count
+    original = doc["claims"]["asset_count"]
+    # Mission 4.2: mutate to a DIFFERENT value. The fixture's own
+    # asset_count (2) previously satisfied the hypothesis draw, making
+    # "mutation" a no-op and the assertion false — a test bug, not a
+    # product defect (verified: bundle_digest(doc) == doc["digest"]
+    # unchanged when the value is untouched).
+    doc["claims"]["asset_count"] = asset_count if asset_count != original else original + 1
     assert doc["digest"] != bundle_digest(doc)
 
 

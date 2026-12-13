@@ -1,0 +1,22 @@
+{
+  "register": "defy27-finding-priority-register",
+  "schema_version": 1,
+  "created": "2026-12-12",
+  "track": "TRK-02 Public Goods (brief-frozen; official listing NOT VERIFIED on fetched pages)",
+  "findings": [
+    {"id": "F-ML-1", "severity": "P1", "title": "Python detector hash-fallback emits unlabeled method=ml findings", "evidence": "qtrust_ai/discovery/code_detector.py:685-686,881-888,909", "status": "OPEN (offline-only today; backend never calls it)", "roadmap": "R-3"},
+    {"id": "F-SEC-1", "severity": "P1", "title": "Extraction byte budget charges declared size, not written (disk DoS)", "evidence": "scanner-service/lib/scan_core.py:97,141,164", "status": "OPEN", "roadmap": "R-4"},
+    {"id": "F-ARCH-1", "severity": "P0", "title": "No single bound assessment manifest (commit SHA/engine/config/model/evidence/supersedes)", "evidence": "grep supersedes/engine_version = 0; repo-scan carries ref not SHA", "status": "OPEN", "roadmap": "R-1"},
+    {"id": "F-ARCH-2", "severity": "P0", "title": "No public third-party verification surface (own backend only)", "evidence": "07_ gap table; RegisterSchemas.s.sol exists unused", "status": "OPEN", "roadmap": "R-2"},
+    {"id": "F-OPS-1", "severity": "P0", "title": "Live demo compute depends on author laptop + Cloudflare quick tunnels", "evidence": "deploy/STATUS.md:12-14", "status": "OPEN", "roadmap": "R-8"},
+    {"id": "F-UX-1", "severity": "P2", "title": "Revocation/supersession display-only; DAO grant verification absent", "evidence": "Agent6 screen table; frontend grep-zero (lead)", "status": "OPEN", "roadmap": "R-5"},
+    {"id": "F-DOC-1", "severity": "P2", "title": "Stale STATUS.md auth description; Space Apache vs card MIT mismatch", "evidence": "deploy/STATUS.md:41-44; index.html:158 vs hf-cards:2", "status": "OPEN", "roadmap": "R-11"},
+    {"id": "F-LIC-1", "severity": "P1", "title": "Base CodeBERTa-small-v1 declares no license upstream; fine-tune asserts MIT", "evidence": "HF API/card fetch (A4 + M3)", "status": "OPEN-OWNER", "roadmap": "OD-4"},
+    {"id": "F-EVENT-1", "severity": "P0", "title": "Round-1 exact deadline + TRK-02 listing not found on official pages; team 4-6 required", "evidence": "02_ §NOT VERIFIED (Devpost fetched 2026-12-12)", "status": "OPEN-OWNER", "roadmap": "OD-2/OD-3"}
+  ],
+  "features_built_vs_proposed": {
+    "built_verified": ["scan loop (local/snippet)", "evidence chain", "certification bundles", "on-chain attest+verify pages", "inspector CLI"],
+    "built_not_live_verified": ["GitHub repo scan", "ML planner embedded", "HF Space inference", "passport/PQC-lab routes"],
+    "proposed": ["bound manifest (R-1)", "EAS mirror (R-2)", "revocation UI (R-5)", "multi-engine bundle (R-10)", "standalone verifier (R-9)"]
+  }
+}

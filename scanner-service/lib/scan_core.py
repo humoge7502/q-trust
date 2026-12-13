@@ -80,21 +80,37 @@ def _safe_relpath(name: str) -> Path | None:
 
 
 class _Budget:
+    """Resource accounting charged by ACTUAL bytes written (Mission 4 R-4).
+
+    The previous implementation charged declared sizes up front, so a tar
+    entry declaring size=0 while streaming megabytes never tripped the
+    total cap. Now: declared size is a cheap pre-check, but the binding
+    charge is bytes actually written, enforced during the copy loop.
+    """
+
     def __init__(self) -> None:
         self.files = 0
         self.bytes = 0
 
-    def add(self, size: int) -> None:
+    def add_declared(self, size: int) -> None:
+        """Cheap pre-check per file (declared metadata); also counts files."""
         self.files += 1
-        self.bytes += max(0, size)
         if self.files > MAX_FILES:
             raise ValidationError(f"archive has more than {MAX_FILES} files")
+        if size > MAX_FILE_BYTES:
+            raise ValidationError("archive contains a file larger than the per-file cap")
+        if self.bytes + max(0, size) > MAX_EXTRACTED_BYTES:
+            raise ValidationError(f"archive expands beyond {MAX_EXTRACTED_BYTES} bytes")
+
+    def charge_written(self, n: int) -> None:
+        """Binding charge for bytes actually written to disk."""
+        self.bytes += max(0, n)
         if self.bytes > MAX_EXTRACTED_BYTES:
             raise ValidationError(f"archive expands beyond {MAX_EXTRACTED_BYTES} bytes")
 
 
 def _write_member(src: Any, target: Path, budget: _Budget, declared_size: int) -> None:
-    budget.add(declared_size)
+    budget.add_declared(declared_size)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         out = open(target, "wb")
@@ -103,15 +119,24 @@ def _write_member(src: Any, target: Path, budget: _Budget, declared_size: int) -
         # exists; that is caller input, not a server fault.
         raise ValidationError("archive contains conflicting entries") from exc
     written = 0
-    with out:
-        while True:
-            chunk = src.read(COPY_CHUNK)
-            if not chunk:
-                break
-            written += len(chunk)
-            if written > MAX_FILE_BYTES:
-                raise ValidationError("archive contains a file larger than the per-file cap")
-            out.write(chunk)
+    try:
+        with out:
+            while True:
+                chunk = src.read(COPY_CHUNK)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > MAX_FILE_BYTES:
+                    raise ValidationError("archive contains a file larger than the per-file cap")
+                budget.charge_written(len(chunk))
+                out.write(chunk)
+    except BaseException:
+        # Fail closed with no partial file left behind (R-4 cleanup).
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _extract_tar(blob: bytes, dest: Path) -> None:

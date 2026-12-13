@@ -63,10 +63,22 @@ interface BundleVerification {
   caveats: string[];
   valid_until: string | null;
   expired: boolean;
+  /** Mission 4 Phase 6 lifecycle vocabulary from the backend verifier. */
+  lifecycle_state?: "ACTIVE" | "EXPIRED" | "NOT_YET_VALID" | "INVALID" | "REVOKED_UNCHECKED";
   checked: VerificationChecklist;
   chain_anchor: ChainAnchor;
   timestamp: string;
 }
+
+/** Human copy per lifecycle state — expired and revocation-unproven are stated, never folded into a bare boolean. */
+const LIFECYCLE_COPY: Record<NonNullable<BundleVerification["lifecycle_state"]>, string> = {
+  ACTIVE: "Active — inside its validity window with revocation proof present.",
+  EXPIRED: "Expired — past valid_until. Re-issue rather than trust this snapshot.",
+  NOT_YET_VALID: "Not yet valid — before valid_from.",
+  INVALID: "Invalid — a structural, digest, Merkle, or signature check failed.",
+  REVOKED_UNCHECKED:
+    "Revocation unproven — this bundle's policy requires a revocation root but the snapshot carries none. Revocation status was NOT verified.",
+};
 
 const CHECKS: Array<{ key: keyof VerificationChecklist; label: string; detail: string }> = [
   {
@@ -434,6 +446,16 @@ export function CertificationVerifier({
                     )}
                   </dd>
                 </div>
+                {result.lifecycle_state ? (
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">Lifecycle state</dt>
+                    <dd className="mt-1 text-foreground">
+                      <span className={`font-medium ${result.lifecycle_state === "ACTIVE" ? "text-qtrust-600" : "text-danger"}`}>
+                        {LIFECYCLE_COPY[result.lifecycle_state]}
+                      </span>
+                    </dd>
+                  </div>
+                ) : null}
               </dl>
 
               <div>

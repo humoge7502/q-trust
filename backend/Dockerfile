@@ -90,6 +90,11 @@ RUN mkdir -p /var/lib/qtrust /workspace/projects \
 # runtime image (audit M-8), no source code.
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# Embedded-planner ONNX assets (Mission 4.1 fix): planner-embedded.ts reads
+# assets/planner/manifest.json at import time and fails closed on mismatch.
+# Without this COPY the container api crash-loops (ENOENT) — the assets
+# exist in the repo but were never bundled into the runtime image.
+COPY backend/assets/planner/ ./assets/planner/
 # tsc only emits .js; the indexer reads schema.sql at runtime from dist/db.
 COPY backend/src/db/schema.sql ./dist/db/schema.sql
 COPY --from=build /app/package.json ./package.json

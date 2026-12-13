@@ -28,6 +28,12 @@ contract RegisterSchemas is Script {
     string constant MIGRATION_MILESTONE_SCHEMA =
         "bytes32 evidenceRoot,uint8 phase,uint256 assetsTotal,uint256 assetsMigrated";
 
+    // Mission 4 R-2: commit-bound assessment mirror. One attestation per
+    // assessment; `data` fields below are the public verification surface
+    // (easscan/indexer) independent of Q-Trust's own backend.
+    string constant BOUND_ASSESSMENT_SCHEMA =
+        "string repository,string commitSha,string engineId,string engineVersion,bytes32 manifestDigest,bytes32 evidenceDigest,bytes32 assessmentId,bytes32 supersedes,uint64 validUntil";
+
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("QTRUST_DEPLOYER_PRIVATE_KEY");
         address registry = vm.envOr("EAS_SCHEMA_REGISTRY", BASE_SCHEMA_REGISTRY);
@@ -49,6 +55,10 @@ contract RegisterSchemas is Script {
         bytes32 milestoneUid =
             schemaRegistry.register(MIGRATION_MILESTONE_SCHEMA, true, "");
         console2.log("MIGRATION_MILESTONE_SCHEMA_UID:", vm.toString(milestoneUid));
+
+        bytes32 boundUid =
+            schemaRegistry.register(BOUND_ASSESSMENT_SCHEMA, true, "");
+        console2.log("BOUND_ASSESSMENT_SCHEMA_UID:", vm.toString(boundUid));
 
         vm.stopBroadcast();
     }

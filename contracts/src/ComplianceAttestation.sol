@@ -86,6 +86,36 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
     // UUPS storage layout compatible with prior deployments.
     mapping(address => mapping(bytes32 => bytes32)) private _latestAttestation;
 
+    // Mission 4 R-1: commit-bound assessment manifest binding. Appended
+    // after all prior storage (UUPS-safe). One binding per attestation;
+    // an attestation without a binding is a legacy unbound attestation
+    // and must never be presented as commit-bound.
+    struct ManifestBinding {
+        string repository;      // canonical owner/name
+        bytes32 commitSha;      // DISPLAY ONLY: first 32 ASCII chars of the 40-hex commit, left-aligned.
+                                // A bytes32 cannot hold 40 hex chars losslessly; the authoritative
+                                // full-SHA commitment is manifestDigest (sha256 over the canonical
+                                // manifest, which includes all 40 chars of commit_sha). Never
+                                // verify a commit from this field alone (review finding F3).
+        bytes32 manifestDigest; // sha256 of canonical manifest JSON (backend)
+        string engineId;        // e.g. "qtrust-inspector"
+        string engineVersion;
+        bytes32 supersedes;     // prior attestationId this supersedes, or 0
+        bool bound;
+    }
+
+    mapping(bytes32 => ManifestBinding) private _manifestBindings;
+
+    enum AssessmentStatus { Unknown, Active, Expired, Revoked, Superseded }
+
+    event AssessmentBound(
+        bytes32 indexed attestationId,
+        string repository,
+        bytes32 commitSha,
+        bytes32 manifestDigest,
+        bytes32 supersedes
+    );
+
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         // Prevent initialization of the raw implementation (UUPS best practice).
@@ -429,5 +459,108 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
             return (false, 0);
         }
         return (true, att.score);
+    }
+
+    // ==================== Mission 4 R-1: bound assessments ====================
+
+    error ManifestAlreadyBound(bytes32 attestationId);
+    error InvalidCommitSha();
+    error InvalidManifestDigest();
+    error SupersedesMismatch(bytes32 expected, bytes32 provided);
+    error SupersedesOrgMismatch(address attesterOrg, address supersededOrg);
+    error SelfSupersession(bytes32 attestationId);
+    error AttestationRevoked(bytes32 attestationId);
+    error SupersedesRevoked(bytes32 supersededId);
+
+    /// @notice Bind an existing attestation to its immutable commit manifest.
+    ///         Only the attestation owner (orgDid) may bind, once. The
+    ///         manifest digest commits to repo+SHA+engine+evidence off-chain;
+    ///         the binding makes that commitment publicly checkable.
+    /// @param attestationId  Existing attestation to bind
+    /// @param repository     Canonical owner/name
+    /// @param commitSha      Full commit SHA as bytes32 (utf8 hex, left-aligned)
+    /// @param manifestDigest sha256 of canonical manifest JSON
+    /// @param engineId       Scanner engine identity
+    /// @param engineVersion  Scanner engine version
+    /// @param supersedes     Prior attestationId being superseded, or bytes32(0)
+    function bindAssessmentManifest(
+        bytes32 attestationId,
+        string calldata repository,
+        bytes32 commitSha,
+        bytes32 manifestDigest,
+        string calldata engineId,
+        string calldata engineVersion,
+        bytes32 supersedes
+    ) external nonReentrant whenNotPaused {
+        Attestation storage att = _attestations[attestationId];
+        if (att.orgDid == address(0)) revert AttestationNotFound(attestationId);
+        if (att.orgDid != msg.sender) revert NotOwner(msg.sender);
+        if (att.revoked) revert AttestationRevoked(attestationId);
+        if (_manifestBindings[attestationId].bound) revert ManifestAlreadyBound(attestationId);
+        if (commitSha == bytes32(0)) revert InvalidCommitSha();
+        if (manifestDigest == bytes32(0)) revert InvalidManifestDigest();
+        if (supersedes != bytes32(0)) {
+            if (supersedes == attestationId) revert SelfSupersession(attestationId);
+            Attestation storage prev = _attestations[supersedes];
+            if (prev.orgDid == address(0)) revert AttestationNotFound(supersedes);
+            if (prev.revoked) revert SupersedesRevoked(supersedes);
+            if (prev.orgDid != att.orgDid) revert SupersedesOrgMismatch(att.orgDid, prev.orgDid);
+            // A record may be superseded at most once (no branching chains).
+            bytes32[] storage ids = _attestationsByOrg[att.orgDid];
+            for (uint256 i = 0; i < ids.length; i++) {
+                if (_manifestBindings[ids[i]].bound && _manifestBindings[ids[i]].supersedes == supersedes) {
+                    revert SupersedesMismatch(supersedes, ids[i]);
+                }
+            }
+        }
+        StringBounds.checkID(repository);
+        StringBounds.checkID(engineId);
+        StringBounds.checkLen(engineVersion, StringBounds.REASON_MAX);
+
+        _manifestBindings[attestationId] = ManifestBinding({
+            repository: repository,
+            commitSha: commitSha,
+            manifestDigest: manifestDigest,
+            engineId: engineId,
+            engineVersion: engineVersion,
+            supersedes: supersedes,
+            bound: true
+        });
+
+        emit AssessmentBound(attestationId, repository, commitSha, manifestDigest, supersedes);
+    }
+
+    /// @notice Read the manifest binding for an attestation (zero/unbound if none).
+    function getManifestBinding(bytes32 attestationId) external view returns (ManifestBinding memory) {
+        return _manifestBindings[attestationId];
+    }
+
+    /// @notice Lifecycle status: Unknown (no attestation) / Active / Expired /
+    ///         Revoked / Superseded (a bound successor points at this one).
+    ///         AUTHORITATIVE for bound assessments: it knows supersession,
+    ///         unlike isComplianceValid/getOrgComplianceStatus (legacy
+    ///         score views that ignore supersession by design, kept for
+    ///         backward compatibility — do not mix the two views).
+    function getAssessmentStatus(bytes32 attestationId) external view returns (AssessmentStatus) {
+        Attestation storage att = _attestations[attestationId];
+        if (att.orgDid == address(0)) return AssessmentStatus.Unknown;
+        if (att.revoked) return AssessmentStatus.Revoked;
+        if (_isSuperseded(attestationId)) return AssessmentStatus.Superseded;
+        if (block.timestamp > att.validUntil) return AssessmentStatus.Expired;
+        return AssessmentStatus.Active;
+    }
+
+    /// @dev True when a bound successor names this attestation as superseded.
+    ///      Bounded scan of the org's attestations (bindings are rare;
+    ///      attestations per org are operator-controlled).
+    function _isSuperseded(bytes32 attestationId) internal view returns (bool) {
+        Attestation storage att = _attestations[attestationId];
+        bytes32[] storage ids = _attestationsByOrg[att.orgDid];
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (_manifestBindings[ids[i]].bound && _manifestBindings[ids[i]].supersedes == attestationId) {
+                return true;
+            }
+        }
+        return false;
     }
 }

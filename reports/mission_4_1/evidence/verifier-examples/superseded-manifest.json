@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "repository": "octocat/Spoon-Knife",
+  "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "scanner": {
+    "engine_id": "qtrust-inspector",
+    "engine_type": "ast",
+    "engine_version": "1.0.0",
+    "config_hash": null,
+    "model_id": null
+  },
+  "assessment_policy": "nist-sp800-131a+cnssa-2.0",
+  "scan_type": "source",
+  "findings_count": 3,
+  "findings_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "created_at": "2026-12-12T00:00:00.000Z",
+  "supersedes": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "assessment_id": "e278727a5172026db3238757e9da13305a1d94584c70f36f7690d566fa0be291"
+}

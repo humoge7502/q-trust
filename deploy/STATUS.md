@@ -2,6 +2,15 @@
 
 _Last updated: 2026-10-21_
 
+> **Supersession note (2026-12-12, Mission 4).** This document describes the
+> October 2026 deployment topology and is kept as historical record. Current
+> verified state: the Vercel projects are paused (owner action to unpause);
+> the reproducible entry point is the Docker demo profile in
+> `docker-compose.demo.yml` + `docs/DEMO_RUNBOOK.md`. Test counts below are
+> stale (backend suite is 430+ tests as of 2026-12-12). The auth description
+> at lines 39–44 has been corrected inline; the rest is preserved verbatim
+> for history.
+
 ## Live now
 
 | Component | Where | URL / reference |
@@ -42,6 +51,11 @@ site is publicly reachable.
   attaches the server key on the server side. Operator-only routes
   (`/v1/write/`, `/v1/relay/`, `/v1/webhooks/`, credential issuance) still
   require the caller's own key — this protects relayer gas and on-chain writes.
+  _Corrected 2026-12-12 (Mission 4): the proxy authorization invariant is
+  enforced in code and tests — a route may be `public-*` only if the backend
+  leaves it open (no `requireApiKey`); every `requireApiKey` route is
+  `operator` in `api-route-policy.ts`. The proxy never lends the server
+  admin key anonymously beyond the audited public-compute set._
 - **API docs are public** (`QTRUST_DOCS_PUBLIC=true`), so the header's
   "API docs" link works for everyone.
 - **Indexer:** `watchEvent` now uses `poll: true` (HTTP transports have no push

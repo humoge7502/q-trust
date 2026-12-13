@@ -8,6 +8,7 @@
  * it streams, then forwarded to the hosted scanner service (or scanned by the
  * local Python fallback when running on an operator machine).
  */
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promises as fsp } from "node:fs";
 import os from "node:os";
@@ -16,6 +17,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { FastifyBaseLogger } from "fastify";
 import { SCANNER_SERVICE_API_KEY, SCANNER_SERVICE_URL } from "../config.js";
+import {
+  buildManifest,
+  computeFindingsDigest,
+  type AssessmentManifest,
+} from "./assessment-manifest.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -25,9 +31,12 @@ const ARCHIVE_SCAN_SCRIPT = fileURLToPath(
 
 export const MAX_REPO_ARCHIVE_BYTES = 3 * 1024 * 1024;
 const CODELOAD_HOST = "codeload.github.com";
+const GITHUB_API_HOST = "api.github.com";
 const MAX_REDIRECTS = 3;
 const FETCH_TIMEOUT_MS = 30_000;
+const RESOLVE_TIMEOUT_MS = 15_000;
 const SCAN_TIMEOUT_MS = 60_000;
+const SHA40_RE = /^[0-9a-f]{40}$/;
 
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
@@ -246,13 +255,61 @@ async function scanArchive(
   return scanArchiveLocally(payload);
 }
 
+/**
+ * Resolve a branch/tag/short-SHA ref to its immutable full commit SHA via
+ * the pinned GitHub API host (Mission 4 R-1). Fail-closed: an unresolvable
+ * ref is an error, never a silent fall-back to ref-string identity — a
+ * mutable branch name must never be presented as a commit identity.
+ * `options.fetchFn` exists for tests; production uses global fetch.
+ */
+export async function resolveGithubCommit(
+  owner: string,
+  repo: string,
+  ref: string | undefined,
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  const wanted = ref ?? "HEAD";
+  let response: Response;
+  try {
+    response = await fetchFn(
+      `https://${GITHUB_API_HOST}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${wanted.split("/").map(encodeURIComponent).join("/")}`,
+      {
+        signal: AbortSignal.timeout(RESOLVE_TIMEOUT_MS),
+        headers: { accept: "application/vnd.github+json", "user-agent": "qtrust-repo-scan/1.0" },
+      },
+    );
+  } catch {
+    throw new RepoScanError("could not resolve repository ref to a commit", 502);
+  }
+  if (response.status === 404) {
+    throw new RepoScanError("repository or ref not found", 404);
+  }
+  if (!response.ok) {
+    throw new RepoScanError(`GitHub commit resolution returned status ${response.status}`, 502);
+  }
+  const body = (await response.json().catch(() => null)) as { sha?: unknown } | null;
+  if (!body || typeof body.sha !== "string" || !SHA40_RE.test(body.sha)) {
+    throw new RepoScanError("GitHub did not return a full commit SHA", 502);
+  }
+  // A full-SHA ref must resolve to itself; anything else means the API
+  // answered for a different object than the caller asked to bind.
+  if (SHA40_RE.test(wanted) && body.sha !== wanted) {
+    throw new RepoScanError("resolved commit does not match the requested SHA", 502);
+  }
+  return body.sha;
+}
+
 export interface RepoScanResult {
   repo: string;
   ref?: string;
+  /** Immutable resolved commit the archive was fetched at (R-1). */
+  commitSha: string;
   scanType: RepoScanType;
   findings: unknown[];
   filesScanned?: number;
   detector?: Record<string, string>;
+  /** Deterministic bound manifest for this assessment (R-1). */
+  manifest: AssessmentManifest;
 }
 
 export async function scanGithubRepo(options: {
@@ -260,19 +317,61 @@ export async function scanGithubRepo(options: {
   ref?: string;
   scanType: RepoScanType;
   log: Pick<FastifyBaseLogger, "warn">;
+  /** Test seam for commit resolution; defaults to the GitHub API. */
+  resolveCommit?: (owner: string, repo: string, ref: string | undefined) => Promise<string>;
 }): Promise<RepoScanResult> {
   const { owner, repo } = parseGithubRepo(options.repo);
   const ref = normalizeGithubRef(options.ref);
-  const archive = await fetchRepoArchive(owner, repo, ref);
+  // R-1: resolve FIRST and fail closed — if we cannot name the exact
+  // commit, we do not scan (a mutable ref is not an identity).
+  const commitSha = await (options.resolveCommit ?? ((o, r, rf) => resolveGithubCommit(o, r, rf)))(owner, repo, ref);
+  // Fetch the immutable SHA itself (not the mutable ref) so no branch
+  // movement between resolution and download can swap the assessed tree.
+  const archive = await fetchRepoArchive(owner, repo, commitSha);
   const result = await scanArchive(archive, options.scanType, options.log);
+  const findings = Array.isArray(result.findings) ? result.findings : [];
+  const detector =
+    result.detector && typeof result.detector === "object"
+      ? (result.detector as Record<string, string>)
+      : undefined;
+  const manifest = buildManifest({
+    schema_version: 1,
+    repository: `${owner}/${repo}`,
+    commit_sha: commitSha,
+    ...(ref ? { ref_input: ref } : {}),
+    scanner: {
+      engine_id: detector?.engine_id ?? "qtrust-inspector",
+      engine_type: "ast",
+      engine_version: detector?.engine_version ?? "unknown",
+      config_hash: null,
+      model_id: null,
+    },
+    assessment_policy: "nist-sp800-131a+cnssa-2.0",
+    scan_type: options.scanType,
+    findings_count: findings.length,
+    findings_digest: computeFindingsDigest(
+      findings.map((f) => {
+        const row = (f ?? {}) as Record<string, unknown>;
+        return {
+          algorithm: typeof row.algorithm === "string" ? row.algorithm : undefined,
+          severity: typeof row.severity === "string" ? row.severity : undefined,
+          file: typeof row.file === "string" ? row.file : undefined,
+          line: typeof row.line === "number" ? row.line : undefined,
+        };
+      }),
+    ),
+    evidence_digest: createHash("sha256").update(archive).digest("hex"),
+    created_at: new Date().toISOString(),
+    supersedes: null,
+  });
   return {
     repo: `${owner}/${repo}`,
     ...(ref ? { ref } : {}),
+    commitSha,
     scanType: options.scanType,
-    findings: Array.isArray(result.findings) ? result.findings : [],
+    findings,
     ...(typeof result.files_scanned === "number" ? { filesScanned: result.files_scanned } : {}),
-    ...(result.detector && typeof result.detector === "object"
-      ? { detector: result.detector as Record<string, string> }
-      : {}),
+    ...(detector ? { detector } : {}),
+    manifest,
   };
 }

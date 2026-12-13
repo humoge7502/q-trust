@@ -106,8 +106,8 @@ describe("policy registry", () => {
       max_audit_age_days: 365,
       reject_failed_audit: true,
       min_verified_migration_ratio: 0,
-      require_revocation_root: false,
-      max_validity_days: 365,
+      require_revocation_root: true,
+      max_validity_days: 90,
       default_validity_days: 30,
     },
     regulated: {
@@ -159,8 +159,8 @@ describe("policy registry", () => {
     expect(getCertificationPolicy("strict").require_audit).toBe(true);
 
     const listed = listCertificationPolicies();
-    listed[0].require_revocation_root = true;
-    expect(listCertificationPolicies()[0].require_revocation_root).toBe(false);
+    listed[0].require_revocation_root = false;
+    expect(listCertificationPolicies()[0].require_revocation_root).toBe(true);
   });
 
   it("lists exactly the three policies for the catalogue endpoint", () => {
@@ -180,7 +180,7 @@ describe("policy registry", () => {
         "version",
       ]);
     }
-    expect(summary.map((p) => p.max_validity_days)).toEqual([365, 180, 90]);
+    expect(summary.map((p) => p.max_validity_days)).toEqual([90, 180, 90]);
   });
 
   it("rejects an unknown policy and names the choices", () => {
@@ -193,7 +193,7 @@ describe("policy registry", () => {
 
 describe("validity window limits", () => {
   const LIMITS: Array<[string, number]> = [
-    ["default", 365],
+    ["default", 90],
     ["regulated", 180],
     ["strict", 90],
   ];
@@ -427,17 +427,30 @@ describe("refusals per gate", () => {
     expect(bundle.verdict).toBe("CONDITIONAL");
   });
 
-  it("requires a published revocation root only for regulated and strict", async () => {
+  it("requires a published revocation root under every policy (Mission 4 Phase 6)", async () => {
     const none = { revocation: async () => ({ checked: true, root: null, configured: true }) };
-    expect(await refuse("regulated", none)).toContain(
-      "policy requires a published revocation root, but none is available",
-    );
-    expect(await refuse("strict", none)).toContain(
-      "policy requires a published revocation root, but none is available",
-    );
-    const bundle = await issueCertification({ org: ORG, now: NOW }, makeDeps(none));
-    expect(bundle.caveats).toContain(
-      "no revocation root published — revocation status is asserted, not proven",
+    for (const policy of ["default", "regulated", "strict"]) {
+      expect(await refuse(policy, none)).toContain(
+        "policy requires a published revocation root, but none is available",
+      );
+    }
+  });
+
+  it("refuses to issue when the revocation check itself could not be completed", async () => {
+    // Fail-closed: an unreadable/unchecked revocation read must refuse, not
+    // sign a bundle whose revocation state is unknown (Mission 4 Phase 6).
+    const unchecked = { revocation: async () => ({ checked: false, root: null, configured: true }) };
+    for (const policy of ["default", "regulated", "strict"]) {
+      expect(await refuse(policy, unchecked)).toContain(
+        "revocation status could not be checked — refusing to issue without proof",
+      );
+    }
+    // Even with a root present, an unchecked read is not proof.
+    const uncheckedWithRoot = {
+      revocation: async () => ({ checked: false, root: `0x${"9".repeat(64)}`, configured: true }),
+    };
+    expect(await refuse("default", uncheckedWithRoot)).toContain(
+      "revocation status could not be checked — refusing to issue without proof",
     );
   });
 

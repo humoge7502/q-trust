@@ -1,0 +1,89 @@
+# Q-Trust laptop-independent demo compose (Mission 4.1, replaces the demo
+# override approach).
+#
+# WHY STANDALONE (not an override of docker-compose.yml): Compose
+# interpolates ${VAR:?required} in the BASE file before merging, so an
+# override cannot rescue a clean checkout with no .env — it fails with
+# "required variable … is missing a value" (proven 2026-12-13). This file
+# is therefore self-contained: api + frontend only, NO required variables,
+# in-memory stores, no Postgres/Redis/planner/observability footprint.
+#
+# Usage (repository root, no .env needed):
+#   docker compose -f docker-compose.demo.yml up -d --build
+#   open http://localhost:3000
+#
+# The api runs keyless with in-memory stores (documented local-dev
+# fallback); the frontend proxy holds NO admin key, so operator routes
+# stay closed while public read/compute routes work. Planner-backed
+# routes report unavailable — they never fabricate results.
+# Production remains docker-compose.yml with real .env secrets.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: qtrust-backend:2.2.0
+    container_name: qtrust-api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      # Demo runs the documented dev posture (in-memory stores, lazy relayer
+      # load refusing at signing time). Production fail-fast guards (CORS
+      # origins, relayer key) stay for the real deployment — a demo must
+      # never need a private key to boot (Mission 4.1 fix).
+      - NODE_ENV=development
+      - PORT=3001
+      - HOST=0.0.0.0
+      # Empty = in-memory stores (demo-only; restarts clear state).
+      - QTRUST_PG_URL=
+      - QTRUST_REDIS_URL=
+      - QTRUST_BASE_SEPOLIA_RPC=${QTRUST_BASE_SEPOLIA_RPC:-https://sepolia.base.org}
+      # Production config requires explicit CORS origins (fail-fast guard);
+      # demo serves the frontend from localhost only.
+      - QTRUST_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+      - QTRUST_DATA_DIR=/var/lib/qtrust
+      - QTRUST_EVIDENCE_DB_PATH=/var/lib/qtrust/evidence_chain.jsonl
+      - QTRUST_SCAN_ALLOWED_ROOTS=/workspace/projects
+    volumes:
+      - qtrust-demo-data:/var/lib/qtrust
+      - .:/workspace/projects:ro
+    networks:
+      - qtrust-demo-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_QTRUST_API_URL: ${NEXT_PUBLIC_QTRUST_API_URL:-http://localhost:3001}
+        NEXT_PUBLIC_QTRUST_CHAIN_ID: ${NEXT_PUBLIC_QTRUST_CHAIN_ID:-84532}
+        NEXT_PUBLIC_QTRUST_BASE_SEPOLIA_RPC: ${NEXT_PUBLIC_QTRUST_BASE_SEPOLIA_RPC:-https://sepolia.base.org}
+        NEXT_PUBLIC_QTRUST_USE_MAINNET: "false"
+        NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: ${NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID:-demo}
+        NEXT_PUBLIC_QTRUST_ALLOW_DEMO_WALLETCONNECT: "1"
+    image: qtrust-frontend:2.2.0
+    container_name: qtrust-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOSTNAME=0.0.0.0
+      - QTRUST_BACKEND_URL=http://api:3001
+      # No admin key in demo mode (see header).
+      - QTRUST_API_KEY=
+    depends_on:
+      - api
+    networks:
+      - qtrust-demo-net
+
+volumes:
+  qtrust-demo-data:
+    driver: local
+
+networks:
+  qtrust-demo-net:
+    driver: bridge

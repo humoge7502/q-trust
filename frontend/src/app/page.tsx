@@ -95,7 +95,7 @@ function Hero() {
             <div className="mt-12 flex flex-wrap items-center gap-x-7 gap-y-3 text-xs text-night-ink-soft">
               <span className="inline-flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-qtrust-400" aria-hidden="true" /> Base L2 ready</span>
               <span className="inline-flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-quantum-soft" aria-hidden="true" /> Hash-only on-chain</span>
-              <span className="inline-flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-qtrust-300" aria-hidden="true" /> Open verification</span>
+              <span className="inline-flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-qtrust-300" aria-hidden="true" /> Open verification — no wallet needed to verify</span>
             </div>
           </div>
           <div className="hero-enter hero-enter-delay lg:pb-3">

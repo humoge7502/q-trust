@@ -1,0 +1,42 @@
+rules:
+  - id: qtrust-weak-hash-md5
+    languages:
+      - python
+      - javascript
+      - typescript
+    severity: WARNING
+    message: "Weak hash algorithm (MD5) - migrate to SHA-256+ or a PQC-approved KDF."
+    pattern-either:
+      - patterns:
+          - pattern: hashlib.md5(...)
+      - patterns:
+          - pattern: hashlib.new("md5", ...)
+      - patterns:
+          - pattern: $C.createHash("md5")
+      - patterns:
+          - pattern: '$C.createHash(''md5'')'
+  - id: qtrust-weak-hash-sha1
+    languages:
+      - python
+      - javascript
+      - typescript
+    severity: WARNING
+    message: "SHA-1 is deprecated for security use - migrate."
+    pattern-either:
+      - patterns:
+          - pattern: hashlib.sha1(...)
+      - patterns:
+          - pattern: $C.createHash("sha1")
+      - patterns:
+          - pattern: '$C.createHash(''sha1'')'
+  - id: qtrust-insecure-random
+    languages:
+      - python
+      - javascript
+    severity: ERROR
+    message: "Non-cryptographic RNG used - use a CSPRNG."
+    pattern-either:
+      - patterns:
+          - pattern: random.random(...)
+      - patterns:
+          - pattern: Math.random(...)

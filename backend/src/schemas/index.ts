@@ -28,6 +28,10 @@ export const ScanRepoRequestSchema = Type.Object({
 export const ScanRepoResponseSchema = Type.Object({
   repo: Type.String(),
   ref: Type.Optional(Type.String()),
+  /** Immutable resolved commit SHA the archive was fetched at (R-1). */
+  commitSha: Type.String({ pattern: "^[0-9a-f]{40}$" }),
+  /** Deterministic bound assessment manifest (R-1). */
+  manifest: FreeformObject,
   findings: Type.Array(FindingItem),
   scanType: Type.Union([
     Type.Literal("source"),

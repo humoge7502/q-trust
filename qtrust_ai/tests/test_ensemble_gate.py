@@ -19,7 +19,7 @@ def _finding(algorithm: str = "AES") -> CryptoFinding:
     )
 
 
-def _detector(*, static=False, ast=False, dataflow=False, ml_prob=0.0) -> CryptoCodeDetector:
+def _detector(*, static=False, ast=False, dataflow=False, ml_prob=0.0, real_ml=True) -> CryptoCodeDetector:
     detector = CryptoCodeDetector(seed=42)
     detector._static_layer = lambda code, language: [_finding()] if static else []
     detector._ast_layer = lambda code, language: [_finding()] if ast else []
@@ -27,6 +27,11 @@ def _detector(*, static=False, ast=False, dataflow=False, ml_prob=0.0) -> Crypto
     detector._ml_layer = lambda code, language: (
         ml_prob >= detector.config.threshold, "AES", ml_prob
     )
+    # Mission 4 R-3: the decisive ML-only gate may fire ONLY on real
+    # transformer inference. These gate-logic tests stub _ml_layer, so
+    # they also stub the origin to 'transformer' (real_ml=True default);
+    # test_hash_fallback_cannot_decisive_flag covers the fallback origin.
+    detector.ml_origin = lambda: "transformer" if real_ml else "hash-fallback"
     return detector
 
 
@@ -90,3 +95,11 @@ def test_two_layers_still_decide_when_the_ml_only_gate_is_raised():
     detector = _detector(ast=True, ml_prob=0.90)
     detector.config.ml_decisive_threshold = 0.95
     assert _predict(detector) is True
+
+
+def test_hash_fallback_cannot_decisive_flag():
+    # R-3: identical ML stub, but origin is the hash fallback (no checkpoint).
+    # A confident hash score alone must NOT set is_crypto via the decisive gate.
+    detector = _detector(ml_prob=0.90, real_ml=False)
+    detector.config.ml_decisive_threshold = 0.5
+    assert _predict(detector) is False

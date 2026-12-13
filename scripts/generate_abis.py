@@ -33,6 +33,10 @@ TRUST_INFRA_CONTRACTS = {
     "PolicyCommitment": "PolicyCommitment",
     "SchemaRegistry": "SchemaRegistry",
     "TrustAnchorRegistry": "TrustAnchorRegistry",
+    # Mission 4 (review finding F1): ComplianceAttestation carries the
+    # manifest binding/lifecycle API; bind it so operators/SDK can call
+    # bindAssessmentManifest/getAssessmentStatus without forge-only paths.
+    "ComplianceAttestation": "ComplianceAttestation",
 }
 
 ALL_CONTRACTS = {**CORE_REGISTRIES, **GOVERNANCE_CONTRACTS, **TRUST_INFRA_CONTRACTS}

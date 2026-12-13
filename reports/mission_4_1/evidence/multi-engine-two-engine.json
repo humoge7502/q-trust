@@ -1,0 +1,221 @@
+{
+  "schema_version": "merged-1",
+  "multi_engine": true,
+  "engines_run": [
+    {
+      "engine_id": "semgrep",
+      "engine_version": "1.187.0",
+      "finding_count": 2
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "finding_count": 18
+    }
+  ],
+  "engines_unavailable": [],
+  "findings": [
+    {
+      "engine_id": "semgrep",
+      "engine_version": "1.187.0",
+      "rule_id": "semgrep:qtrust-weak-hash-md5",
+      "raw_rule_id": "qtrust-weak-hash-md5",
+      "severity": "medium",
+      "file": "/tmp/qt-fixture3/src/a.py",
+      "line": 2,
+      "message": "Weak hash algorithm (MD5) - migrate to SHA-256+ or a PQC-approved KDF."
+    },
+    {
+      "engine_id": "semgrep",
+      "engine_version": "1.187.0",
+      "rule_id": "semgrep:qtrust-weak-hash-md5",
+      "raw_rule_id": "qtrust-weak-hash-md5",
+      "severity": "medium",
+      "file": "/tmp/qt-fixture3/src/b.js",
+      "line": 2,
+      "message": "Weak hash algorithm (MD5) - migrate to SHA-256+ or a PQC-approved KDF."
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2018-18074",
+      "raw_rule_id": "CVE-2018-18074",
+      "severity": "high",
+      "file": "requirements.txt",
+      "line": 1,
+      "message": "Package: requests\nInstalled Version: 2.19.1\nVulnerability CVE-2018-18074\nSeverity: HIGH\nFixed Version: 2.20.0\nLink: [CVE-2018-18074](https://avd.aquasec.com/nvd/cve-2018-18074)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2018-25091",
+      "raw_rule_id": "CVE-2018-25091",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2018-25091\nSeverity: MEDIUM\nFixed Version: 1.24.2\nLink: [CVE-2018-25091](https://avd.aquasec.com/nvd/cve-2018-25091)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2019-11236",
+      "raw_rule_id": "CVE-2019-11236",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2019-11236\nSeverity: MEDIUM\nFixed Version: 1.24.3\nLink: [CVE-2019-11236](https://avd.aquasec.com/nvd/cve-2019-11236)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2019-11324",
+      "raw_rule_id": "CVE-2019-11324",
+      "severity": "high",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2019-11324\nSeverity: HIGH\nFixed Version: 1.24.2\nLink: [CVE-2019-11324](https://avd.aquasec.com/nvd/cve-2019-11324)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2020-26137",
+      "raw_rule_id": "CVE-2020-26137",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2020-26137\nSeverity: MEDIUM\nFixed Version: 1.25.9\nLink: [CVE-2020-26137](https://avd.aquasec.com/nvd/cve-2020-26137)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2023-32681",
+      "raw_rule_id": "CVE-2023-32681",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 1,
+      "message": "Package: requests\nInstalled Version: 2.19.1\nVulnerability CVE-2023-32681\nSeverity: MEDIUM\nFixed Version: 2.31.0\nLink: [CVE-2023-32681](https://avd.aquasec.com/nvd/cve-2023-32681)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2023-43804",
+      "raw_rule_id": "CVE-2023-43804",
+      "severity": "high",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2023-43804\nSeverity: HIGH\nFixed Version: 2.0.6, 1.26.17\nLink: [CVE-2023-43804](https://avd.aquasec.com/nvd/cve-2023-43804)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2023-45803",
+      "raw_rule_id": "CVE-2023-45803",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2023-45803\nSeverity: MEDIUM\nFixed Version: 2.0.7, 1.26.18\nLink: [CVE-2023-45803](https://avd.aquasec.com/nvd/cve-2023-45803)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2024-35195",
+      "raw_rule_id": "CVE-2024-35195",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 1,
+      "message": "Package: requests\nInstalled Version: 2.19.1\nVulnerability CVE-2024-35195\nSeverity: MEDIUM\nFixed Version: 2.32.0\nLink: [CVE-2024-35195](https://avd.aquasec.com/nvd/cve-2024-35195)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2024-37891",
+      "raw_rule_id": "CVE-2024-37891",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2024-37891\nSeverity: MEDIUM\nFixed Version: 1.26.19, 2.2.2\nLink: [CVE-2024-37891](https://avd.aquasec.com/nvd/cve-2024-37891)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2024-47081",
+      "raw_rule_id": "CVE-2024-47081",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 1,
+      "message": "Package: requests\nInstalled Version: 2.19.1\nVulnerability CVE-2024-47081\nSeverity: MEDIUM\nFixed Version: 2.32.4\nLink: [CVE-2024-47081](https://avd.aquasec.com/nvd/cve-2024-47081)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2025-50181",
+      "raw_rule_id": "CVE-2025-50181",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2025-50181\nSeverity: MEDIUM\nFixed Version: 2.5.0\nLink: [CVE-2025-50181](https://avd.aquasec.com/nvd/cve-2025-50181)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2025-66418",
+      "raw_rule_id": "CVE-2025-66418",
+      "severity": "high",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2025-66418\nSeverity: HIGH\nFixed Version: 2.6.0\nLink: [CVE-2025-66418](https://avd.aquasec.com/nvd/cve-2025-66418)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2025-66471",
+      "raw_rule_id": "CVE-2025-66471",
+      "severity": "high",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2025-66471\nSeverity: HIGH\nFixed Version: 2.6.0\nLink: [CVE-2025-66471](https://avd.aquasec.com/nvd/cve-2025-66471)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2026-21441",
+      "raw_rule_id": "CVE-2026-21441",
+      "severity": "high",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2026-21441\nSeverity: HIGH\nFixed Version: 2.6.3\nLink: [CVE-2026-21441](https://avd.aquasec.com/nvd/cve-2026-21441)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2026-25645",
+      "raw_rule_id": "CVE-2026-25645",
+      "severity": "medium",
+      "file": "requirements.txt",
+      "line": 1,
+      "message": "Package: requests\nInstalled Version: 2.19.1\nVulnerability CVE-2026-25645\nSeverity: MEDIUM\nFixed Version: 2.33.0\nLink: [CVE-2026-25645](https://avd.aquasec.com/nvd/cve-2026-25645)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2026-44431",
+      "raw_rule_id": "CVE-2026-44431",
+      "severity": "high",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2026-44431\nSeverity: HIGH\nFixed Version: 2.7.0\nLink: [CVE-2026-44431](https://avd.aquasec.com/nvd/cve-2026-44431)"
+    },
+    {
+      "engine_id": "Trivy",
+      "engine_version": "0.76.2",
+      "rule_id": "Trivy:CVE-2026-97689",
+      "raw_rule_id": "CVE-2026-97689",
+      "severity": "high",
+      "file": "requirements.txt",
+      "line": 2,
+      "message": "Package: urllib3\nInstalled Version: 1.24.1\nVulnerability CVE-2026-97689\nSeverity: HIGH\nFixed Version: 2.8.0\nLink: [CVE-2026-97689](https://avd.aquasec.com/nvd/cve-2026-97689)"
+    }
+  ],
+  "total_findings": 20,
+  "findings_digest": "ffffc12c25b7f785bd71fd874c721e6fdaaf6503815c58f491f4411f01d71063"
+}

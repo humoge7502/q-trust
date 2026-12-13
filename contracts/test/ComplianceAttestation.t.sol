@@ -114,4 +114,163 @@ contract ComplianceAttestationTest is Test {
         assertTrue(id != bytes32(0), "signed attestation must verify on the forked chain");
         assertEq(registry.getAttestation(id).orgDid, orgSigner);
     }
+
+    // ---- Mission 4 R-1: bound assessment manifest lifecycle ----
+
+    function _sha40(string memory hex40) internal pure returns (bytes32 out) {
+        // Left-align the ASCII hex in a bytes32 (first 32 chars fill it;
+        // remaining chars are checked via length in the zero-check test).
+        bytes memory b = bytes(hex40);
+        require(b.length == 40, "sha40 len");
+        for (uint256 i = 0; i < 32; i++) {
+            out |= bytes32(uint256(uint8(b[i]))) << (248 - 8 * i);
+        }
+    }
+
+    function _bound(string memory framework, bytes32 supersedes) internal returns (bytes32 id) {
+        id = _attest(framework);
+        // Attestation IDs derive from block.timestamp; successive binds in
+        // one block would collide (DuplicateAttestation). Advance time.
+        vm.warp(block.timestamp + 1);
+        vm.prank(attester);
+        registry.bindAssessmentManifest(
+            id,
+            "octocat/Spoon-Knife",
+            _sha40("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            keccak256("manifest"),
+            "qtrust-inspector",
+            "2.2.0",
+            supersedes
+        );
+    }
+
+    function test_BindManifest_StoresBinding() public {
+        bytes32 id = _bound("CNSA_2_0", bytes32(0));
+        ComplianceAttestation.ManifestBinding memory b = registry.getManifestBinding(id);
+        assertTrue(b.bound);
+        assertEq(b.repository, "octocat/Spoon-Knife");
+        assertEq(b.engineId, "qtrust-inspector");
+        assertEq(b.manifestDigest, keccak256("manifest"));
+        assertEq(uint256(registry.getAssessmentStatus(id)), uint256(ComplianceAttestation.AssessmentStatus.Active));
+    }
+
+    function test_BindManifest_SecondBindReverts() public {
+        bytes32 id = _bound("CNSA_2_0", bytes32(0));
+        vm.startPrank(attester);
+        vm.expectRevert(
+            abi.encodeWithSelector(ComplianceAttestation.ManifestAlreadyBound.selector, id)
+        );
+        registry.bindAssessmentManifest(
+            id, "octocat/Spoon-Knife", _sha40("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            keccak256("m2"), "e", "v", bytes32(0)
+        );
+        vm.stopPrank();
+    }
+
+    function test_BindManifest_NonOwnerReverts() public {
+        bytes32 id = _attest("CNSA_2_0");
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(ComplianceAttestation.NotOwner.selector, address(0xBEEF))
+        );
+        registry.bindAssessmentManifest(
+            id, "octocat/Spoon-Knife", _sha40("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            keccak256("m"), "e", "v", bytes32(0)
+        );
+    }
+
+    function test_BindManifest_ZeroShaReverts() public {
+        bytes32 id = _attest("CNSA_2_0");
+        vm.prank(attester);
+        vm.expectRevert(ComplianceAttestation.InvalidCommitSha.selector);
+        registry.bindAssessmentManifest(
+            id, "octocat/Spoon-Knife", bytes32(0), keccak256("m"), "e", "v", bytes32(0)
+        );
+    }
+
+    function test_Supersession_MarksPriorSuperseded() public {
+        bytes32 first = _bound("CNSA_2_0", bytes32(0));
+        bytes32 second = _bound("CNSA_2_0", first);
+        assertEq(uint256(registry.getAssessmentStatus(first)), uint256(ComplianceAttestation.AssessmentStatus.Superseded));
+        assertEq(uint256(registry.getAssessmentStatus(second)), uint256(ComplianceAttestation.AssessmentStatus.Active));
+        ComplianceAttestation.ManifestBinding memory b = registry.getManifestBinding(second);
+        assertEq(b.supersedes, first);
+    }
+
+    function test_DoubleSupersessionReverts() public {
+        // R-1 guard: a record may be superseded at most once (no branching).
+        // 4.2: error args are now (supersededId, existingSuccessorId).
+        bytes32 first = _bound("CNSA_2_0", bytes32(0));
+        bytes32 second = _bound("CNSA_2_0", first);
+        bytes32 third = _attest("CNSA_2_0");
+        vm.warp(block.timestamp + 1);
+        vm.prank(attester);
+        vm.expectRevert(
+            abi.encodeWithSelector(ComplianceAttestation.SupersedesMismatch.selector, first, second)
+        );
+        registry.bindAssessmentManifest(
+            third, "octocat/Spoon-Knife", _sha40("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            keccak256("m"), "e", "v", first
+        );
+    }
+
+    function test_SelfSupersessionReverts() public {
+        // 4.2: an attestation must never supersede itself — it would
+        // report Superseded while still the live record.
+        bytes32 id = _attest("CNSA_2_0");
+        vm.prank(attester);
+        vm.expectRevert(
+            abi.encodeWithSelector(ComplianceAttestation.SelfSupersession.selector, id)
+        );
+        registry.bindAssessmentManifest(
+            id, "octocat/Spoon-Knife", _sha40("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            keccak256("m"), "e", "v", id
+        );
+    }
+
+    function test_BindRevokedAttestationReverts() public {
+        // 4.2: a revoked record must never become "bound" (which
+        // downstream consumers could read as endorsement).
+        bytes32 id = _attest("CNSA_2_0");
+        vm.prank(attester);
+        registry.revokeAttestation(id, "compromised");
+        vm.prank(attester);
+        vm.expectRevert(
+            abi.encodeWithSelector(ComplianceAttestation.AttestationRevoked.selector, id)
+        );
+        registry.bindAssessmentManifest(
+            id, "octocat/Spoon-Knife", _sha40("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            keccak256("m"), "e", "v", bytes32(0)
+        );
+    }
+
+    function test_SupersedeRevokedReverts() public {
+        // 4.2: a revoked predecessor cannot be superseded either.
+        bytes32 first = _attest("CNSA_2_0");
+        vm.warp(block.timestamp + 1);
+        vm.prank(attester);
+        registry.revokeAttestation(first, "compromised");
+        bytes32 second = _attest("CNSA_2_0");
+        vm.warp(block.timestamp + 1);
+        vm.prank(attester);
+        vm.expectRevert(
+            abi.encodeWithSelector(ComplianceAttestation.SupersedesRevoked.selector, first)
+        );
+        registry.bindAssessmentManifest(
+            second, "octocat/Spoon-Knife", _sha40("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            keccak256("m"), "e", "v", first
+        );
+    }
+
+    function test_Status_ExpiredAndRevoked() public {
+        bytes32 id = _bound("CNSA_2_0", bytes32(0));
+        vm.warp(block.timestamp + 31 days);
+        assertEq(uint256(registry.getAssessmentStatus(id)), uint256(ComplianceAttestation.AssessmentStatus.Expired));
+
+        bytes32 id2 = _attest("NIST_SP_800_131A");
+        vm.prank(attester);
+        registry.revokeAttestation(id2, "compromised");
+        assertEq(uint256(registry.getAssessmentStatus(id2)), uint256(ComplianceAttestation.AssessmentStatus.Revoked));
+        assertEq(uint256(registry.getAssessmentStatus(bytes32(uint256(999)))), uint256(ComplianceAttestation.AssessmentStatus.Unknown));
+    }
 }

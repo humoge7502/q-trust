@@ -9889,6 +9889,1355 @@ export const TrustAnchorRegistryAbi = [
     }
 ] as const;
 
+export const ComplianceAttestationAbi = [
+    {
+      type: "constructor",
+      inputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "ATTESTER_ROLE",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "DEFAULT_ADMIN_ROLE",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "EIP712_VERSION_HASH",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "UPGRADE_INTERFACE_VERSION",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "string",
+                  internalType: "string",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "adminRevokeAttestation",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "reason",
+                  type: "string",
+                  internalType: "string",
+                },
+          ],
+      outputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "attestCompliance",
+      inputs: [
+            {
+                  name: "framework",
+                  type: "string",
+                  internalType: "string",
+                },
+            {
+                  name: "score",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "totalRules",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "compliantCount",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "nonCompliantCount",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "evidenceHash",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "validityDays",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+      outputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "attestComplianceSigned",
+      inputs: [
+            {
+                  name: "framework",
+                  type: "string",
+                  internalType: "string",
+                },
+            {
+                  name: "score",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "totalRules",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "compliantCount",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "nonCompliantCount",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "evidenceHash",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "validityDays",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "nonce",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "signature",
+                  type: "bytes",
+                  internalType: "bytes",
+                },
+          ],
+      outputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "bindAssessmentManifest",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "repository",
+                  type: "string",
+                  internalType: "string",
+                },
+            {
+                  name: "commitSha",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "manifestDigest",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "engineId",
+                  type: "string",
+                  internalType: "string",
+                },
+            {
+                  name: "engineVersion",
+                  type: "string",
+                  internalType: "string",
+                },
+            {
+                  name: "supersedes",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      outputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "domainSeparator",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "getAssessmentStatus",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "uint8",
+                  internalType: "enum ComplianceAttestation.AssessmentStatus",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "getAttestation",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "tuple",
+                  internalType: "struct ComplianceAttestation.Attestation",
+                  components: [
+                        {
+                              name: "attestationId",
+                              type: "bytes32",
+                              internalType: "bytes32",
+                            },
+                        {
+                              name: "orgDid",
+                              type: "address",
+                              internalType: "address",
+                            },
+                        {
+                              name: "framework",
+                              type: "string",
+                              internalType: "string",
+                            },
+                        {
+                              name: "score",
+                              type: "uint256",
+                              internalType: "uint256",
+                            },
+                        {
+                              name: "totalRules",
+                              type: "uint256",
+                              internalType: "uint256",
+                            },
+                        {
+                              name: "compliantCount",
+                              type: "uint256",
+                              internalType: "uint256",
+                            },
+                        {
+                              name: "nonCompliantCount",
+                              type: "uint256",
+                              internalType: "uint256",
+                            },
+                        {
+                              name: "evidenceHash",
+                              type: "bytes32",
+                              internalType: "bytes32",
+                            },
+                        {
+                              name: "timestamp",
+                              type: "uint256",
+                              internalType: "uint256",
+                            },
+                        {
+                              name: "validUntil",
+                              type: "uint256",
+                              internalType: "uint256",
+                            },
+                        {
+                              name: "revoked",
+                              type: "bool",
+                              internalType: "bool",
+                            },
+                      ],
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "getAttestationCountByOrg",
+      inputs: [
+            {
+                  name: "orgDid",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "getAttestationsByFramework",
+      inputs: [
+            {
+                  name: "framework",
+                  type: "string",
+                  internalType: "string",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32[]",
+                  internalType: "bytes32[]",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "getAttestationsByOrg",
+      inputs: [
+            {
+                  name: "orgDid",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32[]",
+                  internalType: "bytes32[]",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "getAttestationsByOrgPaged",
+      inputs: [
+            {
+                  name: "orgDid",
+                  type: "address",
+                  internalType: "address",
+                },
+            {
+                  name: "offset",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "limit",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+      outputs: [
+            {
+                  name: "page",
+                  type: "bytes32[]",
+                  internalType: "bytes32[]",
+                },
+            {
+                  name: "total",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "getManifestBinding",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "tuple",
+                  internalType: "struct ComplianceAttestation.ManifestBinding",
+                  components: [
+                        {
+                              name: "repository",
+                              type: "string",
+                              internalType: "string",
+                            },
+                        {
+                              name: "commitSha",
+                              type: "bytes32",
+                              internalType: "bytes32",
+                            },
+                        {
+                              name: "manifestDigest",
+                              type: "bytes32",
+                              internalType: "bytes32",
+                            },
+                        {
+                              name: "engineId",
+                              type: "string",
+                              internalType: "string",
+                            },
+                        {
+                              name: "engineVersion",
+                              type: "string",
+                              internalType: "string",
+                            },
+                        {
+                              name: "supersedes",
+                              type: "bytes32",
+                              internalType: "bytes32",
+                            },
+                        {
+                              name: "bound",
+                              type: "bool",
+                              internalType: "bool",
+                            },
+                      ],
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "getOrgComplianceStatus",
+      inputs: [
+            {
+                  name: "orgDid",
+                  type: "address",
+                  internalType: "address",
+                },
+            {
+                  name: "framework",
+                  type: "string",
+                  internalType: "string",
+                },
+          ],
+      outputs: [
+            {
+                  name: "valid",
+                  type: "bool",
+                  internalType: "bool",
+                },
+            {
+                  name: "latestScore",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "getRoleAdmin",
+      inputs: [
+            {
+                  name: "role",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "grantRole",
+      inputs: [
+            {
+                  name: "role",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "account",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+      outputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "hasRole",
+      inputs: [
+            {
+                  name: "role",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "account",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "bool",
+                  internalType: "bool",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "hashTypedAttestCompliance",
+      inputs: [
+            {
+                  name: "framework",
+                  type: "string",
+                  internalType: "string",
+                },
+            {
+                  name: "score",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "totalRules",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "compliantCount",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "nonCompliantCount",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "evidenceHash",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "validityDays",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "nonce",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "initialize",
+      inputs: [],
+      outputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "isComplianceValid",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "bool",
+                  internalType: "bool",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "nonces",
+      inputs: [
+            {
+                  name: "",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "pause",
+      inputs: [],
+      outputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "paused",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bool",
+                  internalType: "bool",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "proxiableUUID",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "renounceRole",
+      inputs: [
+            {
+                  name: "role",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "callerConfirmation",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+      outputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "revokeAttestation",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "reason",
+                  type: "string",
+                  internalType: "string",
+                },
+          ],
+      outputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "revokeRole",
+      inputs: [
+            {
+                  name: "role",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "account",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+      outputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "supportsInterface",
+      inputs: [
+            {
+                  name: "interfaceId",
+                  type: "bytes4",
+                  internalType: "bytes4",
+                },
+          ],
+      outputs: [
+            {
+                  name: "",
+                  type: "bool",
+                  internalType: "bool",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "unpause",
+      inputs: [],
+      outputs: [],
+      stateMutability: "nonpayable",
+    },
+    {
+      type: "function",
+      name: "upgradeToAndCall",
+      inputs: [
+            {
+                  name: "newImplementation",
+                  type: "address",
+                  internalType: "address",
+                },
+            {
+                  name: "data",
+                  type: "bytes",
+                  internalType: "bytes",
+                },
+          ],
+      outputs: [],
+      stateMutability: "payable",
+    },
+    {
+      type: "event",
+      name: "AssessmentBound",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  indexed: true,
+                  internalType: "bytes32",
+                },
+            {
+                  name: "repository",
+                  type: "string",
+                  indexed: false,
+                  internalType: "string",
+                },
+            {
+                  name: "commitSha",
+                  type: "bytes32",
+                  indexed: false,
+                  internalType: "bytes32",
+                },
+            {
+                  name: "manifestDigest",
+                  type: "bytes32",
+                  indexed: false,
+                  internalType: "bytes32",
+                },
+            {
+                  name: "supersedes",
+                  type: "bytes32",
+                  indexed: false,
+                  internalType: "bytes32",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "event",
+      name: "ComplianceAttested",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  indexed: true,
+                  internalType: "bytes32",
+                },
+            {
+                  name: "orgDid",
+                  type: "address",
+                  indexed: true,
+                  internalType: "address",
+                },
+            {
+                  name: "framework",
+                  type: "string",
+                  indexed: false,
+                  internalType: "string",
+                },
+            {
+                  name: "score",
+                  type: "uint256",
+                  indexed: false,
+                  internalType: "uint256",
+                },
+            {
+                  name: "timestamp",
+                  type: "uint256",
+                  indexed: false,
+                  internalType: "uint256",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "event",
+      name: "ComplianceRevoked",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  indexed: true,
+                  internalType: "bytes32",
+                },
+            {
+                  name: "reason",
+                  type: "string",
+                  indexed: false,
+                  internalType: "string",
+                },
+            {
+                  name: "timestamp",
+                  type: "uint256",
+                  indexed: false,
+                  internalType: "uint256",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "event",
+      name: "Initialized",
+      inputs: [
+            {
+                  name: "version",
+                  type: "uint64",
+                  indexed: false,
+                  internalType: "uint64",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "event",
+      name: "Paused",
+      inputs: [
+            {
+                  name: "account",
+                  type: "address",
+                  indexed: false,
+                  internalType: "address",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "event",
+      name: "RoleAdminChanged",
+      inputs: [
+            {
+                  name: "role",
+                  type: "bytes32",
+                  indexed: true,
+                  internalType: "bytes32",
+                },
+            {
+                  name: "previousAdminRole",
+                  type: "bytes32",
+                  indexed: true,
+                  internalType: "bytes32",
+                },
+            {
+                  name: "newAdminRole",
+                  type: "bytes32",
+                  indexed: true,
+                  internalType: "bytes32",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "event",
+      name: "RoleGranted",
+      inputs: [
+            {
+                  name: "role",
+                  type: "bytes32",
+                  indexed: true,
+                  internalType: "bytes32",
+                },
+            {
+                  name: "account",
+                  type: "address",
+                  indexed: true,
+                  internalType: "address",
+                },
+            {
+                  name: "sender",
+                  type: "address",
+                  indexed: true,
+                  internalType: "address",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "event",
+      name: "RoleRevoked",
+      inputs: [
+            {
+                  name: "role",
+                  type: "bytes32",
+                  indexed: true,
+                  internalType: "bytes32",
+                },
+            {
+                  name: "account",
+                  type: "address",
+                  indexed: true,
+                  internalType: "address",
+                },
+            {
+                  name: "sender",
+                  type: "address",
+                  indexed: true,
+                  internalType: "address",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "event",
+      name: "Unpaused",
+      inputs: [
+            {
+                  name: "account",
+                  type: "address",
+                  indexed: false,
+                  internalType: "address",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "event",
+      name: "Upgraded",
+      inputs: [
+            {
+                  name: "implementation",
+                  type: "address",
+                  indexed: true,
+                  internalType: "address",
+                },
+          ],
+      anonymous: false,
+    },
+    {
+      type: "error",
+      name: "AccessControlBadConfirmation",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "AccessControlUnauthorizedAccount",
+      inputs: [
+            {
+                  name: "account",
+                  type: "address",
+                  internalType: "address",
+                },
+            {
+                  name: "neededRole",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "AddressEmptyCode",
+      inputs: [
+            {
+                  name: "target",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "AlreadyRevoked",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "AttestationNotFound",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "DuplicateAttestation",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "ECDSAInvalidSignature",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "ECDSAInvalidSignatureLength",
+      inputs: [
+            {
+                  name: "length",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "ECDSAInvalidSignatureS",
+      inputs: [
+            {
+                  name: "s",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "ERC1967InvalidImplementation",
+      inputs: [
+            {
+                  name: "implementation",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "ERC1967NonPayable",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "EmptyFramework",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "EnforcedPause",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "ExpectedPause",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "FailedCall",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "InvalidCommitSha",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "InvalidInitialization",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "InvalidManifestDigest",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "InvalidNonce",
+      inputs: [
+            {
+                  name: "signer",
+                  type: "address",
+                  internalType: "address",
+                },
+            {
+                  name: "provided",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "expected",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "InvalidSignature",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "InvalidValidityDays",
+      inputs: [
+            {
+                  name: "validityDays",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "ManifestAlreadyBound",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "NotAttester",
+      inputs: [
+            {
+                  name: "caller",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "NotInitializing",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "NotOwner",
+      inputs: [
+            {
+                  name: "caller",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "ReentrancyGuardReentrantCall",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "RuleCountMismatch",
+      inputs: [
+            {
+                  name: "totalRules",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "compliantCount",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "nonCompliantCount",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "ScoreOutOfBounds",
+      inputs: [
+            {
+                  name: "score",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "StringTooLong",
+      inputs: [
+            {
+                  name: "length",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "max",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "SupersedesMismatch",
+      inputs: [
+            {
+                  name: "expected",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+            {
+                  name: "provided",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "SupersedesOrgMismatch",
+      inputs: [
+            {
+                  name: "attesterOrg",
+                  type: "address",
+                  internalType: "address",
+                },
+            {
+                  name: "supersededOrg",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "UUPSUnauthorizedCallContext",
+      inputs: [],
+    },
+    {
+      type: "error",
+      name: "UUPSUnsupportedProxiableUUID",
+      inputs: [
+            {
+                  name: "slot",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    }
+] as const;
+
 export function auditResultName(code: number): string {
   switch (code) {
     case 0: return "Pending";

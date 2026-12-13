@@ -11,12 +11,17 @@ WORKDIR /app
 RUN apk add --no-cache libc6-compat
 
 # ---- deps ----
+# Mission 4.1: utf-8-validate (via ws) builds natively (node-gyp); the
+# alpine base has no python/make/g++. Toolchain lives ONLY in these build
+# stages — the runtime image stays slim.
 FROM base AS deps
+RUN apk add --no-cache python3 make g++
 COPY package.json package-lock.json ./
 RUN npm ci
 
 # ---- prod deps ----
 FROM base AS prod-deps
+RUN apk add --no-cache python3 make g++
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 

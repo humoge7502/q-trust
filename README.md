@@ -80,7 +80,7 @@ crypto-inspector scan-source . --sarif qtrust.sarif
 <a href="https://github.com/humoge7502/q-trust/actions/workflows/security.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/security.yml?style=flat-square&label=SECURITY&color=%239333EA" alt="Security"/></a>
 <a href="https://github.com/humoge7502/q-trust/actions/workflows/halmos.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/halmos.yml?style=flat-square&label=HALMOS%20SYMBOLIC&color=%236366F1" alt="Halmos"/></a>
 <a href="https://github.com/humoge7502/q-trust/actions/workflows/publish-docker.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/publish-docker.yml?style=flat-square&label=DOCKER&logo=docker&logoColor=white&color=%232496ED" alt="Docker"/></a>
-<a href="https://github.com/humoge7502/q-trust/actions/workflows/publish-pypi.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/publish-pypi.yml?style=flat-square&label=PYPI&logo=pypi&logoColor=white&color=%233776AB" alt="PyPI"/></a>
+<a href="https://github.com/humoge7502/q-trust/actions/workflows/publish-pypi.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/publish-pypi.yml?style=flat-square&label=PYPI&logo=pypi&logoColor=white&color=%236776AB" alt="PyPI"/></a>
 <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square" alt="PRs Welcome"/></a>
 
 </div>
@@ -116,7 +116,7 @@ crypto-inspector scan-source . --sarif qtrust.sarif
 
 <br/>
 
-| ⛓ **8**<br>UUPS registries live on Base Sepolia (11 built) | 🔎 **10**<br>scanner modules | 🧠 **1.0000**<br>outcome-optimal migration plans (42-estate LOO, p=1.7e-08) | 🧪 **211**<br>contract tests | 🛡 **13**<br>compliance frameworks |
+| ⛓ **8**<br>UUPS registries live on Base Sepolia (11 built) | 🔎 **10**<br>scanner modules | 🧠 **1.0000**<br>outcome-optimal migration plans (42-estate LOO, p=1.7e-08) | 🧪 **236**<br>contract tests | 🛡 **13**<br>compliance frameworks |
 |:---:|:---:|:---:|:---:|:---:|
 | EIP-712 gasless · 7-day timelock | TLS · SSH · source · binary | PyTorch Geometric + RL agent | unit · invariant · fuzz · attack | NIST · CNSA 2.0 · FIPS · NIS2 · FISMA · FedRAMP · CMMC |
 
@@ -461,7 +461,7 @@ flowchart LR
 | Code discovery model | CodeBERTa v4 fine-tuned on **17,171 real code files / 58 sources** incl. SolidiFI/SmartBugs/EIPs/WebAuthn blockchain contracts (seed-pinned, deterministic) — clean repo-disjoint held-out (**0 % train overlap**): **F1 0.9205** on the de-duplicated digest eval (canonical result E-CANON-V4-DET-2026-10-26 — see [`reports/mission_3/metric-registry.json`](reports/mission_3/metric-registry.json); 1,779 files; P 0.9264 / R 0.9146, gate 0.50) and **0.9235** native at gate 0.50 (2,566 files; selection split, not the headline), beating the TF-IDF+LogReg baseline (0.6675) by +0.25 F1. The legacy v1 0.9395 row is retained as a record, but `audit_eval_leakage.py` shows 87.6 % of that eval set was paths v1 trained on (E-14/E-15/E-16) | [`training_report_v4.json`](qtrust_ai/artifacts/training_report_v4.json) · [`eval_dedup_v4.json`](qtrust_ai/artifacts/eval_dedup_v4.json) · [`ensemble_scores_v4_pinned.json`](qtrust_ai/artifacts/ensemble_scores_v4_pinned.json) |
 | Real-data corpus | **13,973** real code files (incl. SolidiFI/SmartBugs/EIPs/WebAuthn) · **277** live TLS hosts · **401** NVD CVEs · **54** real liboqs timing trace sets | [`scripts/build_real_datasets.py`](scripts/build_real_datasets.py) + [`scripts/expand_real_corpus.py`](scripts/expand_real_corpus.py) |
 | API throughput | **147.8 req/s** @ 100 VUs · p95 **11.3 ms** (anvil, 24-core / A100) | [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
-| Contract tests | **211** — unit + invariant (1000 runs) + fuzz + attack | [`CHANGELOG.md`](CHANGELOG.md) |
+| Contract tests | **236** — unit + invariant (1000 runs) + fuzz + attack | [`CHANGELOG.md`](CHANGELOG.md) |
 | Scanner coverage | **12+** source languages · **10+** manifest formats | [`inspector/`](inspector/) |
 | Side-channel detector | **54/54 clean traces → VERIFIED/LOW_RISK (0 false alarms)** · **51/54 leak-injected → HIGH_RISK** (3 misses, all low-sample keygen ops) — trained on 54 real liboqs trace sets (PQC + RSA/ECC baselines), loss 0.178→0.080, calibration anchors 0.000/1.000 | [`inspector/side_channel_model_real.pt`](inspector/) · `scripts/train_real_side_channel.py` |
 | Crypto discovery head-to-head | CryptoAPI-Bench: usage recall **164/187 = 0.877**, file-level misuse precision **0.932** · ApacheCryptoAPI-Bench (71/121 mapped): **R 0.971 / P 0.532 / F1 0.688** — usage discovery, not misuse detection; no superiority claim over misuse SOTA | [`benchmarks/external/HEAD-TO-HEAD.md`](benchmarks/external/HEAD-TO-HEAD.md) |
@@ -545,7 +545,20 @@ crypto-inspector scan example.com --cyclonedx cbom.json \
 > (model runs locally in your browser) or the [60-second Colab](showcase/qtrust_quickstart.ipynb).
 > Building from source still works: `git clone … && cd q-trust/inspector && pip install -e .`
 
-### 🐳 10 minutes — full stack on Docker
+### 🐳 2 minutes — zero-config demo stack (no `.env` needed)
+
+```bash
+cd q-trust
+docker compose -f docker-compose.demo.yml up -d --build
+```
+
+Frontend at `http://localhost:3000` · API at `http://localhost:3001` (loopback-only).
+This standalone demo file needs **no secrets and no `.env`**: in-memory stores,
+dev posture, public verification open to every visitor. Operator-gated routes
+stay closed (the demo holds no admin key). See `docs/DEMO_RUNBOOK.md` for the
+judge walkthrough.
+
+### 🐳 10 minutes — full production stack on Docker
 
 ```bash
 cd q-trust
@@ -581,7 +594,7 @@ Ed25519 proof. Expiry, tampering and policy refusals are first-class outcomes.
 <br/>
 
 ```bash
-# Contracts (Foundry — 211 tests incl. invariant + fuzz + attack)
+# Contracts (Foundry — 236 tests incl. invariant + fuzz + attack)
 cd contracts && forge test
 
 # Planner (PyTorch Geometric)
@@ -735,7 +748,7 @@ gantt
     axisFormat %b %Y
 
     section Landed
-    11 registries + 211 tests        :done, 2025-11, 2026-02
+    11 registries + 236 tests        :done, 2025-11, 2026-02
     v2.0 scanner (10 modules)        :done, 2026-02, 2026-05
     GNN planner (synthetic τ 0.975)    :done, 2026-03, 2026-06
     7 CI pipelines + docs site       :done, 2026-05, 2026-07

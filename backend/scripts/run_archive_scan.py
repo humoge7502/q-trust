@@ -44,7 +44,11 @@ def main() -> int:
         print(json.dumps({"error": exc.detail, "status": 422}))
         return 4
     except Exception as exc:  # noqa: BLE001 - surface any scan failure as JSON
-        print(json.dumps({"error": f"scan failed: {exc}", "status": 500}))
+        # Mission 4.2: never forward internal exception text (temp paths,
+        # decoder internals) to API callers. Detail goes to stderr (server
+        # logs); the caller sees a generic message.
+        print(f"archive scan failed: {exc!r}", file=sys.stderr)
+        print(json.dumps({"error": "archive scan failed", "status": 500}))
         return 5
 
     json.dump(result, sys.stdout)

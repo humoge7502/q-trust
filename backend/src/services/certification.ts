@@ -60,14 +60,19 @@ const POLICIES: Record<string, CertificationPolicy> = {
   default: {
     id: "qtrust.certification.default",
     version: "1.0.0",
-    description: "Baseline assurance: requires registered assets and no failed audit.",
+    description:
+      "Baseline assurance: requires registered assets, a published revocation root, and no failed audit.",
     require_asset_evidence: true,
     require_audit: false,
     max_audit_age_days: 365,
     reject_failed_audit: true,
     min_verified_migration_ratio: 0,
-    require_revocation_root: false,
-    max_validity_days: 365,
+    // Mission 4 Phase 6: revocation must be provable, not asserted-only, even
+    // on the baseline policy. An unavailable root is a refusal here, not a
+    // caveat — a bundle whose revocation status is merely asserted is not a
+    // certification. The 90-day cap matches the audit freshness window.
+    require_revocation_root: true,
+    max_validity_days: 90,
     default_validity_days: 30,
   },
   regulated: {
@@ -450,6 +455,14 @@ export async function issueCertification(
   } else if (!revocation.root) {
     caveats.push("no revocation root published — revocation status is asserted, not proven");
   }
+  // Mission 4 Phase 6: when a required revocation check cannot be completed
+  // (not checked, or read failed), issuance must fail closed with an explicit
+  // refusal rather than sign a bundle whose revocation state is unknown. All
+  // current policies require the root; this guard keeps the invariant even if
+  // a future policy relaxes the root requirement.
+  if (policy.require_revocation_root && !revocation.checked) {
+    refusals.push("revocation status could not be checked — refusing to issue without proof");
+  }
 
   if (!anchor.anchored) {
     caveats.push("chain anchor unavailable at issuance — bundle proves registry snapshot only");
@@ -608,6 +621,14 @@ export interface BundleVerification {
   caveats: string[];
   valid_until: string | null;
   expired: boolean;
+  /**
+   * Lifecycle state (Mission 4 Phase 6): ACTIVE | EXPIRED | NOT_YET_VALID |
+   * INVALID | REVOKED_UNCHECKED. Mirrors the contract-side AssessmentStatus
+   * vocabulary (uppercased). REVOKED_UNCHECKED means the bundle's policy
+   * requires revocation proof but the snapshot carries none — the verifier
+   * must say revocation was not proven, not imply it passed.
+   */
+  lifecycle_state: "ACTIVE" | "EXPIRED" | "NOT_YET_VALID" | "INVALID" | "REVOKED_UNCHECKED";
   checked: VerificationChecklist;
   chain_anchor: "verified" | "mismatch" | "unavailable" | "skipped";
   timestamp: string;
@@ -638,6 +659,7 @@ export async function verifyCertificationBundle(
     caveats: [],
     valid_until: null,
     expired: false,
+    lifecycle_state: "INVALID",
     checked: { structure: false, digest: false, merkle: false, signature: false, validity: false },
     chain_anchor: "skipped",
     timestamp: now.toISOString(),
@@ -808,6 +830,26 @@ export async function verifyCertificationBundle(
     result.checked.signature &&
     result.checked.validity &&
     (result.chain_anchor === "skipped" || result.chain_anchor === "verified");
+
+  // Lifecycle state (Mission 4 Phase 6): explicit freshness vocabulary for
+  // callers and UIs, so "expired" and "revocation unproven" are never
+  // silently folded into a boolean. Precedence: structural/crypto failure →
+  // INVALID; window failures next; then the revocation-proof gap; else ACTIVE.
+  const policyRequiresRevocation = (bundle.policy as CertificationPolicy | undefined)?.require_revocation_root === true;
+  const revocationProven = isRecord(bundle.claims) && isRecord(bundle.claims.revocation) && bundle.claims.revocation.root !== null && bundle.claims.revocation.root !== undefined;
+  if (!result.checked.structure || !result.checked.digest || !result.checked.merkle || !result.checked.signature) {
+    result.lifecycle_state = "INVALID";
+  } else if (result.expired) {
+    result.lifecycle_state = "EXPIRED";
+  } else if (!result.checked.validity) {
+    result.lifecycle_state = "NOT_YET_VALID";
+  } else if (policyRequiresRevocation && !revocationProven) {
+    result.lifecycle_state = "REVOKED_UNCHECKED";
+    result.reasons.push("bundle policy requires revocation proof, but the snapshot carries no revocation root — revocation status is unproven");
+    result.valid = false;
+  } else {
+    result.lifecycle_state = "ACTIVE";
+  }
   return result;
 }
 

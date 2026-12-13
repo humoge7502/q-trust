@@ -1,0 +1,13 @@
+Mission 4.2 — standalone verifier CLI end-to-end proof (verify-assessment.ts via tsx)
+Fixtures: reports/mission_4_1/evidence/verifier-examples/{valid-manifest,valid-attestation}.json
+Date: 2026-12-13
+
+1) Attestation file WITHOUT attestationTime (the shipped 4.1 example shape):
+   verdict INCOMPLETE — "attestation time unavailable — refusing to confirm
+   freshness (supply the chain attestationTime)"
+   (Before 4.2 this path skipped the freshness guard entirely.)
+
+2) Same file + attestationTime = now-3600:
+   verdict VALID — "manifest digest, fields, issuer, network, schema,
+   revocation and freshness all verified", exit code 0.
+   manifestDigest 0xd36edabb… assessmentId e278727a…

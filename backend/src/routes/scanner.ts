@@ -546,6 +546,8 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       return {
         repo: result.repo,
         ...(result.ref ? { ref: result.ref } : {}),
+        commitSha: result.commitSha,
+        manifest: result.manifest,
         findings: result.findings,
         scanType,
         ...(result.filesScanned !== undefined ? { filesScanned: result.filesScanned } : {}),

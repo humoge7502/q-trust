@@ -133,8 +133,12 @@ describe("POST /v1/scan/repo", () => {
 
   it("fetches the tarball, forwards it to the scanner service, and returns findings", async () => {
     const archive = Buffer.from("fake-tarball-bytes");
+    const resolvedSha = "a".repeat(40);
     stubFetch((url) => {
-      if (url === "https://codeload.github.com/octocat/Spoon-Knife/tar.gz/HEAD") {
+      if (url.startsWith("https://api.github.com/repos/octocat/Spoon-Knife/commits/")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
+      if (url === `https://codeload.github.com/octocat/Spoon-Knife/tar.gz/${resolvedSha}`) {
         return new Response(new Uint8Array(archive), { status: 200 });
       }
       if (url === "https://scanner.example/api/scan") {
@@ -163,6 +167,15 @@ describe("POST /v1/scan/repo", () => {
     expect(body.findings).toHaveLength(1);
     expect(body.detector).toEqual({ python: "stdlib-ast" });
     expect(typeof body.timestamp).toBe("string");
+    // R-1: immutable commit binding — resolution happened, tarball fetched
+    // by SHA, and the bound manifest is present + self-consistent.
+    expect(body.commitSha).toBe(resolvedSha);
+    expect(body.manifest.commit_sha).toBe(resolvedSha);
+    expect(body.manifest.repository).toBe("octocat/Spoon-Knife");
+    expect(body.manifest.assessment_id).toMatch(/^[0-9a-f]{64}$/);
+    expect(body.manifest.findings_count).toBe(1);
+    const resolveCall = fetchCalls[0];
+    expect(resolveCall.url).toContain("api.github.com/repos/octocat/Spoon-Knife/commits/");
 
     const scannerCall = fetchCalls.find((call) => call.url === "https://scanner.example/api/scan");
     expect(scannerCall?.init?.method).toBe("POST");
@@ -179,8 +192,12 @@ describe("POST /v1/scan/repo", () => {
   });
 
   it("passes an explicit ref and scan type through", async () => {
+    const resolvedSha = "b".repeat(40);
     stubFetch((url) => {
-      if (url === "https://codeload.github.com/octocat/Spoon-Knife/tar.gz/refs/heads/release/1.2") {
+      if (url.startsWith("https://api.github.com/repos/octocat/Spoon-Knife/commits/refs/heads/release/1.2")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
+      if (url === `https://codeload.github.com/octocat/Spoon-Knife/tar.gz/${resolvedSha}`) {
         return new Response(new Uint8Array(Buffer.from("x")), { status: 200 });
       }
       if (url === "https://scanner.example/api/scan") {
@@ -221,14 +238,36 @@ describe("POST /v1/scan/repo", () => {
     await app.close();
   });
 
+  it("fails closed when the ref cannot be resolved to a commit (R-1)", async () => {
+    stubFetch((url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return new Response(null, { status: 404 });
+      }
+      throw new Error(`tarball must not be fetched for unresolved refs: ${url}`);
+    });
+    const app = await scannerApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/scan/repo",
+      headers: { "x-api-key": API_KEY },
+      payload: { repo: "octocat/Spoon-Knife", ref: "no-such-branch" },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(fetchCalls.some((c) => c.url.includes("codeload.github.com"))).toBe(false);
+    await app.close();
+  });
+
   it("refuses redirects off codeload.github.com", async () => {
-    stubFetch(
-      () =>
-        new Response(null, {
-          status: 302,
-          headers: { location: "https://evil.example/archive.tar.gz" },
-        }),
-    );
+    const resolvedSha = "c".repeat(40);
+    stubFetch((url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://evil.example/archive.tar.gz" },
+      });
+    });
     const app = await scannerApp();
     const res = await app.inject({
       method: "POST",
@@ -238,18 +277,22 @@ describe("POST /v1/scan/repo", () => {
     });
     expect(res.statusCode).toBe(502);
     expect(res.json().error).toContain("redirected off GitHub");
-    expect(fetchCalls).toHaveLength(1);
+    // R-1: resolution (1) + refused tarball fetch (1); no further hops.
+    expect(fetchCalls).toHaveLength(2);
     await app.close();
   });
 
   it("rejects an archive whose declared size exceeds the cap", async () => {
-    stubFetch(
-      () =>
-        new Response(null, {
-          status: 200,
-          headers: { "content-length": String(6 * 1024 * 1024) },
-        }),
-    );
+    const resolvedSha = "d".repeat(40);
+    stubFetch((url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
+      return new Response(null, {
+        status: 200,
+        headers: { "content-length": String(6 * 1024 * 1024) },
+      });
+    });
     const app = await scannerApp();
     const res = await app.inject({
       method: "POST",
@@ -264,7 +307,11 @@ describe("POST /v1/scan/repo", () => {
 
   it("surfaces a scanner 422 detail and maps scanner failures to 503", async () => {
     const archive = Buffer.from("bytes");
+    const resolvedSha = "e".repeat(40);
     stubFetch((url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
       if (url.startsWith("https://codeload.github.com/")) {
         return new Response(new Uint8Array(archive), { status: 200 });
       }
@@ -282,6 +329,9 @@ describe("POST /v1/scan/repo", () => {
     await app.close();
 
     stubFetch((url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
       if (url.startsWith("https://codeload.github.com/")) {
         return new Response(new Uint8Array(archive), { status: 200 });
       }

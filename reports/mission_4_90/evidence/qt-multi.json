@@ -1,0 +1,41 @@
+{
+  "schema_version": "merged-1",
+  "multi_engine": false,
+  "engines_run": [
+    {
+      "engine_id": "semgrep",
+      "engine_version": "1.187.0",
+      "finding_count": 2
+    }
+  ],
+  "engines_unavailable": [
+    {
+      "engine_id": "trivy",
+      "reason": "trivy spawn failed: spawnSync trivy ETIMEDOUT"
+    }
+  ],
+  "findings": [
+    {
+      "engine_id": "semgrep",
+      "engine_version": "1.187.0",
+      "rule_id": "semgrep:qtrust-weak-hash-md5",
+      "raw_rule_id": "qtrust-weak-hash-md5",
+      "severity": "medium",
+      "file": "/tmp/qt-fixture/src/a.py",
+      "line": 2,
+      "message": "Weak hash algorithm (MD5) - migrate to SHA-256+ or a PQC-approved KDF."
+    },
+    {
+      "engine_id": "semgrep",
+      "engine_version": "1.187.0",
+      "rule_id": "semgrep:qtrust-weak-hash-md5",
+      "raw_rule_id": "qtrust-weak-hash-md5",
+      "severity": "medium",
+      "file": "/tmp/qt-fixture/src/b.js",
+      "line": 2,
+      "message": "Weak hash algorithm (MD5) - migrate to SHA-256+ or a PQC-approved KDF."
+    }
+  ],
+  "total_findings": 2,
+  "findings_digest": "981859ec22375b1118230878eaff391fb629d76559a1712b0b6cf95b5b37077b"
+}

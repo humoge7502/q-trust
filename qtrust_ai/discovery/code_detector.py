@@ -291,7 +291,12 @@ class CryptoFinding:
         algorithm: Detected algorithm label (e.g. 'RSA', 'SHA-256').
         category: 'crypto' | 'non-crypto'.
         confidence: Ensemble confidence in [0, 1].
-        method: Which layer fired ('static', 'ast', 'dataflow', 'ml', 'ensemble').
+        method: Which layer fired ('static', 'ast', 'dataflow', 'ml',
+            'ml-fallback-hash', 'ensemble'). 'ml' is reserved for actual
+            transformer inference; the deterministic hash fallback (used
+            when no checkpoint is loaded) must stamp 'ml-fallback-hash'
+            so pseudo-scores can never masquerade as model inference
+            (Mission 4 R-3).
         context: Code snippet / surrounding lines.
         obfuscated: Whether obfuscation indicators were present.
         purpose_hint: Optional purpose hint (e.g. 'signature', 'encryption').
@@ -321,6 +326,11 @@ class DetectionResult:
     findings: List[CryptoFinding] = field(default_factory=list)
     obfuscated: bool = False
     explanation: str = ""
+    # Mission 4 R-3: provenance of the ML-layer score behind this result.
+    # 'transformer' = real checkpoint forward pass ran; 'hash-fallback' =
+    # no checkpoint loaded, deterministic hash pseudo-score was used and
+    # was NOT allowed to decisive-flag or stamp method='ml'.
+    ml_origin: str = "hash-fallback"
 
 
 @dataclass
@@ -671,6 +681,15 @@ class CryptoCodeDetector:
         score = _deterministic_score(code, seed=self.config.seed)
         return max(0.0, min(1.0, score + self._ml_bias.get(language, 0.0)))
 
+    def ml_origin(self) -> str:
+        """Provenance of the score `_score_texts` will produce right now.
+
+        'transformer' only when both checkpoint model and tokenizer are
+        loaded; otherwise the deterministic hash fallback will run and
+        callers must not present its output as ML inference (R-3).
+        """
+        return "transformer" if (self._hf_model is not None and self._hf_tokenizer is not None) else "hash-fallback"
+
     def _score_texts(self, texts: List[str], languages: List[str],
                      batch_size: int = 32) -> List[float]:
         """Score raw code texts with optional multi-window max-pooling.
@@ -681,8 +700,15 @@ class CryptoCodeDetector:
         take the maximum. This is particularly important for long C files,
         where includes and crypto calls can sit thousands of tokens after a
         licence header.
+
+        Mission 4.2: every per-batch fallback substitution is recorded in
+        ``self._last_score_used_fallback`` so callers can never present a
+        hash pseudo-score from a failed real-model batch as transformer
+        inference.
         """
+        self._last_score_used_fallback = False
         if self._hf_model is None or self._hf_tokenizer is None:
+            self._last_score_used_fallback = True
             return [self._fallback_ml_score(t, lang) for t, lang in zip(texts, languages)]
         max_chunks = max(1, int(self._hf_max_chunks))
         char_cap = max(1024, self._hf_max_len * 16 * max_chunks)
@@ -739,6 +765,7 @@ class CryptoCodeDetector:
                         pooled[sample_index] = max(pooled[sample_index], float(chunk_probs[pos]))
                 raw_scores.extend(pooled)
             except Exception:
+                self._last_score_used_fallback = True
                 raw_scores.extend(
                     self._fallback_ml_score(t, lang)
                     for t, lang in zip(batch_texts, languages[start:start + batch_size])
@@ -813,7 +840,9 @@ class CryptoCodeDetector:
 
         Returns ``(is_crypto, algorithm, confidence)``. If a checkpoint was
         fine-tuned via :meth:`fine_tune`, a real forward pass runs on GPU/CPU.
-        Otherwise a deterministic hash-based score is used.
+        Otherwise a deterministic hash-based score is used; callers must
+        check :meth:`ml_origin` — hash scores may corroborate other layers
+        but must never decisive-flag alone or be stamped ``method="ml"``.
         """
         p_crypto = self.predict_proba(code, language, calibrated=True)
         is_crypto = p_crypto >= self.config.threshold
@@ -878,8 +907,18 @@ class CryptoCodeDetector:
         # fell through because a flat ml_weight < threshold). The gate is a
         # config value selected on a held-out split; raising it suppresses
         # ML-only detections, lowering it trades precision for recall.
+        # R-3: ONLY a real transformer inference may decisive-flag. A hash
+        # pseudo-score (no checkpoint) is arbitrary w.r.t. the input's
+        # semantics beyond keyword bonuses and must never flag alone.
+        # Mission 4.2: same for a checkpoint-present batch whose inference
+        # FAILED and fell back to hash scores — provenance is per-score,
+        # not per-checkpoint-presence.
+        ml_is_real = self.ml_origin() == "transformer" and not getattr(
+            self, "_last_score_used_fallback", False
+        )
         if (
-            ml_is_crypto
+            ml_is_real
+            and ml_is_crypto
             and not static
             and not ast_f
             and not dflow
@@ -902,12 +941,15 @@ class CryptoCodeDetector:
             algo = ml_algo
             confidence = ml_score
 
-        # Add ML as finding if it fired
+        # Add ML as finding if it fired. R-3: method='ml' ONLY for real
+        # transformer inference; hash-fallback scores keep their own stamp
+        # so exports/UI can never present them as model predictions.
         if ml_is_crypto:
             all_findings.append(CryptoFinding(
                 file="<snippet>", line=1, language=_canonical_language(language),
                 algorithm=ml_algo, category="crypto", confidence=ml_score,
-                method="ml", context=code[:200],
+                method="ml" if ml_is_real else "ml-fallback-hash",
+                context=code[:200],
                 obfuscated=_is_obfuscated(code)[0],
             ))
         confidence = max(0.0, min(1.0, confidence))
@@ -938,6 +980,7 @@ class CryptoCodeDetector:
             methods = Counter(f.method for f in findings)
             expl_parts.append(f"layers={dict(methods)}")
         expl_parts.append(f"ensemble_conf={conf:.2f}")
+        expl_parts.append(f"ml_origin={self.ml_origin()}")
         if obf:
             expl_parts.append("obfuscated=True (rule+AST flagged)")
         explanation = "; ".join(expl_parts) if is_crypto else f"no crypto signals (conf={conf:.2f})"
@@ -945,6 +988,7 @@ class CryptoCodeDetector:
             is_crypto=is_crypto, algorithm=algo if is_crypto else "UNKNOWN",
             confidence=conf, language=lang, findings=findings,
             obfuscated=obf, explanation=explanation,
+            ml_origin=self.ml_origin(),
         )
 
     def scan_file(self, path: str | Path) -> List[CryptoFinding]:

@@ -23,6 +23,10 @@ dist/
 contracts/out/
 contracts/cache/
 contracts/broadcast/
+# Forge writes cache/ relative to the CWD when run with --root from a
+# subdirectory (seen in backend/ during M4.1 invariant debugging).
+/cache/
+/backend/cache/
 
 # ─── Env & secrets ────────────────────────────────────────────────────────────
 .env
