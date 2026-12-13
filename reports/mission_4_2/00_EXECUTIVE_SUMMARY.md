@@ -3,7 +3,13 @@
 **Date:** 2026-12-13
 **Verdict:** **MAJOR PROGRESS — OWNER ACTIONS REMAIN** (§20)
 **Internal score:** 82/100 conservative (§17; reviewer reconciliation in §16)
-**Branch:** `release/mission-4-2-final-polish` (push verified in §16/§20 addenda)
+**Branch:** `release/mission-4-2-final-polish` — pushed, remote HEAD verified
+**Commits:** `628cd0ae88500764f776921786160f3781f19c76` (feat) →
+`5600bfb1aad3b2ccb56bd01356a64377d4d0a275` (merge origin/main; manifests
+reconciled: PR #190 overrides kept, `pino-pretty` stays removed; backend
+re-verified 471 passed on the merged tree)
+**Remote:** `https://github.com/humoge7502/q-trust.git`
+(`git ls-remote` HEAD == local HEAD `5600bfb…`, 2026-12-13)
 
 ## What 4.2 did (one paragraph)
 
