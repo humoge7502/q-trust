@@ -11,11 +11,11 @@ torch-geometric>=2.5.0
 # or build qiskit-aer from source with AER_THRUST_BACKEND=CUDA). The estimator
 # auto-detects GPU Aer and falls back to CPU Aer / classical factoring with
 # honest method labels when unavailable.
-qiskit>=2.5.2
+qiskit>=2.6.3
 qiskit-aer>=0.17.2
 
 # Side-channel analysis
-numpy>=1.26.0
+numpy>=2.5.5
 scipy>=1.12.0
 
 # RL agent — uses a self-contained simulation environment (MigrationEnvironment);
