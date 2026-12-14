@@ -42,6 +42,7 @@
   },
   "overrides": {
     "fast-uri": "^4.1.4",
+    "minimatch": "^11.0.12",
     "content-disposition": "0.5.4",
     "@fastify/static": "^10.1.12",
     "qs": "^6.17.2"
