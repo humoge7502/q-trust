@@ -43,8 +43,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write       # create/update the draft release
-  pull-requests: write  # read merged PR metadata (titles, labels, authors)
+  contents: read
 
 concurrency:
   group: release-drafter
@@ -57,6 +56,9 @@ jobs:
     name: Draft release notes
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write       # create/update the draft release
+      pull-requests: write  # read merged PR metadata (titles, labels, authors)
     steps:
       - name: Create / update the next draft release
         # Drafts release notes from merged PRs, grouped by label into the

@@ -8,14 +8,18 @@ on:
   schedule:
     - cron: '0 3 * * *'
 
+# Least privilege: read-only at the top level; SARIF upload jobs opt in to
+# security-events: write individually (Scorecard TokenPermissions).
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   slither:
     name: Slither Solidity Analysis
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # upload-sarif
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,6 +77,9 @@ jobs:
   codeql:
     name: CodeQL Analysis
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # codeql-action analyze uploads SARIF
     strategy:
       fail-fast: false
       matrix:

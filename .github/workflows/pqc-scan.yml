@@ -8,15 +8,19 @@ on:
   schedule:
     - cron: '0 6 * * 1'  # Weekly Monday 6am UTC
 
+# Least privilege: read-only at the top level; only the jobs that upload
+# SARIF opt in to security-events: write. pull-requests: write was unused
+# (this workflow never comments on PRs) and has been removed.
 permissions:
   contents: read
-  security-events: write
-  pull-requests: write
 
 jobs:
   pqc-scan:
     name: Post-Quantum Cryptography Scan
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      security-events: write   # upload-sarif
     strategy:
       matrix:
         language: [python, javascript, go, java, rust, csharp]
@@ -71,6 +75,9 @@ jobs:
   network-scan:
     name: TLS/SSH Endpoint Scan
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      security-events: write   # upload-sarif
     # Only run when real targets are configured (repo variable, comma-separated).
     if: github.event_name == 'push' && vars.PQC_SCAN_TARGETS != ''
 
