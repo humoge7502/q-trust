@@ -369,7 +369,7 @@ def s05_how(prs):
         Inches(5.95),
         CW,
         Inches(0.6),
-        "243 contract test functions  ·  15 languages  ·  10 scanner modules  ·  13 frameworks",
+        "242 contract test functions  ·  15 languages  ·  10 scanner modules  ·  13 frameworks",
         size=13,
         color=DIM,
         font=MONO,
@@ -416,7 +416,7 @@ def s07_proof(prs):
     headline(s, "Measured, out-of-sample, audited for leakage.", Inches(1.0), size=32)
 
     stats = [
-        ("243", "contract tests\nunit · invariant · fuzz · attack"),
+        ("242", "contract tests\nunit · invariant · fuzz · attack"),
         ("277 → 42", "real TLS hosts\nhost-disjoint CBOMs"),
         ("17,171", "real code files\n58 sources"),
         ("0.9205", "detector F1\nclean held-out, 0% overlap"),

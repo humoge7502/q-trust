@@ -20,7 +20,7 @@ about winning a demo — the demo matters in January.
 | Criterion | Score | Basis |
 |---|---|---|
 | Innovation and originality | **Strong** | Validity-gated attestation has no commercial equivalent; the refusal-to-sign is the novel mechanic |
-| Technical complexity | **Very strong** | 227 inspector tests + 243 contract test functions, dual-implementation verifier, GNN planner, 13 compliance frameworks |
+| Technical complexity | **Very strong** | 227 inspector tests + 242 contract test functions, dual-implementation verifier, GNN planner, 13 compliance frameworks |
 | Feasibility | **Strong** | Live on Vercel, 8 registries with real state on Base Sepolia, one-command offline demo |
 | Real-world impact | **Strong** | Fixed regulatory deadlines (NIST IR 8547, CNSA 2.0, OMB M-26-15) create compulsory demand |
 | Scalability and sustainability | **Adequate → Strong** | Unit economics now modelled; the weakness is zero revenue, not margin |
@@ -74,7 +74,7 @@ consumer contract enforces (`hackathon/demo/prove_composability.py`, verified
 |---|---|
 | Scanner | 15 languages, 10 modules, CycloneDX 1.7 + SARIF 2.1 |
 | Compliance | 13 frameworks, 59 rules — all 13 evaluate and differentiate |
-| Contracts | 10 UUPS registries + governance, 243 test functions, 7-day timelock, EIP-712 gasless |
+| Contracts | 10 UUPS registries + governance, 242 test functions, 7-day timelock, EIP-712 gasless |
 | Crypto | Ed25519 signing, sorted-pair Merkle root, fail-closed verification |
 | Dual implementation | The same bundle verifies byte-for-byte in Python and TypeScript; CI diffs the fixture so they cannot drift |
 | Planner | PyTorch Geometric GNN + RL sequencing, honest LOO τ-b 0.7263 |

@@ -63,17 +63,16 @@ contract ManifestBindingInvariantTest is Test {
         assertLe(handler.bindSuccesses(), handler.bindAttempts(), "successes exceed attempts");
     }
 
-    /// Mission 4.2 anti-vacuity: foundry evaluates invariants after EVERY
-    /// handler call, so a plain "bindSuccesses > 0" invariant fails the
-    /// first calls of every run by construction, and afterInvariant()
-    /// also fires during failure replay (runs: 0). The robust form gates
-    /// on progress: once a run has made >50 handler calls, it must have
-    /// produced at least one successful bind — the pre-4.2 harness never
-    /// did (attestation-ID collisions), and passed vacuously.
-    function invariant_BindsActuallyHappened() public view {
-        if (handler.totalCalls() > 50) {
-            assertGt(handler.bindSuccesses(), 0, "no successful bind after 50 calls - suite is vacuous");
-        }
+    /// Mission 4.2 anti-vacuity: checked once at the end of every run (and
+    /// again on replay), over the run's final state. A per-call invariant
+    /// cannot express this — the fuzzer can legitimately pick revoke/attest
+    /// no-ops or stranger-sender binds for the first calls of a run — which
+    /// is why the earlier per-call form failed on unlucky seeds. The
+    /// pre-4.2 harness never bound anything at all (attestation-ID
+    /// collisions) and passed vacuously.
+    function afterInvariant() public view {
+        assertGt(handler.totalCalls(), 50, "handler was never exercised");
+        assertGt(handler.bindSuccesses(), 0, "no successful bind in run - suite is vacuous");
     }
 
     /// Mission 4.2: every id a successful bind superseded must report

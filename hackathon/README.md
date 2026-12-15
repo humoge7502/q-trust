@@ -75,7 +75,7 @@ signature.
 ## Why this is the entry
 
 The project is not a weekend prototype wearing a hackathon badge. It has been in
-development since late 2025: ten UUPS registries and a governance contract (eight registries live on Base Sepolia), 243 contract test functions,
+development since late 2025: ten UUPS registries and a governance contract (eight registries live on Base Sepolia), 242 contract test functions,
 real datasets from 277 live TLS hosts and 17,171 real code files, and published
 evaluation results — including the ones that came out as ties.
 

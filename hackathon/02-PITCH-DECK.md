@@ -146,7 +146,7 @@ read it and price it. A Postgres row can't do either."
 
 | Metric | Number |
 |---|---|
-| Contract tests | **243** test functions — unit, invariant, fuzz, adversarial |
+| Contract tests | **242** test functions — unit, invariant, fuzz, adversarial |
 | Real TLS hosts scanned → estates | **277** → **42** host-disjoint CBOMs |
 | Real code corpus | **17,171** files, 58 sources |
 | Code detector, clean held-out | **F1 0.9205** (0% train overlap) |

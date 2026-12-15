@@ -28,7 +28,7 @@ room. The rules do not require a from-scratch build — they require you to buil
 **Say this:**
 
 > "Correct — Q-Trust has been in development since late 2025. Ten UUPS registries
-> and a governance contract, 243 contract test functions, real datasets, a paper.
+> and a governance contract, 242 contract test functions, real datasets, a paper.
 > What we built in these 24 hours is the trustless verifier (in the browser and
 > the live verifyAsset gate read), the green dependency audit, and the Adaption
 > remediation classifier. The pre-existing depth is why the 24-hour work could be
@@ -75,7 +75,7 @@ attestation, not per asset — 21 evidence leaves, one root."*
 ### "Your contracts aren't audited. Why should anyone trust them?"
 
 > "They shouldn't, yet — and we say that in the README under 'Reality Check.'
-> There are 243 test functions including an adversarial suite and invariant fuzzing, a
+> There are 242 test functions including an adversarial suite and invariant fuzzing, a
 > Halmos symbolic execution gate in CI, and a storage-layout guard. But test
 > coverage is not an audit. Treating it as one is how people lose money."
 

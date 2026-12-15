@@ -95,11 +95,17 @@ contract ManifestBindingHandler is Test {
         address org = actors[actorSeed % 2];
         salt++;
         bytes32 id;
-        try this.attestAs(actorSeed % 2, seed) returns (bytes32 v) {
-            id = v;
-        } catch {
-            return; // DuplicateAttestation within one block — acceptable
+        // Attestation IDs derive from (org, framework, score, totalRules,
+        // timestamp) and invariant runs hold block.timestamp constant, so a
+        // repeated (seed % 101, seed % 90) pair collides. Retry with a
+        // salt-derived seed so a bind call is not wasted on a duplicate.
+        for (uint256 attempt = 0; attempt < 4 && id == bytes32(0); attempt++) {
+            uint256 derived = attempt == 0 ? seed : uint256(keccak256(abi.encode(seed, salt, attempt)));
+            try this.attestAs(actorSeed % 2, derived) returns (bytes32 v) {
+                id = v;
+            } catch {}
         }
+        if (id == bytes32(0)) return;
         bytes32 digest = keccak256(abi.encode(seed, digestSeed));
         address sender = asOwner ? org : actors[2];
         bytes32 supersedes = bytes32(0);
