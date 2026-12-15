@@ -1,3 +1,8 @@
 # Semgrep path ignores. The job in .github/workflows/ci.yml runs
 # `semgrep scan --config auto --error` from the repo root, which auto-loads
 # this file.
+
+# Saved third-party web pages captured as audit evidence (Devpost, DAO
+# community, homepage snapshots). They are verbatim evidence artifacts, not
+# project code — external <script>/<link> tags in them are not ours to edit.
+reports/**/evidence/

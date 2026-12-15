@@ -10973,6 +10973,17 @@ export const ComplianceAttestationAbi = [
     },
     {
       type: "error",
+      name: "AttestationRevoked",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
       name: "DuplicateAttestation",
       inputs: [
             {
@@ -11174,6 +11185,17 @@ export const ComplianceAttestationAbi = [
     },
     {
       type: "error",
+      name: "SelfSupersession",
+      inputs: [
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
       name: "StringTooLong",
       inputs: [
             {
@@ -11217,6 +11239,17 @@ export const ComplianceAttestationAbi = [
                   name: "supersededOrg",
                   type: "address",
                   internalType: "address",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "SupersedesRevoked",
+      inputs: [
+            {
+                  name: "supersededId",
+                  type: "bytes32",
+                  internalType: "bytes32",
                 },
           ],
     },

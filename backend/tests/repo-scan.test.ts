@@ -253,7 +253,7 @@ describe("POST /v1/scan/repo", () => {
       payload: { repo: "octocat/Spoon-Knife", ref: "no-such-branch" },
     });
     expect(res.statusCode).toBe(404);
-    expect(fetchCalls.some((c) => c.url.includes("codeload.github.com"))).toBe(false);
+    expect(fetchCalls.some((c) => new URL(c.url).hostname === "codeload.github.com")).toBe(false);
     await app.close();
   });
 

@@ -66,12 +66,17 @@ jobs:
         # - pickles-in-pytorch is excluded because every torch.load call site
         #   passes weights_only=True (each carries a nosemgrep annotation as
         #   documentation); CodeQL and gitleaks provide overlapping coverage.
+        # - reports/**/evidence holds verbatim saved third-party web pages
+        #   (Devpost, DAO community, homepage snapshots) captured as audit
+        #   evidence; their external <script>/<link> tags are not our code.
         run: >
           semgrep scan --config auto --error
           --exclude-rule generic.secrets.security.detected-generic-secret
           --exclude-rule trailofbits.python.pickles-in-pytorch.pickles-in-pytorch
           --exclude inspector/benchmarks
           --exclude benchmarks/external
+          --exclude reports/defy27_winning_strategy_audit/evidence
+          --exclude reports/mission_4_1/evidence
         continue-on-error: false
 
   codeql:
