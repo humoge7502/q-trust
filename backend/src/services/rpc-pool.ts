@@ -98,7 +98,24 @@ async function withFailover<T>(run: (url: string) => Promise<T>): Promise<T> {
       updateHealthGauge();
     }
   }
-  throw lastError ?? new Error(`No RPC endpoints available (${endpoints.map((e) => e.url).join(", ")})`);
+  throw lastError ?? new Error(`No RPC endpoints available (${describeEndpoints(endpoints.map((e) => e.url))})`);
+}
+
+/**
+ * Endpoint list for diagnostics. Host only: RPC URLs routinely carry the
+ * provider key in their path or query, and error text reaches logs and error
+ * reports.
+ */
+export function describeEndpoints(urls: string[]): string {
+  return urls
+    .map((url) => {
+      try {
+        return new URL(url).host || "invalid-url";
+      } catch {
+        return "invalid-url";
+      }
+    })
+    .join(", ");
 }
 
 const SYNC_PASSTHROUGH_METHODS = new Set([

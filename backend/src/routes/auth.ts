@@ -33,7 +33,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     // presented static key is fingerprinted (sha256 prefix — the raw key is
     // never persisted).
     const key = typeof provided === "string" && provided ? provided : "dev";
-    const session = await createSession(key);
+    // A session inherits the issuing key's organisation binding, so minting
+    // one never widens a tenant key to operator scope.
+    const session = await createSession(key, request.operatorAuth?.org);
     if (!session) {
       // Production without a ready Redis. Mapped to a typed 503 (not 500) so
       // operators can distinguish "no sessions right now" from a bug; the

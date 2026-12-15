@@ -69,7 +69,8 @@ it without adding a fourth commitment:
 
 1. **Trustless public verifier** (delta A) — now explicitly includes the
    strategy's "judge verifies it themselves": public RPC read, offline verify,
-   tamper → one red check, backend stopped.
+   tamper → one red check, backend stopped — plus the contract-side gate read
+   (`verifyAsset(assetId)` → `exists, active, orgDid`) on a real anchored asset.
 2. **Green dependency audit** (delta B) — unchanged; threshold stays `high`.
    (Frontend lockfile already remediated locally to 0 high / 0 critical in the
    PR #186 stack; the onsite claim stands only for what is merged and green.)
@@ -84,9 +85,10 @@ and a revert-or-claim decision at hour 13.
 
 ## 5. Still user-owned (not code; unchanged by this reconciliation)
 
-- Heap Heap Hurray subscription + confirmation email; Adaption signup
-  (1,250 credits); team of 4–6 registered on Unstop. Deadline **15 Dec 2026
-  23:59 IST — submit by 14 Dec.**
+- Team of 4–6 registered on Unstop and **every member checked in** at
+  checkin.daocommunity.in (BharatLiquid, Heap Heap Hurray with the
+  confirmation email, Adaption signup with 1,250 credits). Deadline
+  **24 Dec 2026 23:59 IST (extended) — submit by 22 Dec.**
 - Working Vercel token (`VERCEL_TOKEN` secret currently dead) → promotes
   `/passport`, `/pqc-lab`, `/ledger` from 404 to live; then re-run
   `scripts/verify_live_routes.mjs`.

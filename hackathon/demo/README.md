@@ -50,6 +50,18 @@ bash scripts/clean_clone_check.sh .          # from the repository root
 If your numbers differ from these, the estate or the scanner changed — say so in
 the pull request rather than editing the numbers here.
 
+## Optional: the live on-chain read (needs network)
+
+```bash
+python prove_composability.py   # reads the deployed AssetRegistry on Base Sepolia
+```
+
+Calls `assetCount()`, then `getAllAssetIds(0, count)` and `verifyAsset(assetId)`
+for every anchored asset with the same calldata a Solidity consumer emits.
+Expected (verified 2026-12-14): **4/4 anchored assets return exists=true,
+active=true** — the gate condition a lending or listing contract enforces.
+No API key, no account, no permission from the issuer.
+
 ## Notes
 
 - `out/passport.key` is a demo issuer key. Never ship it; the public anchor is

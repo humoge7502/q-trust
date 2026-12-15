@@ -14,9 +14,11 @@ This document is also the answer to the question every judge asks:
 
 > "Q-Trust existed before this weekend. What we are building in these 24 hours
 > is three things: a public verifier that reads the live registries directly
-> from Base Sepolia with no backend in the path; a green dependency audit after
-> migrating the wallet stack; and a remediation classifier fine-tuned on the
-> Adaption credits this event gave us. Those are the new commits in this room."
+> from Base Sepolia with no backend in the path — including the exact
+> verifyAsset gate read a consumer contract makes; a green dependency audit
+> after migrating the wallet stack; and a remediation classifier fine-tuned on
+> the Adaption credits this event gave us. Those are the new commits in this
+> room."
 
 That is honest, specific, and verifiable. Every one of the three has a
 definition of done below.
@@ -38,6 +40,14 @@ bundle, checks the Ed25519 signature offline, and renders pass/fail per check.
 **Definition of done:** with the backend stopped, a fresh browser verifies a
 real on-chain attestation and shows five green checks. Tamper one leaf → one
 red check. Screen-record it.
+
+**Contract-side half (the Web3 answer):** call `verifyAsset(assetId)` on the
+live `AssetRegistry` — the exact `(exists, active, orgDid)` condition a
+lending or listing contract enforces — for a real anchored asset and show it
+holding on-chain. All four assets anchored today return `exists=true,
+active=true` (verified 2026-12-14 via a public RPC). One `eth_call`, no
+backend, no key. This turns the composability claim in answer 4 from a
+diagram into a live read a judge can repeat.
 
 **Evidence already available:** `demo/prove_composability.py` proves the read
 path; `demo/run_demo.py` proves the offline verify and tamper path. Join them.

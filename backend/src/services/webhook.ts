@@ -275,7 +275,11 @@ export interface StoredSubscriber {
   url: string;
   secret?: string;
 }
-export type SubscriberResolver = (eventType: string) => Promise<StoredSubscriber[]>;
+/**
+ * `orgDid` is the organisation the event belongs to, so a resolver can keep
+ * dynamic subscriptions to that organisation's own endpoints.
+ */
+export type SubscriberResolver = (eventType: string, orgDid?: string) => Promise<StoredSubscriber[]>;
 
 let subscriberResolver: SubscriberResolver | null = null;
 
@@ -312,17 +316,20 @@ export function setSubscriberResolver(resolver: SubscriberResolver | null): void
   subscriberResolver = resolver;
 }
 
-async function resolveSubscribers(eventType: string): Promise<StoredSubscriber[]> {
+async function resolveSubscribers(eventType: string, orgDid?: string): Promise<StoredSubscriber[]> {
   if (!subscriberResolver) return [];
   try {
-    return await subscriberResolver(eventType);
+    return await subscriberResolver(eventType, orgDid);
   } catch (err) {
     console.warn("Webhook subscriber lookup failed:", err);
     return [];
   }
 }
 
-/** Fan out one event to every configured + subscribed webhook endpoint. */
+/**
+ * Fan out one event to every statically configured endpoint and to the
+ * subscriptions belonging to the event's organisation.
+ */
 export async function fanOut(orgDid: string, type: string, payload: Record<string, unknown>): Promise<void> {
   const staticUrls = (process.env.QTRUST_WEBHOOKS ?? "")
     .split(",")
@@ -330,7 +337,7 @@ export async function fanOut(orgDid: string, type: string, payload: Record<strin
     .filter(Boolean)
     .map((url) => ({ url, secret: staticWebhookSecret() }));
 
-  const subscribed = await resolveSubscribers(type);
+  const subscribed = await resolveSubscribers(type, orgDid);
 
   // Merge both sources, deduping by URL so a target registered twice is not
   // notified twice for one event.

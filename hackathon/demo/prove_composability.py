@@ -7,6 +7,11 @@ falsifiable: it emits the *identical* ABI-encoded calldata that a Solidity
 contract would emit when calling the deployed registry, sends it to a public
 Base Sepolia node, and prints the decoded result.
 
+It also performs the gate read a consumer contract makes: every anchored
+asset's id is fetched with getAllAssetIds, then verifyAsset(assetId) returns
+(exists, active, orgDid) — the exact condition a lending or listing contract
+would require before acting on the attestation.
+
 No API key. No account. No permission from the issuer. If this prints a
 non-zero asset count, then any smart contract on Base can read the same
 value — which is what "composable" means.
@@ -41,6 +46,8 @@ REGISTRIES = {
 SELECTORS = {
     "assetCount()": "0xeafe7a74",
     "domainSeparator()": "0xf698da25",
+    "getAllAssetIds(uint256,uint256)": "0x3aeeaab8",
+    "verifyAsset(bytes32)": "0xfb4c7bdb",
 }
 
 
@@ -65,6 +72,29 @@ def _call(to: str, data: str) -> str:
 
 def _dec_uint(hexstr: str) -> int:
     return int(hexstr, 16) if hexstr and hexstr != "0x" else 0
+
+
+def _words(hexstr: str) -> list[int]:
+    """Split ABI-encoded return data into 32-byte words."""
+    body = (hexstr or "0x")[2:]
+    body = body[: len(body) - len(body) % 64]
+    return [int(body[i : i + 64], 16) for i in range(0, len(body), 64)] if body else []
+
+
+def _dec_bytes32_array(hexstr: str) -> list[str]:
+    """Decode an ABI-encoded bytes32[] return value."""
+    w = _words(hexstr)
+    if len(w) < 2:
+        return []
+    start = w[0] // 32
+    if start + 1 >= len(w):
+        return []
+    n = w[start]
+    return [f"0x{x:064x}" for x in w[start + 1 : start + 1 + n]]
+
+
+def _dec_addr(word: int) -> str:
+    return "0x" + f"{word & ((1 << 160) - 1):040x}"
 
 
 def main() -> int:
@@ -108,6 +138,38 @@ def main() -> int:
     print(f"  data {SELECTORS['assetCount()']}          (assetCount())")
     print("  A Solidity consumer calls this with the same 4 bytes. There is")
     print("  nothing to authorise and nothing to ask us for.")
+
+    print("\n--- the gate read a consumer contract makes: verifyAsset(assetId) ---")
+    gate_ok = 0
+    try:
+        count = _dec_uint(_call(REGISTRIES["AssetRegistry"], SELECTORS["assetCount()"]))
+        # getAllAssetIds(uint256 offset, uint256 limit)
+        ids_call = (
+            SELECTORS["getAllAssetIds(uint256,uint256)"]
+            + f"{0:064x}"
+            + f"{max(count, 1):064x}"
+        )
+        ids = _dec_bytes32_array(_call(REGISTRIES["AssetRegistry"], ids_call))
+        for aid in ids:
+            raw = _call(
+                REGISTRIES["AssetRegistry"],
+                SELECTORS["verifyAsset(bytes32)"] + aid[2:],
+            )
+            w = _words(raw)
+            if len(w) >= 3:
+                exists, active, org = bool(w[0]), bool(w[1]), _dec_addr(w[2])
+                gate_ok += 1 if (exists and active) else 0
+                print(
+                    f"  {aid[:18]}…  exists={str(exists).lower():5s} "
+                    f"active={str(active).lower():5s}  org={org}"
+                )
+        print(f"  {gate_ok}/{len(ids)} anchored assets satisfy the gate (exists && active).")
+        if ids:
+            print("  a gating contract sends the same selector + assetId:")
+            print(f"    {SELECTORS['verifyAsset(bytes32)']} + assetId")
+            print("  require(active) is the whole lending-protocol check. No backend.")
+    except Exception as e:  # noqa: BLE001 - a proof script must not crash a demo
+        print(f"  gate read failed ({type(e).__name__}) — node answered, call did not.")
 
     try:
         ds = _call(REGISTRIES["AssetRegistry"], SELECTORS["domainSeparator()"])

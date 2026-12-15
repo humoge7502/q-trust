@@ -8,15 +8,19 @@ on:
   schedule:
     - cron: '0 6 * * 1'  # Weekly Monday 6am UTC
 
+# Least privilege: read-only at the top level; only the jobs that upload
+# SARIF opt in to security-events: write. pull-requests: write was unused
+# (this workflow never comments on PRs) and has been removed.
 permissions:
   contents: read
-  security-events: write
-  pull-requests: write
 
 jobs:
   pqc-scan:
     name: Post-Quantum Cryptography Scan
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      security-events: write   # upload-sarif
     strategy:
       matrix:
         language: [python, javascript, go, java, rust, csharp]
@@ -26,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -45,7 +49,7 @@ jobs:
 
       - name: Upload SARIF to GitHub Security
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: scan-${{ matrix.language }}.sarif
           category: pqc-${{ matrix.language }}
@@ -71,6 +75,9 @@ jobs:
   network-scan:
     name: TLS/SSH Endpoint Scan
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      security-events: write   # upload-sarif
     # Only run when real targets are configured (repo variable, comma-separated).
     if: github.event_name == 'push' && vars.PQC_SCAN_TARGETS != ''
 
@@ -79,7 +86,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -103,7 +110,7 @@ jobs:
 
       - name: Upload TLS SARIF
         if: always() && hashFiles('tls-sarif/*.sarif') != ''
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: tls-sarif
           category: pqc-tls
@@ -119,7 +126,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -127,7 +134,7 @@ jobs:
         run: pip install -e ./inspector
 
       - name: Download all CBOMs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cbom-*
           merge-multiple: true

@@ -27,12 +27,12 @@ room. The rules do not require a from-scratch build — they require you to buil
 
 **Say this:**
 
-> "Correct — Q-Trust has been in development since late 2025. Eleven registries,
-> 211 contract tests, real datasets, a paper. What we built in these 24 hours is
-> **[name the specific delta: the priority-ranking engine, the offline demo
-> harness, the tamper-proof verification page — whatever you actually did]**. The
-> pre-existing depth is why the 24-hour work could be the interesting part
-> instead of scaffolding."
+> "Correct — Q-Trust has been in development since late 2025. Ten UUPS registries
+> and a governance contract, 243 contract test functions, real datasets, a paper.
+> What we built in these 24 hours is the trustless verifier (in the browser and
+> the live verifyAsset gate read), the green dependency audit, and the Adaption
+> remediation classifier. The pre-existing depth is why the 24-hour work could be
+> the interesting part instead of scaffolding."
 
 **Before the event, write down the delta and rehearse it.** It must be specific,
 true, and ideally demoable. If the delta is thin, make the delta bigger during
@@ -75,7 +75,7 @@ attestation, not per asset — 21 evidence leaves, one root."*
 ### "Your contracts aren't audited. Why should anyone trust them?"
 
 > "They shouldn't, yet — and we say that in the README under 'Reality Check.'
-> There are 211 tests including an adversarial suite and invariant fuzzing, a
+> There are 243 test functions including an adversarial suite and invariant fuzzing, a
 > Halmos symbolic execution gate in CI, and a storage-layout guard. But test
 > coverage is not an audit. Treating it as one is how people lose money."
 

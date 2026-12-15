@@ -104,7 +104,7 @@ one problem.
 The right order:
 
 1. Submit the strong TRK-02 answer set **first**, unmodified.
-2. Then, if time remains before 14 Dec (hard cutoff), add the Adaption sentence to answer 2 —
+2. Then, if time remains before 24 Dec (extended cutoff), add the Adaption sentence to answer 2 —
    one sentence, nothing more.
 3. Treat ElevenLabs as a **Round 2** play. It is judged at the event on a
    working build, not on the written form, so building it in December buys

@@ -1,5 +1,5 @@
 
-import fastify, { type FastifyInstance } from "fastify";
+import fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
@@ -23,9 +23,10 @@ import { registerCertifyRoutes } from "./routes/certify.js";
 import { registerAssuranceRoutes } from "./routes/assurance.js";
 import { registerWebhookRoutes } from "./routes/webhooks.js";
 import { registerAuthRoutes } from "./routes/auth.js";
-import { gracefulShutdown, requireApiKey } from "./middleware/auth.js";
+import { gracefulShutdown, presentedKeyBucket, requireApiKey } from "./middleware/auth.js";
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerMetrics } from "./plugins/metrics.js";
+import { registerAuditLog } from "./plugins/audit.js";
 import { CORS_ORIGINS, CONTRACTS, allContractsConfigured } from "./config.js";
 
 dotenv.config({ quiet: true });
@@ -125,8 +126,11 @@ export async function buildServer(): Promise<FastifyInstance> {
     // every request from the shared tunnel count against the lowest route
     // limit (scan was 30/min): ordinary page reads and health checks could
     // exhaust the scan budget and trigger 429 storms through the tunnel.
-    keyGenerator: (request: { ip: string; url: string }) =>
-      `${request.ip}:${request.url.split("?")[0] ?? request.url}`,
+    // The credential is the third component, so a caller presenting a key is
+    // counted on its own and never starved by (or pooled with) anonymous
+    // traffic from the same address.
+    keyGenerator: (request: FastifyRequest) =>
+      `${request.ip}:${request.url.split("?")[0] ?? request.url}:${presentedKeyBucket(request)}`,
     // Redis is shared across API replicas when explicitly configured. In
     // production a Redis storage error rejects the request rather than silently
     // disabling abuse protection; local development remains available during a
@@ -144,6 +148,7 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   registerSentryHooks(server);
   registerMetrics(server);
+  registerAuditLog(server);
 
   await server.register(swagger, {
     openapi: { info: { title: "Q-Trust API", version: PACKAGE_VERSION, description: "Q-Trust supply-chain verification API." }, servers: [{ url: process.env.QTRUST_PUBLIC_URL ?? "http://localhost:3001" }] },

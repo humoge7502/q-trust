@@ -69,4 +69,6 @@ jobs:
           VERCEL_ORG_ID: team_XLDiYeDD8xouWWnj0eB3jw7d
           VERCEL_PROJECT_ID: prj_jkH3WrmhwJ5PAruIrmSeSQuGzvH6
         run: |
-          npx --yes vercel@latest deploy --prod --yes --token "$VERCEL_ACCESS_TOKEN"
+          # Pinned CLI version (was @latest): a mutable tag would let an
+          # upstream release execute unreviewed code with VERCEL_TOKEN in env.
+          npx --yes vercel@69.1.0 deploy --prod --yes --token "$VERCEL_ACCESS_TOKEN"

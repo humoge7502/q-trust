@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { isValidAddress } from "../config.js";
-import { requireApiKey } from "../middleware/auth.js";
+import { orgScopeViolation, requireApiKey } from "../middleware/auth.js";
 import {
   CertificationPolicyError,
   CertificationRefusedError,
@@ -63,6 +63,12 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
     }
     if (body.evidence_limit !== undefined && !Number.isInteger(body.evidence_limit)) {
       return reply.status(400).send({ error: "evidence_limit must be an integer", code: "invalid_evidence_limit" });
+    }
+    // A tenant key certifies its own organisation only. Unbound operator
+    // keys pass; the scope check never consults the evidence.
+    const scopeError = orgScopeViolation(request.operatorAuth, { address: body.org });
+    if (scopeError) {
+      return reply.status(403).send({ error: scopeError, code: "org_scope_mismatch" });
     }
 
     try {

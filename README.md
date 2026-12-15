@@ -60,7 +60,7 @@ crypto-inspector scan-source . --sarif qtrust.sarif
 | 🎯 **OBJECTIVE** | Migrate a live cryptographic estate before Q-Day — and prove it happened |
 | 🧠 **INTEL** | CBOM scanning → NIST & CNSA 2.0 scoring → GNN migration planning → attestation on Base L2 |
 | 💣 **BOSS FIGHT** | Cryptographic amnesia — you can't migrate what you can't see |
-| 🏆 **LOOT** | 11 UUPS registries on Base L2 · tamper-proof attestation flows · a plan a CISO can sign |
+| 🏆 **LOOT** | 10 UUPS registries + governance on Base L2 · tamper-proof attestation flows · a plan a CISO can sign |
 | 🎮 **DIFFICULTY** | ★★★★★ · the threat has a countdown clock |
 
 <br/>
@@ -80,15 +80,15 @@ crypto-inspector scan-source . --sarif qtrust.sarif
 <a href="https://github.com/humoge7502/q-trust/actions/workflows/security.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/security.yml?style=flat-square&label=SECURITY&color=%239333EA" alt="Security"/></a>
 <a href="https://github.com/humoge7502/q-trust/actions/workflows/halmos.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/halmos.yml?style=flat-square&label=HALMOS%20SYMBOLIC&color=%236366F1" alt="Halmos"/></a>
 <a href="https://github.com/humoge7502/q-trust/actions/workflows/publish-docker.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/publish-docker.yml?style=flat-square&label=DOCKER&logo=docker&logoColor=white&color=%232496ED" alt="Docker"/></a>
-<a href="https://github.com/humoge7502/q-trust/actions/workflows/publish-pypi.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/publish-pypi.yml?style=flat-square&label=PYPI&logo=pypi&logoColor=white&color=%236776AB" alt="PyPI"/></a>
+<a href="https://github.com/humoge7502/q-trust/actions/workflows/publish-pypi.yml"><img src="https://img.shields.io/github/actions/workflow/status/humoge7502/q-trust/publish-pypi.yml?style=flat-square&label=PYPI&logo=pypi&logoColor=white&color=%233776AB" alt="PyPI"/></a>
 <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square" alt="PRs Welcome"/></a>
 
 </div>
 
 <div align="center">
 
-<!-- Packages are live on PyPI (v2.2.0, published 2026-09-20 via
-     publish-pypi.yml). -->
+<!-- Packages are live on PyPI (qtrust-inspector 2.2.1, qtrust-sdk 2.3.1,
+     published 2026-12-14 via publish-pypi.yml). -->
 <a href="https://pypi.org/project/qtrust-inspector/"><img src="https://img.shields.io/pypi/v/qtrust-inspector?style=flat-square&logo=pypi&logoColor=white&label=PyPI%20%7C%20qtrust-inspector" alt="PyPI qtrust-inspector"/></a>
 <a href="https://pypi.org/project/qtrust-sdk/"><img src="https://img.shields.io/pypi/v/qtrust-sdk?style=flat-square&logo=pypi&logoColor=white&label=PyPI%20%7C%20qtrust-sdk" alt="PyPI qtrust-sdk"/></a>
 <a href="https://huggingface.co/spaces/KRISHNAPURI/q-trust-scanner"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Try%20it-live%20demo-yellow?style=flat-square" alt="Live demo"/></a>
@@ -116,7 +116,7 @@ crypto-inspector scan-source . --sarif qtrust.sarif
 
 <br/>
 
-| ⛓ **8**<br>UUPS registries live on Base Sepolia (11 built) | 🔎 **10**<br>scanner modules | 🧠 **1.0000**<br>outcome-optimal migration plans (42-estate LOO, p=1.7e-08) | 🧪 **236**<br>contract tests | 🛡 **13**<br>compliance frameworks |
+| ⛓ **8**<br>registries live on Base Sepolia (10 built, each behind a UUPS proxy, plus a timelocked governance contract) | 🔎 **10**<br>scanner modules | 🧠 **1.0000**<br>optimum ratio on simulator-labelled plans (42-estate LOO, p=1.7e-08; ties Smith's rule) | 🧪 **243**<br>contract test functions | 🛡 **13**<br>compliance frameworks |
 |:---:|:---:|:---:|:---:|:---:|
 | EIP-712 gasless · 7-day timelock | TLS · SSH · source · binary | PyTorch Geometric + RL agent | unit · invariant · fuzz · attack | NIST · CNSA 2.0 · FIPS · NIS2 · FISMA · FedRAMP · CMMC |
 
@@ -195,7 +195,7 @@ flowchart TB
     end
 
     subgraph ATTEST["④ ATTEST — Base L2"]
-        chain["11 UUPS registries<br/>EIP-712 gasless · 7-day timelock"]
+        chain["10 UUPS registries + governance<br/>EIP-712 gasless · 7-day timelock"]
     end
 
     SCAN -->|"CycloneDX 1.7 CBOM"| SCORE
@@ -257,7 +257,7 @@ cd sdk && python -m qtrust.bundle ../hackathon/demo/out/bundle.json   # exit 0 =
 <a href="#-measured-results"><img src="assets/feature-ai.png" width="280" alt="GNN planner"/></a>
 <h4>🧠 Plan</h4>
 <sub><b>GNN priority ranking + RL sequencing</b><br/><br/>
-Out-of-sample on 42 real host-disjoint estates, the learned ordering attains the quantum-risk-days optimum (ratio 1.0000 vs 1.0473 for the priority formula, Wilcoxon p=1.7e-08); RL agent sequences migrations with cost estimates. Synthetic-scale held-out τ_b is 0.975 (labeled as such).</sub>
+Out-of-sample on 42 host-disjoint estates built from real CBOMs (outcome labels from the simulator), the learned ordering attains the quantum-risk-days optimum (ratio 1.0000 vs 1.0473 for the priority formula, Wilcoxon p=1.7e-08; Smith's rule ties it); RL agent sequences migrations with cost estimates. Synthetic-scale held-out τ_b is 0.975 (labeled as such).</sub>
 </td>
 <td width="33%" align="center" valign="top">
 <a href="#-gpu-accelerated-analytics-optional"><img src="assets/feature-chain.png" width="280" alt="On-chain anchoring"/></a>
@@ -376,7 +376,7 @@ See [docs/CERTIFICATION_AND_ASSURANCE.md](docs/CERTIFICATION_AND_ASSURANCE.md).
 
 | Subsystem | Stack | Role |
 |---|---|---|
-| `contracts/` | Solidity · Foundry | 11 UUPS registries, governance, timelock |
+| `contracts/` | Solidity · Foundry | 10 UUPS registries, governance, timelock |
 | `inspector/` | Python | Multi-language PQC scanner + risk engine |
 | `planner/` | Python · PyTorch Geometric | GNN migration planner + RL agent |
 | `backend/` | TypeScript · Fastify 5 · viem | API, indexer, gasless relayer, webhooks |
@@ -430,7 +430,7 @@ flowchart LR
         rd[("Redis<br/>queues + locks")]
     end
     subgraph chain["Base L2"]
-        reg["11 UUPS registries<br/>+ governance + timelock"]
+        reg["10 UUPS registries<br/>+ governance + timelock"]
     end
     fe --> api
     sdk --> api
@@ -453,7 +453,7 @@ flowchart LR
 
 | Capability | Result | Source |
 |---|---|---|
-| Migration ranking | Kendall **τ 0.9637** vs heuristic optimum (held-out, 3-seed mean ± 0.0002) | [`planner/results/benchmark.json`](planner/results/benchmark.json) |
+| Migration ranking | Kendall **τ 0.9637** vs heuristic optimum (synthetic benchmark, held-out, 3-seed mean ± 0.0002) | [`planner/results/benchmark.json`](planner/results/benchmark.json) |
 | GNN v3 @ scale (synthetic) | 100K graphs · BF16 · per-graph ListMLE — held-out **τ 0.975** | [`planner/results/benchmark_v3.json`](planner/results/benchmark_v3.json) |
 | **GNN v3 + real data (LOO)** | in-dist **τ 0.9710** · **out-of-sample 40-fold LOO** on host-disjoint real TLS CBOMs (280 hosts, re-run 2026-09-02 on the deterministic-kernel harness, 30-epoch fine-tune, folds sharded across **4 A100s**): **τ-b 0.7263** vs doctrine heuristic **0.7450** (Δ **−0.0188**) — **reproduces the doctrine on 38/40** held-out real CBOMs (0 wins / 38 ties / 2 losses, both small heavily-tied n≤8 graphs) · **+0.503 vs random** | [`planner/results/real_cbom_loo_40.json`](planner/results/real_cbom_loo_40.json) · in-sample suite [`benchmark_real_v3.json`](planner/results/benchmark_real_v3.json) |
 | **GNN v3 + real data (42-fold LOO)** | Same protocol, re-run 2026-09-18 on the **42-CBOM / 277-host disjoint corpus** (30-epoch fine-tune, 2 A100 shards): **τ-b 0.7168** vs doctrine heuristic **0.7210** (Δ **−0.0042**, medians identical 0.7237) — **0 wins / 41 ties / 1 loss**, model top-10 **1.0** on every fold · **+0.687 vs random (0.0301)** | [`planner/results/real_cbom_loo_42.json`](planner/results/real_cbom_loo_42.json) |
@@ -461,7 +461,7 @@ flowchart LR
 | Code discovery model | CodeBERTa v4 fine-tuned on **17,171 real code files / 58 sources** incl. SolidiFI/SmartBugs/EIPs/WebAuthn blockchain contracts (seed-pinned, deterministic) — clean repo-disjoint held-out (**0 % train overlap**): **F1 0.9205** on the de-duplicated digest eval (canonical result E-CANON-V4-DET-2026-10-26 — see [`reports/mission_3/metric-registry.json`](reports/mission_3/metric-registry.json); 1,779 files; P 0.9264 / R 0.9146, gate 0.50) and **0.9235** native at gate 0.50 (2,566 files; selection split, not the headline), beating the TF-IDF+LogReg baseline (0.6675) by +0.25 F1. The legacy v1 0.9395 row is retained as a record, but `audit_eval_leakage.py` shows 87.6 % of that eval set was paths v1 trained on (E-14/E-15/E-16) | [`training_report_v4.json`](qtrust_ai/artifacts/training_report_v4.json) · [`eval_dedup_v4.json`](qtrust_ai/artifacts/eval_dedup_v4.json) · [`ensemble_scores_v4_pinned.json`](qtrust_ai/artifacts/ensemble_scores_v4_pinned.json) |
 | Real-data corpus | **13,973** real code files (incl. SolidiFI/SmartBugs/EIPs/WebAuthn) · **277** live TLS hosts · **401** NVD CVEs · **54** real liboqs timing trace sets | [`scripts/build_real_datasets.py`](scripts/build_real_datasets.py) + [`scripts/expand_real_corpus.py`](scripts/expand_real_corpus.py) |
 | API throughput | **147.8 req/s** @ 100 VUs · p95 **11.3 ms** (anvil, 24-core / A100) | [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
-| Contract tests | **236** — unit + invariant (1000 runs) + fuzz + attack | [`CHANGELOG.md`](CHANGELOG.md) |
+| Contract tests | **243** test functions in [`contracts/test`](contracts/test) — unit + invariant (1000 runs) + fuzz + attack; the count is recomputed by `scripts/verify_metric_consistency.py` | [`contracts/test`](contracts/test) |
 | Scanner coverage | **12+** source languages · **10+** manifest formats | [`inspector/`](inspector/) |
 | Side-channel detector | **54/54 clean traces → VERIFIED/LOW_RISK (0 false alarms)** · **51/54 leak-injected → HIGH_RISK** (3 misses, all low-sample keygen ops) — trained on 54 real liboqs trace sets (PQC + RSA/ECC baselines), loss 0.178→0.080, calibration anchors 0.000/1.000 | [`inspector/side_channel_model_real.pt`](inspector/) · `scripts/train_real_side_channel.py` |
 | Crypto discovery head-to-head | CryptoAPI-Bench: usage recall **164/187 = 0.877**, file-level misuse precision **0.932** · ApacheCryptoAPI-Bench (71/121 mapped): **R 0.971 / P 0.532 / F1 0.688** — usage discovery, not misuse detection; no superiority claim over misuse SOTA | [`benchmarks/external/HEAD-TO-HEAD.md`](benchmarks/external/HEAD-TO-HEAD.md) |
@@ -594,7 +594,7 @@ Ed25519 proof. Expiry, tampering and policy refusals are first-class outcomes.
 <br/>
 
 ```bash
-# Contracts (Foundry — 236 tests incl. invariant + fuzz + attack)
+# Contracts (Foundry — 243 test functions incl. invariant + fuzz + attack)
 cd contracts && forge test
 
 # Planner (PyTorch Geometric)
@@ -638,10 +638,10 @@ print(score.risk_level, score.overall_risk_score)
 <a name="onchain"></a>
 ## ⛓ On-Chain Layer (Base L2)
 
-Eleven UUPS-upgradeable registries behind a **7-day timelock**, with **EIP-712 gasless submission** paths for all write types. Design decisions are recorded as [ADRs](docs/adr/).
+Ten UUPS-upgradeable registries behind a **7-day timelock**, governed through a separate governance contract, with **EIP-712 gasless submission** paths for all write types. Design decisions are recorded as [ADRs](docs/adr/).
 
 <details>
-<summary><b>📋 The 11 registries</b></summary>
+<summary><b>📋 The 10 registries and the governance contract</b></summary>
 <br/>
 
 | Contract | Purpose |
@@ -685,14 +685,14 @@ Exposed via REST (`/v1/gpu/*`) and surfaced in the dashboard's **Side Channel** 
 <a name="ecosystem"></a>
 ## 🧩 Ecosystem & Packages
 
-Q-Trust ships as an installable repo plus two published PyPI packages. Both are live — `qtrust-inspector` **2.2.0** and `qtrust-sdk` **2.3.0**, re-checked against the PyPI API on 2026-12-11 — so `pip install` is enough to use the scanner or the SDK. Clone the monorepo when you want to change Q-Trust itself; the backend and planner services run as containers, and the full protocol lives on the docs site. Take the piece you need:
+Q-Trust ships as an installable repo plus two published PyPI packages. Both are live — `qtrust-inspector` **2.2.1** and `qtrust-sdk` **2.3.1**, re-checked against the PyPI API on 2026-12-14 — so `pip install` is enough to use the scanner or the SDK. Clone the monorepo when you want to change Q-Trust itself; the backend and planner services run as containers, and the full protocol lives on the docs site. Take the piece you need:
 
 **🐍 `qtrust-sdk` — the Python client: on-chain CBOM registration, gasless attestations, risk & compliance engines, W3C VCs + DIDs**
 
 ```bash
-# Published on PyPI (or install from the monorepo)
-git clone https://github.com/humoge7502/q-trust && cd q-trust
-pip install -e ./sdk
+pip install qtrust-sdk
+# or, from a monorepo checkout:
+# git clone https://github.com/humoge7502/q-trust && cd q-trust && pip install -e ./sdk
 ```
 
 ```python
@@ -716,9 +716,9 @@ asset_id, cid = client.register_cbom(cbom)   # → on-chain attestation + IPFS C
 **🔎 `qtrust-inspector` — the `crypto-inspector` CLI: all 10 scanner modules, one command**
 
 ```bash
-# Published on PyPI as qtrust-inspector (or install from the monorepo)
-git clone https://github.com/humoge7502/q-trust && cd q-trust/inspector
-pip install -e .
+pip install qtrust-inspector
+# or, from a monorepo checkout:
+# git clone https://github.com/humoge7502/q-trust && cd q-trust/inspector && pip install -e .
 ```
 
 ```bash
@@ -727,8 +727,8 @@ crypto-inspector scan example.com --risk --compliance nist,cnsa
 
 | Package | What it does | PyPI | Docs |
 |---|---|---|---|
-| `qtrust-sdk` | Python client — CBOM registration, EIP-712 gasless signing, risk & compliance engines, W3C VCs + DIDs | [2.3.0](https://pypi.org/project/qtrust-sdk/) | [sdk/README.md](sdk/README.md) |
-| `qtrust-inspector` | `crypto-inspector` CLI — 10 scanner modules → risk report, CycloneDX 1.7 CBOM, SARIF 2.1 | [2.2.0](https://pypi.org/project/qtrust-inspector/) | [inspector/README.md](inspector/README.md) |
+| `qtrust-sdk` | Python client — CBOM registration, EIP-712 gasless signing, risk & compliance engines, W3C VCs + DIDs | [2.3.1](https://pypi.org/project/qtrust-sdk/) | [sdk/README.md](sdk/README.md) |
+| `qtrust-inspector` | `crypto-inspector` CLI — 10 scanner modules → risk report, CycloneDX 1.7 CBOM, SARIF 2.1 | [2.2.1](https://pypi.org/project/qtrust-inspector/) | [inspector/README.md](inspector/README.md) |
 | Docker images | Fastify API + relayer and GNN planner microservices — `ghcr.io/humoge7502/qtrust-backend` · `qtrust-planner` | GHCR — built by [publish-docker.yml](.github/workflows/publish-docker.yml) on `vX` tags | [docker-compose.yml](docker-compose.yml) |
 | Docs site | Whitepaper, ADRs, deployment guides, runbooks, performance methodology | — | [humoge7502.github.io/q-trust](https://humoge7502.github.io/q-trust) |
 
@@ -748,11 +748,11 @@ gantt
     axisFormat %b %Y
 
     section Landed
-    11 registries + 236 tests        :done, 2025-11, 2026-02
+    Registries, governance, tests    :done, 2025-11, 2026-02
     v2.0 scanner (10 modules)        :done, 2026-02, 2026-05
     GNN planner (synthetic τ 0.975)    :done, 2026-03, 2026-06
     7 CI pipelines + docs site       :done, 2026-05, 2026-07
-    Base Sepolia deployment (8/11)   :done, 2026-08, 2026-10
+    Base Sepolia deployment (8/10)   :done, 2026-08, 2026-10
 
     section In flight
     External security audit          :active, 2026-10, 2026-12
@@ -768,7 +768,7 @@ gantt
 | ✅ | v2.0 — 10-module scanner, 13 compliance frameworks, CycloneDX 1.7 + SARIF 2.1 |
 | ✅ | GNN planner (synthetic τ 0.975; real-estate optimum E-09) + RL migration agent |
 | ✅ | Bank pilot end-to-end demo (`pilot/`) |
-| ✅ | Base Sepolia deployment (8 of 11 registries live; 4 assets anchored) + public verification page at `/v` |
+| ✅ | Base Sepolia deployment (8 of 10 registries live; 4 assets anchored) + public verification page at `/v` |
 | 🔄 | Independent security audit |
 | ⬜ | Multi-chain anchoring beyond Base |
 | ⬜ | ZK compliance proofs (private attestations) |
@@ -781,7 +781,7 @@ gantt
 Read this before trusting the stack with anything real:
 
 - **No independent audit** — contracts have never been reviewed by an external firm; treat them as reference implementations.
-- **Testnet deployment only** — 8 of the 11 UUPS registries are live on Base Sepolia (chain 84532), verified 2026-12-11 (all return bytecode; `assetCount()` = 4). Not deployed to mainnet; local-anvil addresses in `.env.example` are for development only.
+- **Testnet deployment only** — 8 of the 10 UUPS registries are live on Base Sepolia (chain 84532), verified 2026-12-11 (all return bytecode; `assetCount()` = 4). Not deployed to mainnet; local-anvil addresses in `.env.example` are for development only.
 - **Relayer trust** — all gasless writes flow through a backend-held key; the timelock controller is currently administered by the deployer EOA.
 
 Found a security issue? Follow the [responsible-disclosure policy](SECURITY.md) — SLA: critical **48 h** / high **72 h**.
@@ -815,11 +815,11 @@ Found a security issue? Follow the [responsible-disclosure policy](SECURITY.md) 
 ---
 
 <a name="factory"></a>
-## 🏭 ML Factory — World's Best Labeled Dataset for Migration Decisions
+## 🏭 ML Factory — Labelled Data Pipeline for Migration Decisions
 
-> **Stop thinking "How do I train my GNN on more data?" → Start thinking "How do I build the world's best labeled dataset?"**
+> **Stop thinking "How do I train my GNN on more data?" → Start thinking "How do I build a trustworthy labeled dataset?"**
 
-Q-Trust v3.0 implements the full **64-section ML strategy** (`README_FACTORY.md`, `qtrust/`):
+Q-Trust's **64-section ML strategy** is laid out in `README_FACTORY.md` and `qtrust/`. Each item below names the module that exists for it. This is a plan with code behind parts of it, not a completed programme — see [PROJECT_SCORECARD.md](PROJECT_SCORECARD.md) for what has been measured:
 
 ```
                          Q-TRUST ML
@@ -834,9 +834,9 @@ Q-Trust v3.0 implements the full **64-section ML strategy** (`README_FACTORY.md`
 
 * **Data:** `qtrust_data/raw → bronze → silver → gold → splits` (GitHub/packages/CodeQL/Semgrep/AST/runtime → weak labeling → human gold 7 dims: algorithm/primitive/role/location/reachability/sensitivity/criticality) — DVC versioned, hash-anchored → Merkle → on-chain (`qtrust/data/lineage.py:16`).
 * **Labeling:** Weak LFs → training, gold → validation (never mix, `qtrust/labeling/weak.py:76`), active learning uncertain → human → retrain (`qtrust/labeling/active_learning.py:27`).
-* **Anti-circular:** Risk NOT trained on own risk formula (`qtrust/models/risk/model.py:10`) — expert pairwise preferences `QTrust-RiskBench` (100k assets, 1M comparisons, §12) → LambdaMART/GNN → Kendall τ vs experts, not heuristic.
+* **Anti-circular:** Risk NOT trained on own risk formula (`qtrust/models/risk/model.py:10`) — designed for expert pairwise preferences (`QTrust-RiskBench` schema, §12) → LambdaMART/GNN → Kendall τ vs experts, not heuristic. **Not yet collected:** the only preference data in the repo is a labelled synthetic demo (`qtrust_data/gold/riskbench-v1`, 10,000 pairs), not human annotation.
 * **Progressive GNN:** synthetic → open-source → real → expert → temporal (`qtrust/models/graph/model.py:25`), Temporal predicts future crypto debt (§46, `qtrust/models/temporal/model.py:18`).
-* **Benchmarks:** 5 levels (§31, `qtrust/benchmarks/`): synthetic (heuristic allowed), open-source (unseen repos), expert (pairwise), temporal (2026), adversarial (obfuscation §40) + migration outcomes (git-history mining §17). Report `Critical Recall 98.4% | NDCG@50 94.8%` not "Accuracy 97%" (`qtrust/evaluation/metrics.py:33`).
+* **Benchmarks:** 5 levels (§31, `qtrust/benchmarks/`): synthetic (heuristic allowed), open-source (unseen repos), expert (pairwise), temporal (2026), adversarial (obfuscation §40) + migration outcomes (git-history mining §17). Report ranking metrics with their sample sizes (critical recall, NDCG@50), not "Accuracy 97%" (`qtrust/evaluation/metrics.py:33`). The figures in `qtrust_bench/README.md` are targets to reach, not measurements.
 * **What-If Engine** (`qtrust/models/what_if.py:13`): "If I replace RSA-2048 with ML-DSA-65 → Risk 87→12, Cost 43h, Failure 8.2% → Recommended? 94%".
 * **MLOps:** Versioned `risk-v3.2 + dataset hash` → Merkle → chain (`qtrust/mlops/registry.py:29`), shadow mode `rule→prod, ML→shadow 30-60d` (§53), gates `Critical Recall≥97%, ECE≤0.05` (`qtrust/mlops/registry.py:36`).
 
@@ -847,9 +847,9 @@ python scripts/train_factory.py --phase all
 python -m qtrust.evaluation.run_all --splits qtrust_data/splits --out qtrust_bench/evaluation/report.json
 ```
 
-**Competitive edge vs SandboxAQ/IBM/PQShield:** Q-Trust is the only platform with host-disjoint real TLS CBOMs (277 hosts, 42 CBOMs), source-disjoint code corpus (17k files incl. blockchain contracts, 13+ langs), **F1 0.9205** clean code detector (0 % train/eval path overlap), doctrine-labeled ranking (the expert pairwise-label loop is the open roadmap item, not a shipped claim), LayerNorm GNN **τ 0.97 on the synthetic-scale suite** (real-estate LOO τ-b 0.7263 — a tie with the doctrine heuristic), side-channel detector on real liboqs traces, and closed-loop twin feeding outcomes back to training (§48). Dataset > architecture.
+**What exists today (not a comparison with other vendors):** TLS inventories from 277 public endpoints (42 host-disjoint CBOMs), a source-disjoint code corpus (17,171 files from 58 sources), **F1 0.9205** clean code detector (0 % train/eval path overlap), doctrine-labeled ranking (the expert pairwise-label loop is the open roadmap item, not a shipped claim), LayerNorm GNN **τ 0.97 on the synthetic-scale suite** (real-estate LOO τ-b 0.7263 — a tie with the doctrine heuristic), side-channel detector on real liboqs traces, and closed-loop twin feeding outcomes back to training (§48). Dataset > architecture.
 
-See `qtrust/README.md` and `docs/STRATEGIC_FACTORY.md` for full 64-point roadmap.
+See `qtrust/README.md` and `README_FACTORY.md` for the full 64-section plan and its status.
 
 ---
 

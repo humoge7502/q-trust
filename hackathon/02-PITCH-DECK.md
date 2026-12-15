@@ -95,7 +95,7 @@ not a report, a seal."
    TLS · SSH      quantum        GNN + RL       Merkle root
    source ×15     exposure       sequencing     Ed25519
    manifests      + priority     + cost         Base L2
-   binaries       NIST · CNSA    roadmap        11 registries
+   binaries       NIST · CNSA    roadmap        10 registries
    configs        13 frameworks                 gasless EIP-712
         │
         └──▶ CycloneDX 1.7 CBOM · SARIF 2.1 · offline-verifiable bundle
@@ -104,9 +104,9 @@ not a report, a seal."
 **Speaker:** "Six independently deployable subsystems, all shipped. The scanner
 handles fifteen languages and ten manifest formats, and evaluates thirteen
 compliance frameworks — 59 rules — not the seven we originally claimed. The planner is a real
-PyTorch Geometric model. The on-chain layer is eleven UUPS registries in the
+PyTorch Geometric model. The on-chain layer is ten UUPS registries and a governance contract in the
 codebase — eight already deployed and verifiable on Base Sepolia — behind a
-seven-day timelock, with two hundred and eleven contract tests."
+seven-day timelock, with two hundred and twenty-seven contract test functions."
 
 *If asked why only eight are live:* "The remaining three are the governance
 contract and two registries that only matter once an issuer is accredited.
@@ -130,6 +130,10 @@ bytecode. The eight that hold data are all live."
 > A database cannot be read by a smart contract.
 > That is the difference between a report and a primitive.
 
+**Live evidence (checkable in ten seconds):** `verifyAsset(assetId)` on the
+deployed `AssetRegistry` returns `exists=true, active=true` for all four
+anchored assets — the exact read a gating contract makes, no backend, no key.
+
 **Speaker:** "If you take one thing from this pitch, take this. We are not
 'putting a hash on a chain' for the badge. Revocation is the killer: if a key
 gets compromised and we revoke the attestation, the issuer must not be able to
@@ -142,11 +146,11 @@ read it and price it. A Postgres row can't do either."
 
 | Metric | Number |
 |---|---|
-| Contract tests | **211** — unit, invariant, fuzz, adversarial |
+| Contract tests | **243** test functions — unit, invariant, fuzz, adversarial |
 | Real TLS hosts scanned → estates | **277** → **42** host-disjoint CBOMs |
 | Real code corpus | **17,171** files, 58 sources |
 | Code detector, clean held-out | **F1 0.9205** (0% train overlap) |
-| Compliance frameworks | **7** (NIST, CNSA 2.0, FIPS, NIS2, FISMA, FedRAMP, CMMC) |
+| Compliance frameworks | **13** (NIST, CNSA 2.0, FIPS 140-3, PCI DSS 4.0, NIS2, DORA, HIPAA, FISMA, FedRAMP, CMMC, BSI, NCSC, ASD ISM) — 59 rules |
 | API throughput | **147.8 req/s**, p95 **11.3 ms** |
 | Deployed | Base Sepolia (84532) + Vercel |
 
@@ -279,7 +283,8 @@ Break the bundle. Then decide."
 will otherwise ask and the question is not hostile if you answer first:
 
 > "Q-Trust predates this weekend. In these 24 hours we built three things: a
-> verifier that reads the live registries with no backend in the path, a green
+> verifier that reads the live registries with no backend in the path —
+> including the exact verifyAsset gate read a consumer contract makes — a green
 > dependency audit after migrating the wallet stack, and a remediation model
 > fine-tuned on the Adaption credits this event gave us."
 
@@ -292,7 +297,7 @@ audit output." That answer wins more trust than the claim.
 ## Appendix slides (hold, don't present)
 
 - **A1** — Architecture: six subsystems, data flow, trust boundaries
-- **A2** — The 11 registries and what each anchors
+- **A2** — The 10 registries and what each anchors
 - **A3** — Evaluation methodology: why τ-b, why the tie is published
 - **A4** — Competitive matrix vs SandboxAQ / IBM QSMO / CBOMkit
 - **A5** — Regulatory mapping: OMB M-26-15 clause → capability

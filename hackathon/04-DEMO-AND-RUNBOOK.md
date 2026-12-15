@@ -7,7 +7,7 @@
 ## Setup (do this before you're called, not while you're being watched)
 
 ```bash
-cd qtrust/hackathon/demo
+cd q-trust/hackathon/demo
 pip install -e ../../inspector -e ../../sdk   # two separate installs; pip rejects a bare path+extras
 python build_estate.py          # regenerate the estate (fresh certs, fresh dates)
 python run_demo.py --open       # warm run — verify it works, leave browser open
@@ -135,6 +135,19 @@ Do **not** claim the on-chain revocation path was exercised live unless it was.
 If pushed, open the registry on Basescan: the deployed code and the current
 revocation roots are public on-chain values, which is the evidence that matters
 — but check the page before you promise what it shows.
+
+### If a judge asks "can a contract actually read it?" (30s, needs wifi)
+
+Run `python prove_composability.py`. It calls `assetCount()` and the gate read
+`verifyAsset(assetId)` on the live `AssetRegistry` with public RPC calldata —
+the same bytes a Solidity consumer would emit.
+
+> "Four assets anchored, and every one returns exists and active. That is the
+> exact condition a lending contract would require before it extends credit.
+> No backend, no key, no permission from us."
+
+If wifi is down, do not fake it: show the recorded output or say the read is
+in `demo/prove_composability.py`, and let the offline floor stand.
 
 ### 4:05 — Open the certificate (30s)
 

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { Redis } from "ioredis";
 import { operatorSessionTtlSeconds } from "../config.js";
+import { bindingLabel, parseOrgBinding, type OrgBinding } from "./org-binding.js";
 
 /**
  * Server-side operator session tokens.
@@ -138,6 +139,8 @@ function getRedis(): Redis | null {
 
 interface MemorySession {
   keyFingerprint: string;
+  /** Organisation binding of the issuing key, when it is a tenant key. */
+  org?: OrgBinding;
   issuedAt: string;
   /** Epoch ms after which the session is dead (sliding — refreshed on use). */
   expiresAt: number;
@@ -146,9 +149,10 @@ interface MemorySession {
 const memorySessions = new Map<string, MemorySession>();
 const memoryIndex = new Map<string, Set<string>>();
 
-function memorySet(tokenHash: string, fingerprint: string, ttlSeconds: number): void {
+function memorySet(tokenHash: string, fingerprint: string, ttlSeconds: number, org?: OrgBinding): void {
   memorySessions.set(tokenHash, {
     keyFingerprint: fingerprint,
+    ...(org ? { org } : {}),
     issuedAt: new Date().toISOString(),
     expiresAt: Date.now() + ttlSeconds * 1000,
   });
@@ -182,7 +186,7 @@ function memoryValidate(tokenHash: string): { keyFingerprint: string } | null {
   }
   // Sliding window — the same refresh the Redis path performs.
   entry.expiresAt = Date.now() + operatorSessionTtlSeconds() * 1000;
-  return { keyFingerprint: entry.keyFingerprint };
+  return { keyFingerprint: entry.keyFingerprint, ...(entry.org ? { org: entry.org } : {}) };
 }
 
 function memoryRevoke(tokenHash: string): boolean {
@@ -202,12 +206,18 @@ function memoryRevokeForKey(fingerprint: string): number {
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
-function parseStoredSession(raw: string): { keyFingerprint: string } | null {
+function parseStoredSession(raw: string): { keyFingerprint: string; org?: OrgBinding } | null {
   try {
-    const parsed = JSON.parse(raw) as { keyFingerprint?: unknown };
-    return typeof parsed?.keyFingerprint === "string" && parsed.keyFingerprint
-      ? { keyFingerprint: parsed.keyFingerprint }
-      : null;
+    const parsed = JSON.parse(raw) as { keyFingerprint?: unknown; org?: unknown };
+    if (typeof parsed?.keyFingerprint !== "string" || !parsed.keyFingerprint) {
+      return null;
+    }
+    // Records written before tenant keys existed carry no binding.
+    if (parsed.org === undefined) return { keyFingerprint: parsed.keyFingerprint };
+    // A stored binding that no longer parses is a corrupt record, not an
+    // unbound session: accepting it would widen a tenant token to operator scope.
+    const org = parseOrgBinding(parsed.org);
+    return org ? { keyFingerprint: parsed.keyFingerprint, org } : null;
   } catch {
     return null;
   }
@@ -225,9 +235,13 @@ function isoIn(seconds: number): string {
  * without a ready Redis: silently issuing process-local sessions in a
  * multi-replica deployment would create auth that works on one replica and
  * 401s on the next. Callers map null to 503 session_unavailable.
+ *
+ * A tenant key's organisation binding travels with the session, so a token
+ * minted from one is scoped exactly like the key that minted it.
  */
 export async function createSession(
   key: string,
+  org?: OrgBinding,
 ): Promise<{ token: string; expiresAt: string; ttlSeconds: number } | null> {
   const ttl = operatorSessionTtlSeconds();
   const fingerprint = keyFingerprint(key);
@@ -247,6 +261,7 @@ export async function createSession(
   const payload = JSON.stringify({
     keyFingerprint: fingerprint,
     issuedAt: new Date().toISOString(),
+    ...(org ? { org: bindingLabel(org) } : {}),
   });
 
   if (redisReady) {
@@ -269,7 +284,7 @@ export async function createSession(
     }
   }
 
-  memorySet(tokenHash, fingerprint, ttl);
+  memorySet(tokenHash, fingerprint, ttl, org);
   return { token, expiresAt: isoIn(ttl), ttlSeconds: ttl };
 }
 
@@ -279,7 +294,9 @@ export async function createSession(
  * on a miss, an expired token, or an unusable store, returns null. The raw
  * token is hashed before lookup — the store never sees it.
  */
-export async function validateSession(token: string): Promise<{ keyFingerprint: string } | null> {
+export async function validateSession(
+  token: string,
+): Promise<{ keyFingerprint: string; org?: OrgBinding } | null> {
   if (!token) return null;
   const tokenHash = sha256Hex(token);
   const redis = getRedis();
@@ -301,7 +318,7 @@ export async function validateSession(token: string): Promise<{ keyFingerprint: 
       const ttl = operatorSessionTtlSeconds();
       await redis!.expire(TOKEN_PREFIX + tokenHash, ttl);
       await redis!.expire(INDEX_PREFIX + parsed.keyFingerprint, ttl + 60);
-      return { keyFingerprint: parsed.keyFingerprint };
+      return parsed;
     } catch {
       if (isProduction()) {
         // An unusable store in production means no provable session —

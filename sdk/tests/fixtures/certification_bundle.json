@@ -1,6 +1,6 @@
 {
   "schema": "qtrust.certification.v1",
-  "bundle_id": "urn:uuid:967c7166-1f93-51ff-a1ed-bec3947d16bf",
+  "bundle_id": "urn:uuid:1b57a06a-9c3f-50b9-a364-8b7e22487ce2",
   "issued_at": "2026-10-24T12:00:00.000Z",
   "valid_from": "2026-10-24T12:00:00.000Z",
   "valid_until": "2026-11-23T12:00:00.000Z",
@@ -13,14 +13,14 @@
   "policy": {
     "id": "qtrust.certification.default",
     "version": "1.0.0",
-    "description": "Baseline assurance: requires registered assets and no failed audit.",
+    "description": "Baseline assurance: requires registered assets, a published revocation root, and no failed audit.",
     "require_asset_evidence": true,
     "require_audit": false,
     "max_audit_age_days": 365,
     "reject_failed_audit": true,
     "min_verified_migration_ratio": 0,
-    "require_revocation_root": false,
-    "max_validity_days": 365,
+    "require_revocation_root": true,
+    "max_validity_days": 90,
     "default_validity_days": 30
   },
   "claims": {
@@ -130,12 +130,12 @@
     "anchored": true
   },
   "caveats": [],
-  "digest": "sha256:93c2f4273f167d8d3674372864dceb368db3eaf094201fbb7b1d3dab033b93e4",
+  "digest": "sha256:facd63b65fa114d6189bb61a5f14cbae72f8c8ea09db01b3f5ee4cb58e08f25c",
   "proof": {
     "type": "Ed25519Signature2020",
     "created": "2026-10-24T12:00:00.000Z",
     "verificationMethod": "did:key:z6MktULudTtAsAhRegYPiZ6631RV3viv12qd4GQF8z1xB22S#key-1",
     "proofPurpose": "assertionMethod",
-    "proofValue": "c84b741e28cd374795153c5d1b4064e1460c921f66d148bdd814029711075c241ea2a229438a56385c1074a48c890242b292c23108f22459d070ba92a48b190f"
+    "proofValue": "ecd042b167a946e36f0e685100c163cfe865d06230131d72f6324ffff0901886dd8eae8a9a35023c10d39e5f9402f4c146c9eb66d5fe40c1fe0d064ea4551008"
   }
 }

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qtrust-sdk"
-version = "2.3.0"
+version = "2.3.1"
 description = "Q-Trust SDK — Verifiable post-quantum cryptography migration provenance on Base L2."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -48,10 +48,11 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/qtrust/qtrust"
-Documentation = "https://docs.qtrust.dev"
-Repository = "https://github.com/qtrust/qtrust"
-Issues = "https://github.com/qtrust/qtrust/issues"
+Homepage = "https://github.com/humoge7502/q-trust"
+Documentation = "https://humoge7502.github.io/q-trust"
+Repository = "https://github.com/humoge7502/q-trust"
+Issues = "https://github.com/humoge7502/q-trust/issues"
+Changelog = "https://github.com/humoge7502/q-trust/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["qtrust*"]

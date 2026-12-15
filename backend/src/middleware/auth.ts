@@ -1,6 +1,22 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { keyFingerprint, validateSession } from '../services/operator-sessions.js';
+import {
+  operatorOnlyViolation,
+  orgScopeViolation,
+  parseOrgBinding,
+  type OrgBinding,
+} from '../services/org-binding.js';
+
+// Tenant scoping rules live in services/org-binding.ts; re-exported here so
+// routes take authentication and authorisation from one import.
+export {
+  orgScopeViolation,
+  operatorOnlyViolation,
+  bindingAddress,
+  subjectAddress,
+  parseOrgBinding,
+} from '../services/org-binding.js';
 
 /**
  * Constant-time string comparison.
@@ -32,6 +48,13 @@ function safeEquals(a: string, b: string): boolean {
 export interface OperatorAuth {
   type: 'static' | 'session';
   keyFingerprint: string;
+  /**
+   * Present on a tenant credential (QTRUST_API_KEYS entry `key=binding`, or a
+   * session minted from one). Absent on operator keys, which may act for every
+   * organisation. Routes that act for an organisation pass their target to
+   * orgScopeViolation; see services/org-binding.ts for the rules.
+   */
+  org?: OrgBinding;
 }
 
 // Route handlers read request.operatorAuth to learn HOW the caller
@@ -45,15 +68,51 @@ declare module 'fastify' {
 }
 
 const KEY_CACHE_TTL_MS = 30_000;
-let cachedKeys: { keys: string[]; at: number; raw: string | undefined } = {
+interface ConfiguredKey {
+  key: string;
+  org?: OrgBinding;
+}
+let cachedKeys: { keys: ConfiguredKey[]; at: number; raw: string | undefined } = {
   keys: [],
   at: 0,
   raw: undefined,
 };
 
+/**
+ * Parse QTRUST_API_KEYS. Each comma-separated entry is a bare operator key or
+ * `key=binding`, where binding is a 0x organisation address or a DID.
+ *
+ * `=` separates a binding only when something follows it, so base64 keys with
+ * trailing padding keep parsing as bare keys. An entry whose remainder is not
+ * a valid binding is dropped: the key does not authenticate at all. Degrading
+ * it to an unbound operator key would turn a typo in an organisation address
+ * into full access, so the failure is loud instead.
+ */
+function parseConfiguredKeys(raw: string | undefined): ConfiguredKey[] {
+  const keys: ConfiguredKey[] = [];
+  let dropped = 0;
+  for (const entry of (raw ?? '').split(',').map((k) => k.trim()).filter(Boolean)) {
+    const eq = entry.lastIndexOf('=');
+    if (eq === -1 || eq === entry.length - 1) {
+      keys.push({ key: entry });
+      continue;
+    }
+    const org = eq > 0 ? parseOrgBinding(entry.slice(eq + 1)) : null;
+    if (org) keys.push({ key: entry.slice(0, eq), org });
+    else dropped += 1;
+  }
+  if (dropped > 0) {
+    // No key material in the message: the entries themselves are secrets.
+    console.warn(
+      `[auth] QTRUST_API_KEYS: ${dropped} entr${dropped === 1 ? 'y' : 'ies'} ignored — expected key=0xAddress or key=did:…`,
+    );
+  }
+  return keys;
+}
+
 /** Parse QTRUST_API_KEYS with a short TTL cache so key rotation via env
  *  updates is picked up without re-parsing on every request. */
-function configuredApiKeys(): string[] {
+function configuredApiKeys(): ConfiguredKey[] {
   const raw = process.env.QTRUST_API_KEYS;
   if (
     cachedKeys.raw === raw &&
@@ -61,12 +120,29 @@ function configuredApiKeys(): string[] {
   ) {
     return cachedKeys.keys;
   }
-  const keys = (raw ?? "")
-    .split(',')
-    .map((k) => k.trim())
-    .filter(Boolean);
+  const keys = parseConfiguredKeys(raw);
   cachedKeys = { keys, at: Date.now(), raw };
   return keys;
+}
+
+/**
+ * Stable pseudonym for the presented credential, for rate-limit bucketing
+ * only. No hashing: a configured key is mapped to its position in
+ * QTRUST_API_KEYS (found by constant-time comparison), so the bucket is a
+ * non-reversible handle that is stable across replicas and restarts and
+ * carries no key material. An unrecognised credential (a bad guess or an
+ * operator session token) shares one bucket and is rate-limited per IP like
+ * anonymous traffic. keyFingerprint() (scrypt) remains the identifier stored
+ * in sessions and audit records.
+ */
+export function presentedKeyBucket(request: Pick<FastifyRequest, "headers">): string {
+  const provided = request.headers['x-api-key'];
+  if (typeof provided !== 'string' || !provided) return 'anon';
+  const keys = configuredApiKeys();
+  for (let i = 0; i < keys.length; i++) {
+    if (safeEquals(provided, keys[i].key)) return `k${i}`;
+  }
+  return 'k?';
 }
 
 /**
@@ -109,9 +185,9 @@ export async function requireApiKey(
   // Constant-time across all configured keys: always compare against every
   // key with safeEquals (hash + timingSafeEqual). Using Array.some would
   // short-circuit on first match and leak the matching index via timing.
-  let matchedKey: string | null = null;
+  let matchedKey: ConfiguredKey | null = null;
   for (const k of validKeys) {
-    if (safeEquals(k, providedKey)) matchedKey = k;
+    if (safeEquals(k.key, providedKey)) matchedKey = k;
   }
   if (matchedKey === null) {
     // Not a configured static key — accept a minted operator session token
@@ -120,12 +196,20 @@ export async function requireApiKey(
     // forward (sliding-window semantics live in operator-sessions.ts).
     const session = await validateSession(providedKey);
     if (session) {
-      request.operatorAuth = { type: 'session', keyFingerprint: session.keyFingerprint };
+      request.operatorAuth = {
+        type: 'session',
+        keyFingerprint: session.keyFingerprint,
+        ...(session.org ? { org: session.org } : {}),
+      };
       return undefined;
     }
     return reply.code(401).send({ error: 'Invalid or missing API key' });
   }
-  request.operatorAuth = { type: 'static', keyFingerprint: keyFingerprint(matchedKey) };
+  request.operatorAuth = {
+    type: 'static',
+    keyFingerprint: keyFingerprint(matchedKey.key),
+    ...(matchedKey.org ? { org: matchedKey.org } : {}),
+  };
   return undefined;
 }
 
@@ -161,9 +245,9 @@ export async function requireStaticApiKey(
   }
   // Same no-short-circuit loop as requireApiKey: safeEquals runs against
   // every configured key so the timing profile is identical.
-  let matchedKey: string | null = null;
+  let matchedKey: ConfiguredKey | null = null;
   for (const k of validKeys) {
-    if (safeEquals(k, providedKey)) matchedKey = k;
+    if (safeEquals(k.key, providedKey)) matchedKey = k;
   }
   if (matchedKey === null) {
     // Distinguish "this is a session token" from "this is garbage" so the
@@ -176,7 +260,26 @@ export async function requireStaticApiKey(
     }
     return reply.code(401).send({ error: 'Invalid or missing API key' });
   }
-  request.operatorAuth = { type: 'static', keyFingerprint: keyFingerprint(matchedKey) };
+  request.operatorAuth = {
+    type: 'static',
+    keyFingerprint: keyFingerprint(matchedKey.key),
+    ...(matchedKey.org ? { org: matchedKey.org } : {}),
+  };
+  return undefined;
+}
+
+/**
+ * preHandler for routes that act with the operator's own identity rather
+ * than for a named organisation (the /v1/write/* relayer routes). It must
+ * run after requireApiKey, which resolves the credential; a tenant key is
+ * refused with 403 operator_only.
+ */
+export async function requireOperatorKey(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<unknown> {
+  const denied = operatorOnlyViolation(request.operatorAuth);
+  if (denied) return reply.code(403).send({ error: denied, code: 'operator_only' });
   return undefined;
 }
 

@@ -23,11 +23,11 @@ Date of verification: 2026-12-10.
 
 The assessment flags a discrepancy between platforms:
 
-- **Unstop:** 15 Dec 2026, 18:29 UTC = **15 Dec, 23:59 IST** — re-fetched 2026-12-11; the stage page reads "Submit by 15 Dec 2026, 11:59 PM IST"
-- **DeFy'27 site:** 15 Dec 2026, 23:59 IST
+- **Unstop:** 24 Dec 2026, 23:59 IST — re-fetched 2026-12-14: "Deadline extended: registrations and Round 1 submissions are now open until 24 December 2026, 11:59 PM IST."
+- **DeFy'27 site:** 24 Dec 2026, 11:59 PM IST — the same extension notice.
 
-Unstop was re-fetched on 2026-12-11 and agrees with the DeFy'27 date, so the two platforms are consistent. The safe choice is still to **submit by 14 Dec
-23:59 IST** — being a day early costs nothing; being a day late voids
+Both platforms agree on the extended date (verified 2026-12-14). The safe choice is still to **submit by 22 Dec
+23:59 IST** — two days of margin costs nothing; being a day late voids
 the entry.
 
 ---
@@ -62,7 +62,7 @@ pending"*, not presented as a broken build.
 
 Say these only with the evidence attached:
 
-- **8 registries live** on Base Sepolia, 11 in code (not "11 deployed").
+- **8 registries live** on Base Sepolia, 10 registries + a governance contract in code (not "11 deployed").
 - **4 real assets** anchored on-chain, readable by any contract via `eth_call`.
 - **13 compliance frameworks / 59 rules**, all evaluating (not 7).
 - **15 source languages** (not 12+).
@@ -121,7 +121,8 @@ Still user-only, still blocking a live submission:
 - **Vercel redeploy from `main`** by the owning team account — until then
 `/passport`, `/pqc-lab` and `/ledger` are 404 and must be described as
 "in the repository".
-- **Unstop gates** — a team of 4–6 joined, the Heap Heap Hurray confirmation link
-clicked, the Adaption signup completed.
+- **Unstop gates** — a team of 4–6 joined, **every member checked in at
+  checkin.daocommunity.in** with the Unstop email (three sponsor sign-ups:
+  BharatLiquid, Heap Heap Hurray with the confirmation link clicked, Adaption).
 - **Rotate the Hugging Face token** pasted into chat. It was never written to a
 file or a command, but a token in a transcript is a leaked token.

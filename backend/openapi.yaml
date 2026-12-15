@@ -1707,9 +1707,12 @@ components:
       in: header
       name: X-Api-Key
       description: |
-        Admin API key required for write and credential-issuance endpoints.
-        Configured via `QTRUST_API_KEYS` (comma-separated). Enforced only in
-        production when keys are configured.
+        API key required for write and credential-issuance endpoints.
+        Configured via `QTRUST_API_KEYS` (comma-separated) and enforced
+        whenever keys are configured; in production an empty key list disables
+        the write routes. An entry written as `key=0xAddress` or `key=did:...`
+        is scoped to that one organisation and is refused with 403
+        (`org_scope_mismatch` or `operator_only`) outside it.
 
   parameters:
     AssetId:

@@ -174,11 +174,11 @@
 </header>
 
 <div class="stats">
-  <div class="stat"><div class="num">11</div><div class="lbl">UUPS registries</div></div>
+  <div class="stat"><div class="num">10</div><div class="lbl">UUPS registries + timelocked governance</div></div>
   <div class="stat"><div class="num">10</div><div class="lbl">Scanner modules</div></div>
-  <div class="stat"><div class="num">τ 0.975</div><div class="lbl">GNN ranking</div></div>
-  <div class="stat"><div class="num">213</div><div class="lbl">Contract tests</div></div>
-  <div class="stat"><div class="num">7</div><div class="lbl">Compliance frameworks</div></div>
+  <div class="stat"><div class="num">τ 0.975</div><div class="lbl">GNN ranking (synthetic scale)</div></div>
+  <div class="stat"><div class="num">243</div><div class="lbl">Contract test functions</div></div>
+  <div class="stat"><div class="num">13</div><div class="lbl">Compliance frameworks</div></div>
 </div>
 
 <section class="reveal" id="threat">
@@ -209,9 +209,9 @@
     <div class="step"><div class="n">2</div><h3>Score</h3><div class="sub">risk engine</div>
       <p>Risk scoring against NIST SP 800-131A, CNSA 2.0, FIPS 140-3, NIS2, FISMA, FedRAMP and CMMC — with HNDL exposure classification.</p></div>
     <div class="step"><div class="n">3</div><h3>Plan</h3><div class="sub">GNN + RL</div>
-      <p>PyTorch Geometric GNN ranks migration priority at Kendall τ 0.975 vs heuristic optimum; an RL agent sequences the rollout.</p></div>
+      <p>PyTorch Geometric GNN ranks migration priority at Kendall τ 0.975 vs heuristic optimum on the synthetic-scale benchmark; an RL agent sequences the rollout.</p></div>
     <div class="step"><div class="n">4</div><h3>Attest</h3><div class="sub">Base L2</div>
-      <p>Hash-chained evidence ledger anchored via EIP-712 gasless relays to 11 UUPS registries — publicly verifiable and revocable.</p></div>
+      <p>Hash-chained evidence ledger anchored via EIP-712 gasless relays to 10 UUPS registries under a 7-day timelock — publicly verifiable and revocable.</p></div>
   </div>
   <div class="arrow-flow">CycloneDX 1.7 CBOM <span class="sep">→</span> risk-ranked inventory <span class="sep">→</span> migration steps <span class="sep">→</span> on-chain evidence root</div>
 </section>
@@ -228,7 +228,7 @@
       <p>Graph neural networks score migration priority across your entire crypto estate, validated at 100K-graph scale — plus an RL agent that sequences execution.</p></div></div>
     <div class="fcard"><img src="assets/feature-chain.png" alt="On-chain anchoring"/>
       <div class="body"><span class="tag">Attest</span><h3>On-chain anchoring</h3>
-      <p>Eleven UUPS-upgradeable registries on Base L2 behind a 7-day timelock, EIP-712 gasless submission, Merkle-root revocation.</p></div></div>
+      <p>Ten UUPS-upgradeable registries on Base L2 behind a 7-day timelock, EIP-712 gasless submission, Merkle-root revocation.</p></div></div>
   </div>
 </section>
 
@@ -251,12 +251,12 @@
   <h2>Measured results</h2>
   <div class="tbl-card tbl-scroll"><table>
     <tr><th>Capability</th><th>Result</th><th>Source</th></tr>
-    <tr><td>Migration ranking</td><td>Kendall <b>τ 0.9637</b> vs heuristic optimum (held-out, 3-seed mean)</td><td>planner/results/benchmark.json</td></tr>
-    <tr><td>GNN v3 at scale</td><td>100K graphs · BF16 · ListMLE — held-out <b>τ 0.975</b></td><td>planner/results/benchmark_v3.json</td></tr>
-    <tr><td>RL migration agent</td><td>mean reward <b>+6.24</b> (untrained −8.6)</td><td>planner/rl_agent.pt</td></tr>
+    <tr><td>Migration ranking</td><td>Kendall <b>τ 0.9637</b> vs heuristic optimum (synthetic benchmark, held-out, 3-seed mean)</td><td>planner/results/benchmark.json</td></tr>
+    <tr><td>GNN v3 at scale (synthetic)</td><td>100K graphs · BF16 · ListMLE — held-out <b>τ 0.975</b></td><td>planner/results/benchmark_v3.json</td></tr>
+    <tr><td>RL migration agent</td><td><b>100%</b> completion on 40 real-CBOM estates · mean reward <b>140.34</b> ± 8.13 vs doctrine heuristic <b>140.62</b> (Δ −0.28, statistical tie: 2/40 wins · 27 ties · 11 losses)</td><td>planner/results/rl_benchmark_real_cbom.json</td></tr>
     <tr><td>API throughput</td><td><b>147.8 req/s</b> @ 100 VUs · p95 <b>11.3 ms</b></td><td>docs/PERFORMANCE.md</td></tr>
-    <tr><td>Contract tests</td><td><b>213</b> — unit + invariant (1000 runs) + fuzz + attack</td><td>CHANGELOG.md</td></tr>
-    <tr><td>Side-channel detector</td><td>clean → <b>0.05</b> VERIFIED · leaky → <b>0.95</b> HIGH_RISK</td><td>docs/GPU_FEATURES.md</td></tr>
+    <tr><td>Contract tests</td><td><b>243</b> test functions — unit + invariant (1000 runs) + fuzz + attack</td><td>contracts/test</td></tr>
+    <tr><td>Side-channel detector</td><td>clean → <b>54/54</b> VERIFIED/LOW_RISK (0 false alarms) · leak-injected → <b>51/54</b> HIGH_RISK</td><td>scripts/train_real_side_channel.py</td></tr>
   </table></div>
 </section>
 
@@ -265,18 +265,19 @@
   <h2>Quick start</h2>
   <div class="code-card">
     <div class="code-head"><i style="background:#ff5f56"></i><i style="background:#ffbd2e"></i><i style="background:#27c93f"></i><span class="t">qtrust — zsh</span></div>
-<pre><span class="c-cm"># 60 seconds — scan a live endpoint</span>
-<span class="c-p">$</span> <span class="c-cmd">git clone https://github.com/humoge7502/q-trust && cd q-trust/inspector</span>
-<span class="c-p">$</span> <span class="c-cmd">pip install -e .</span>
+<pre><span class="c-cm"># 60 seconds — scan a live endpoint (published package)</span>
+<span class="c-p">$</span> <span class="c-cmd">pip install qtrust-inspector</span>
 <span class="c-p">$</span> <span class="c-cmd">crypto-inspector scan example.com --risk --compliance nist,cnsa</span>
 <span class="c-ok">✓ CBOM → cbom.json (CycloneDX 1.7) · risk + compliance report</span>
 
-<span class="c-cm"># 10 minutes — full stack on Docker</span>
-<span class="c-p">$</span> <span class="c-cmd">cd .. && cp .env.example .env && docker compose up -d --build</span>
+<span class="c-cm"># 10 minutes — full stack on Docker (monorepo)</span>
+<span class="c-p">$</span> <span class="c-cmd">git clone https://github.com/humoge7502/q-trust && cd q-trust</span>
+<span class="c-p">$</span> <span class="c-cmd">cp .env.example .env && docker compose up -d --build</span>
 <span class="c-p">$</span> <span class="c-cmd">./scripts/verify_all.sh</span>
 <span class="c-ok">✓ 9-step full-stack verification</span>
 <span class="c-acc">→ dashboard http://localhost:3000 · api :3001 · grafana :3002</span></pre>
   </div>
+  <p style="margin-top:14px">Packages and demos: <a href="https://pypi.org/project/qtrust-inspector/">qtrust-inspector on PyPI</a> · <a href="https://pypi.org/project/qtrust-sdk/">qtrust-sdk on PyPI</a> · <a href="https://huggingface.co/spaces/KRISHNAPURI/q-trust-scanner">live scanner demo</a> · <a href="https://huggingface.co/KRISHNAPURI/q-trust-crypto-detector">detector model</a> · <a href="https://huggingface.co/datasets/KRISHNAPURI/q-trust-datasets">datasets</a></p>
 </section>
 
 <section class="reveal" id="roadmap">
@@ -284,11 +285,11 @@
   <h2>Roadmap</h2>
   <div class="rm">
     <div class="rm-col done"><h3>✓ Landed</h3>
-      <div class="rm-item"><span class="ic">✅</span>v2.0 scanner — 10 modules, 7 frameworks</div>
-      <div class="rm-item"><span class="ic">✅</span>11 registries + 213 tests (invariant/fuzz/attack)</div>
-      <div class="rm-item"><span class="ic">✅</span>GNN planner τ 0.975 + RL agent</div>
+      <div class="rm-item"><span class="ic">✅</span>v2.0 scanner — 10 modules, 13 frameworks</div>
+      <div class="rm-item"><span class="ic">✅</span>10 registries + governance + 243 test functions (invariant/fuzz/attack)</div>
+      <div class="rm-item"><span class="ic">✅</span>GNN planner τ 0.975 (synthetic scale) + RL agent</div>
       <div class="rm-item"><span class="ic">✅</span>7 CI pipelines · docs site · bank pilot</div>
-      <div class="rm-item"><span class="ic">✅</span>Base Sepolia deployment — 8 of 11 registries live, 4 assets anchored</div></div>
+      <div class="rm-item"><span class="ic">✅</span>Base Sepolia deployment — 8 of 10 registries live, 4 assets anchored</div></div>
     <div class="rm-col now"><h3>↻ In flight</h3>
       <div class="rm-item"><span class="ic">🔄</span>Independent security audit</div>
       <div class="rm-item"><span class="ic">🔄</span>wagmi 3 / RainbowKit 4 upgrade to clear the remaining dev-only advisories</div></div>

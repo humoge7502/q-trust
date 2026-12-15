@@ -1,14 +1,21 @@
 
 import type { FastifyInstance } from "fastify";
-import { requireApiKey } from "../middleware/auth.js";
+import { orgScopeViolation, requireApiKey, requireOperatorKey } from "../middleware/auth.js";
 import { registerCBOM, attestProduct, recordMigration, relayerAddress } from "../services/attestation.js";
 import { evaluate } from "../services/evaluate.js";
 import { issueCredential, verifyCredential } from "../services/vc.js";
 import { CredentialVerifySchema } from "../schemas/index.js";
 
+/**
+ * The three relayer routes act with the operator's own identity and take no
+ * organisation, so tenant keys cannot use them (403 operator_only). Operator
+ * keys are unaffected.
+ */
+const operatorWrite = [requireApiKey, requireOperatorKey];
+
 export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/write/assets", {
-    preHandler: requireApiKey,
+    preHandler: operatorWrite,
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
   }, async (request, reply) => {
     const body = request.body as { cbomHash?: string; metadataURI?: string };
@@ -25,7 +32,7 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/write/attestations", {
-    preHandler: requireApiKey,
+    preHandler: operatorWrite,
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
   }, async (request, reply) => {
     const body = request.body as { productId?: string; version?: string; algorithm?: string; supported?: boolean; evidenceURI?: string };
@@ -42,7 +49,7 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/write/migrations", {
-    preHandler: requireApiKey,
+    preHandler: operatorWrite,
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
   }, async (request, reply) => {
     const body = request.body as { migrationId?: string; assetId?: string; fromAlgorithm?: string; toAlgorithm?: string; evidenceHash?: string; evidenceURI?: string };
@@ -72,6 +79,12 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
     const { schema_id, subject_did, claims, expiration_date } = request.body as { schema_id?: string; subject_did: string; claims?: Record<string, Record<string, unknown>>; expiration_date?: string };
     if (!subject_did) {
       return reply.status(400).send({ error: "subject_did is required" });
+    }
+    // The credential is signed by this platform's issuer key, so a tenant
+    // key may only obtain one for a subject under its own organisation.
+    const scopeError = orgScopeViolation(request.operatorAuth, { did: subject_did });
+    if (scopeError) {
+      return reply.status(403).send({ error: scopeError, code: "org_scope_mismatch" });
     }
     const vc = issueCredential({
       subject_did,

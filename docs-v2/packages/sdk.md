@@ -9,7 +9,7 @@ Python SDK for the Q-Trust protocol: register CBOMs on Base L2, pin evidence
 to IPFS, evaluate deterministic trust assessments, and issue/verify W3C
 Verifiable Credentials.
 
-- **PyPI:** [`qtrust-sdk` 2.3.0](https://pypi.org/project/qtrust-sdk/) — published via the [publish workflow](https://github.com/humoge7502/q-trust/blob/main/.github/workflows/publish-pypi.yml) (verified 2026-12-11)
+- **PyPI:** [`qtrust-sdk` 2.3.1](https://pypi.org/project/qtrust-sdk/) — published via the [publish workflow](https://github.com/humoge7502/q-trust/blob/main/.github/workflows/publish-pypi.yml) (verified 2026-12-14)
 - **Source:** [`sdk/`](https://github.com/humoge7502/q-trust/tree/main/sdk)
   — all examples below are mirrored from `sdk/README.md` and the package's
   docstrings.

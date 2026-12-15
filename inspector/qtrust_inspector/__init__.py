@@ -25,9 +25,17 @@ from .k8s_policy import generate_gatekeeper_policies, generate_kyverno_policies
 from .remediation import REMEDIATION_DB
 from .scanner import CryptoScanner, scan_directory, scan_host, scan_network, trust_findings_to_dict
 from .tls_probe import probe_tls_endpoint
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _distribution_version
+
 from .source_scanner import scan_source_directory, scan_source_file
 
-__version__ = "1.1.0"
+try:
+    # The version in pyproject.toml, as installed. The literal only serves a
+    # source checkout that was never installed; a test keeps the two equal.
+    __version__ = _distribution_version("qtrust-inspector")
+except PackageNotFoundError:
+    __version__ = "2.2.1"
 __all__ = [
     "AssetAgility",
     "AssetExposure",

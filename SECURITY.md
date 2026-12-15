@@ -27,10 +27,10 @@ repository's **Security tab → "Report a vulnerability"**
 confidential end-to-end and lets us coordinate disclosure and CVE assignment
 in one place.
 
-<!-- TODO(owner): confirm private vulnerability reporting is ENABLED in
-     repo Settings → Code security and analysis, and optionally publish a
-     security@ contact / PGP key at /.well-known/security.txt. Until then,
-     GitHub private reporting is the only supported channel. -->
+<!-- Verified 2026-12-14: GitHub private vulnerability reporting is ENABLED
+     on this repository (confirmed via the API: enabled=true). A security@
+     contact / PGP key at /.well-known/security.txt is optional and not yet
+     published; GitHub private reporting is the supported channel. -->
 
 Please **do not open public GitHub issues, PRs, or discussions** for
 suspected vulnerabilities.

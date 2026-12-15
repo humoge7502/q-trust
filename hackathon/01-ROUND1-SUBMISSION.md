@@ -3,7 +3,7 @@
 **Project:** Q-Trust — Decentralised Post-Quantum Trust Infrastructure
 **Track:** **TRK-02 Public Goods — frozen 2026-12-12.** The rules lock the track for Round 2, so this is a decision, not a preference: submit the Public Goods answers below and ignore every other framing in this repository. The Open Innovation and DeFi sections further down are archive only.
 **One line:** *Certificate Transparency for the post-quantum transition — a neutral, verifiable public record of which systems are still quantum-vulnerable.*
-**Deadline:** **15 December 2026, 23:59 IST** — re-verified on Unstop 2026-12-11: the stage closes 15 Dec 18:29 UTC (= 23:59 IST) and DeFy'27 states the same. **Submit by 14 Dec anyway**; a day of margin costs nothing and a day late voids the entry.
+**Deadline:** **24 December 2026, 23:59 IST** — the organiser extended registrations and Round 1 submissions; re-verified on defy.daocommunity.in and Unstop on 2026-12-14. **Submit by 22 Dec anyway**; two days of margin costs nothing and a day late voids the entry.
 **Repo:** https://github.com/humoge7502/q-trust
 **Live:** https://q-trust-nu.vercel.app · contracts on Base Sepolia (84532)
 
@@ -13,14 +13,14 @@
 
 | Claim made in this submission | Status |
 |---|---|
-| 11 UUPS registries in code, 7-day timelock | **true** — 11 `.sol` files in `contracts/src` |
+| 10 UUPS registries + a governance contract in code, 7-day timelock | **true** — 11 `.sol` files in `contracts/src` (10 registries + `QTrustGovernance`) |
 | 8 registries live on Base Sepolia (84532) | **true** — all 8 return bytecode via `eth_getCode` |
 | `assetCount()` = 4 assets anchored | **true** — via a public RPC, no key (`hackathon/demo/prove_composability.py`) |
 | 13 compliance frameworks / 59 rules | **true** — counted per evaluator: 6·6·5·4·3·3·3·5·6·5·5·4·4 |
 | Offline demo: scan → attest → verify → tamper | **true** — `hackathon/demo/run_demo.py` passes in ~4 s with no network |
 | CycloneDX 1.7 CBOM | **true** — `specVersion: "1.7"` |
-| `qtrust-inspector` on PyPI | **true** — 2.2.0 live (the README said “pending” until this check) |
-| `qtrust-sdk` on PyPI | **true** — 2.3.0 live |
+| `qtrust-inspector` on PyPI | **true** — 2.2.1 live (the README said “pending” until this check) |
+| `qtrust-sdk` on PyPI | **true** — 2.3.1 live |
 | Live routes `/`, `/scanner`, `/v`, `/certify`, `/pricing`, `/research` | **200** |
 | `/ledger`, `/passport`, `/pqc-lab` | **404 on the live site** — merged to `main` (PR #175) but the site has not been rebuilt since. Call them “in this repository”, and redeploy before linking them. |
 
@@ -37,7 +37,7 @@ Judges comparing the repo, the Hugging Face model card and the deck have found t
 | Artifacts | `qtrust_ai/artifacts/training_report_v4.json` · `eval_dedup_v4.json` · `ensemble_scores_v4_{pinned,native}.json` (E-14/E-15/E-16) |
 | **Not quoted anywhere** | Not reproduced, so never a result: **F1 0.9525** (no threshold on the shipped weights reaches it). Also retracted: **F1 0.9395** — v1, whose eval set was 87.6 % paths it had trained on. Both survive only as history in `paper/REANALYSIS.md` and `/research` |
 
-The planner is a separate claim and stays separate: τ_b **0.7168** against the doctrine's **0.7210** is a **tie, not an improvement** (0 wins / 41 ties / 1 loss), while the outcome-objective re-baseline (ratio 1.0000 vs 1.0473, p = 1.7e-08) is the planner claim that does hold. Do not merge the two into one "performance" line.
+The planner is a separate claim and stays separate: τ_b **0.7168** against the doctrine's **0.7210** is a **tie, not an improvement** (0 wins / 41 ties / 1 loss), while the outcome-objective re-baseline (ratio 1.0000 vs 1.0473, p = 1.7e-08, on simulator-derived labels; Smith's rule ties it) is the planner claim that does hold. Do not merge the two into one "performance" line.
 
 ---
 
@@ -46,11 +46,13 @@ The planner is a separate claim and stays separate: τ_b **0.7168** against the 
 These are gates, not nice-to-haves. Missing any one voids the entry.
 
 - [ ] **Team of 4–6**, every member registered on Unstop and joined to the team.
+- [ ] **Every member completes the participant check-in** at https://checkin.daocommunity.in/ with the **same email used on Unstop** — it requires three sponsor sign-ups (BharatLiquid, Heap Heap Hurray, Adaption) before the organisers verify the spot. This is per-member: the team is not confirmed until every member has checked in.
+- [ ] **Sign up for BharatLiquid** through the DeFy'27 link (https://www.bharatliquid.xyz/?ref=A660FF4AD5) — required for every member.
 - [ ] **Subscribe to Heap Heap Hurray** (https://dub.sh/i7rsRPz) and **click the confirmation link in the inbox.** No confirmation, no entry.
-- [ ] **Sign up for Adaption** via the DeFy'27 referral link (1,250 free credits). Required for the Adaption track; useful regardless.
+- [ ] **Sign up for Adaption** via the DeFy'27 referral link (1,250 free credits). Required for every member; also the Adaption bounty.
 - [ ] Pick **one** track and stay in it. Round 2 must build what Round 1 proposed.
 - [ ] Answer all five questions below.
-- [ ] Submit before **14 Dec 23:59 IST**. Do not plan to submit at 23:50.
+- [ ] Submit before **24 Dec 23:59 IST** (target 22 Dec). Do not plan to submit at 23:50.
 
 ---
 
@@ -84,7 +86,7 @@ The base layer is a public good in the strict sense: the scanner is MIT-licensed
 
 ### 4. How does Web3 contribute to it?
 
-**What goes on-chain:** the evidence Merkle root, issuer accreditation, revocation roots, versioned policy commitments, migration records and compliance attestations — eleven UUPS-upgradeable registries in the codebase, **eight of them already deployed and verifiable on Base Sepolia**, behind a 7-day timelock, with EIP-712 gasless submission so an enterprise never touches a wallet. (Verified addresses: `AssetRegistry` `0x9872…32BC`, `VendorRegistry` `0xd8Bb…5607`, `MigrationRegistry` `0xe5c7…287D`, `AuditRegistry` `0xDA8C…EA82`, `RevocationAnchor` `0x2bb1…974f`, `PolicyCommitment` `0xde9c…3187`, `SchemaRegistry` `0x6d8d…8850`, `TrustAnchorRegistry` `0xF89B…e15d` — all hold bytecode on chain 84532.)
+**What goes on-chain:** the evidence Merkle root, issuer accreditation, revocation roots, versioned policy commitments, migration records and compliance attestations — ten UUPS-upgradeable registries and a governance contract in the codebase, **eight registries already deployed and verifiable on Base Sepolia**, behind a 7-day timelock, with EIP-712 gasless submission so an enterprise never touches a wallet. (Verified addresses: `AssetRegistry` `0x9872…32BC`, `VendorRegistry` `0xd8Bb…5607`, `MigrationRegistry` `0xe5c7…287D`, `AuditRegistry` `0xDA8C…EA82`, `RevocationAnchor` `0x2bb1…974f`, `PolicyCommitment` `0xde9c…3187`, `SchemaRegistry` `0x6d8d…8850`, `TrustAnchorRegistry` `0xF89B…e15d` — all hold bytecode on chain 84532.)
 
 **What would be lost without it:** the claim becomes unverifiable in the only situation that matters. Three parties are in every one of these transactions and none of them trusts the other two — the vendor asserting readiness, the auditor certifying it, the customer relying on it. A database owned by any one of them is exactly the thing the other two cannot accept. A public chain is the only trust root that none of the three controls.
 
@@ -126,9 +128,7 @@ We are explicit that these are modelled figures, not measured ones: the publishe
 Q-Trust existed before this event, and we will say so plainly. The 24-hour
 build is three specific new capabilities, committed in that room:
 
-1. **A trustless public verifier.** An attestation ID is resolved directly from
-   Base Sepolia with a public RPC and verified offline — no Q-Trust backend,
-   no account, no API key in the path. Tampering with one leaf fails one check.
+1. **A trustless public verifier — for a browser and for a contract.** An attestation ID is resolved directly from Base Sepolia with a public RPC and verified offline — no Q-Trust backend, no account, no API key in the path; tampering with one leaf fails one check. The same live read a gating contract makes — `verifyAsset(assetId)` returning `(exists, active, orgDid)` — is called against a real anchored asset, so a judge sees the gate condition hold on-chain rather than in a diagram.
 2. **A green dependency audit.** Migrate the wallet stack so
    `npm audit --audit-level=high` passes in both frontend and backend. The
    audit threshold stays at `high`; we will not make the badge green by hiding
@@ -171,7 +171,7 @@ Not claims — links. Every one of these resolves today, and the two quantitativ
 | Live product | https://q-trust-nu.vercel.app | Loads the production build (18 routes). |
 | Eight registries on Base Sepolia | `0x9872…32BC` and seven others (listed in Q4) | Any BaseScan query on chain 84532 returns bytecode for all eight. |
 | Offline verification | `cd sdk && python -m qtrust.bundle ../bundle.json` | Verifies a signed bundle with no network, no account, no web3 dependency. Run it from `sdk/` — at the repo root the ML-factory `qtrust/` package shadows the SDK (fixed in the README and checked 2026-12-11). |
-| Published packages | `pip install qtrust-inspector` · `pip install qtrust-sdk` | Both resolve on PyPI (2.2.0 / 2.3.0); no clone needed to run the scanner. |
+| Published packages | `pip install qtrust-inspector` · `pip install qtrust-sdk` | Both resolve on PyPI (2.2.1 / 2.3.1); no clone needed to run the scanner. |
 | Discovery model | https://huggingface.co/KRISHNAPURI/q-trust-crypto-detector | v4, clean held-out **F1 0.9205** at **0 % train/eval path overlap**. |
 | Training corpus | https://huggingface.co/datasets/KRISHNAPURI/q-trust-datasets | Public, ~940 downloads. |
 | Browser scanner | https://huggingface.co/spaces/KRISHNAPURI/q-trust-scanner | Runs the quantised ONNX model client-side; nothing is uploaded. |
@@ -264,7 +264,7 @@ is asking for.
 
 ### 4. How does Web3 contribute to the solution?
 
-Web3 is the verification layer, not a bolt-on. Eleven UUPS registries exist in
+Web3 is the verification layer, not a bolt-on. Ten UUPS registries and a governance contract exist in
 the codebase and **eight are live on Base Sepolia**, holding evidence roots,
 issuer accreditation, revocation roots and migration records, behind a 7-day
 timelock with EIP-712 gasless submission so an enterprise never handles a wallet.

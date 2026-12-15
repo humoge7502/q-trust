@@ -6,7 +6,7 @@ outline: [2, 3]
 # Installation
 
 Q-Trust ships as a monorepo with two packaged Python components, both live on
-PyPI: `qtrust-inspector` 2.2.0 and `qtrust-sdk` 2.3.0 (verified 2026-12-11).
+PyPI: `qtrust-inspector` 2.2.1 and `qtrust-sdk` 2.3.1 (verified 2026-12-14).
 `pip install` is enough to use them; clone the monorepo to change Q-Trust
 itself.
 

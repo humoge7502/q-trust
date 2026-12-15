@@ -46,6 +46,13 @@ dev = [
     "hypothesis>=6.100.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/humoge7502/q-trust"
+Documentation = "https://humoge7502.github.io/q-trust"
+Repository = "https://github.com/humoge7502/q-trust"
+Issues = "https://github.com/humoge7502/q-trust/issues"
+Changelog = "https://github.com/humoge7502/q-trust/blob/main/CHANGELOG.md"
+
 [project.scripts]
 crypto-inspector = "qtrust_inspector.cli:app"
 

@@ -20,7 +20,7 @@ about winning a demo — the demo matters in January.
 | Criterion | Score | Basis |
 |---|---|---|
 | Innovation and originality | **Strong** | Validity-gated attestation has no commercial equivalent; the refusal-to-sign is the novel mechanic |
-| Technical complexity | **Very strong** | 227 inspector tests + 211 contract tests, dual-implementation verifier, GNN planner, 13 compliance frameworks |
+| Technical complexity | **Very strong** | 227 inspector tests + 243 contract test functions, dual-implementation verifier, GNN planner, 13 compliance frameworks |
 | Feasibility | **Strong** | Live on Vercel, 8 registries with real state on Base Sepolia, one-command offline demo |
 | Real-world impact | **Strong** | Fixed regulatory deadlines (NIST IR 8547, CNSA 2.0, OMB M-26-15) create compulsory demand |
 | Scalability and sustainability | **Adequate → Strong** | Unit economics now modelled; the weakness is zero revenue, not margin |
@@ -57,7 +57,12 @@ familiar. The lead must be the *refusal* and the *ranking*, with the chain as
 the thing that makes the refusal verifiable by a third party.
 
 **Action:** lead the 90-second pitch with "this system refuses to certify its
-own customer", then show the `409`. Do not open with the chain.
+own customer", then show the `409`. Do not open with the chain. When the chain
+does come up (slide 6), answer "why a blockchain" with a live read:
+`verifyAsset(assetId)` on the deployed `AssetRegistry` returns `exists=true,
+active=true` for all four anchored assets — the exact gate condition a
+consumer contract enforces (`hackathon/demo/prove_composability.py`, verified
+2026-12-14).
 
 ---
 
@@ -69,7 +74,7 @@ own customer", then show the `409`. Do not open with the chain.
 |---|---|
 | Scanner | 15 languages, 10 modules, CycloneDX 1.7 + SARIF 2.1 |
 | Compliance | 13 frameworks, 59 rules — all 13 evaluate and differentiate |
-| Contracts | 11 UUPS registries, 211 tests, 7-day timelock, EIP-712 gasless |
+| Contracts | 10 UUPS registries + governance, 243 test functions, 7-day timelock, EIP-712 gasless |
 | Crypto | Ed25519 signing, sorted-pair Merkle root, fail-closed verification |
 | Dual implementation | The same bundle verifies byte-for-byte in Python and TypeScript; CI diffs the fixture so they cannot drift |
 | Planner | PyTorch Geometric GNN + RL sequencing, honest LOO τ-b 0.7263 |
@@ -180,10 +185,12 @@ resolves it, and a judge should hold you to that sentence.
 Not scored, but fatal if missed:
 
 - [ ] **Team of 4–6**, every member registered on Unstop and joined.
+- [ ] **Every member checks in** at https://checkin.daocommunity.in/ with the Unstop email — three sponsor sign-ups (BharatLiquid, Heap Heap Hurray, Adaption) are verified before the spot is confirmed.
+- [ ] **BharatLiquid** signup through the DeFy'27 link (required for every member).
 - [ ] **Heap Heap Hurray** subscription **confirmed via the inbox link**.
 - [ ] **Adaption** signup through the DeFy referral link.
 - [ ] One track, declared, and the same track in Round 2.
-- [ ] Submitted by **14 Dec 2026, 23:59 IST** — the Unstop cutoff is 15 Dec 23:59 IST (re-verified 2026-12-11), and a day of margin is free.
+- [ ] Submitted by **24 Dec 2026, 23:59 IST** (extended; re-verified 2026-12-14) — target 22 Dec, margin is free.
 
 ---
 

@@ -12,7 +12,7 @@ and to win the room when you get there.
 
 | File | What it is | When you need it |
 |---|---|---|
-| [`01-ROUND1-SUBMISSION.md`](01-ROUND1-SUBMISSION.md) | Copy-paste answers to the five Unstop questions, the entry checklist, and a re-verified claims table | **Now.** Unstop closes 15 Dec 2026, 23:59 IST — submit by 14 Dec |
+| [`01-ROUND1-SUBMISSION.md`](01-ROUND1-SUBMISSION.md) | Copy-paste answers to the five Unstop questions, the entry checklist, and a re-verified claims table | **Now.** Unstop closes 24 Dec 2026, 23:59 IST (extended) — submit by 22 Dec; every member must also check in at checkin.daocommunity.in |
 | [`02-PITCH-DECK.md`](02-PITCH-DECK.md) | Slide-by-slide copy and speaker notes for the 5-minute pitch | Before the event |
 | [`Q-Trust-DeFy27-Pitch.pptx`](Q-Trust-DeFy27-Pitch.pptx) | The rendered 13-slide deck | At the event |
 | [`03-JUDGE-QA.md`](03-JUDGE-QA.md) | The hostile questions, with honest answers — including the one that decides the round | Read twice before you present |
@@ -75,7 +75,7 @@ signature.
 ## Why this is the entry
 
 The project is not a weekend prototype wearing a hackathon badge. It has been in
-development since late 2025: eleven UUPS registries (eight live on Base Sepolia), 211 contract tests,
+development since late 2025: ten UUPS registries and a governance contract (eight registries live on Base Sepolia), 243 contract test functions,
 real datasets from 277 live TLS hosts and 17,171 real code files, and published
 evaluation results — including the ones that came out as ties.
 

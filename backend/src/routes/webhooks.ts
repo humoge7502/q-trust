@@ -2,7 +2,7 @@
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { Redis } from "ioredis";
-import { requireApiKey } from "../middleware/auth.js";
+import { bindingAddress, orgScopeViolation, requireApiKey, subjectAddress } from "../middleware/auth.js";
 import { isPublicHttpsUrl } from "../services/webhook.js"; // REG-19
 import { encryptSecret, decryptSecret } from "../services/secret-box.js";
 import { setSubscriberResolver } from "../services/webhook.js";
@@ -79,6 +79,11 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     if (!isValidAddress(address)) {
       return reply.status(400).send({ error: "Invalid address format" });
     }
+    // A tenant key manages its own organisation's subscriptions only.
+    const scopeError = orgScopeViolation(request.operatorAuth, { address });
+    if (scopeError) {
+      return reply.status(403).send({ error: scopeError, code: "org_scope_mismatch" });
+    }
     try { new URL(url); } catch { return reply.status(400).send({ error: "Invalid url format" }); }
     if (!isPublicHttpsUrl(url)) {
       return reply.status(400).send({ error: "URL must be public HTTPS (no localhost/private)" });
@@ -114,6 +119,11 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     if (!address || !url) {
       return reply.status(400).send({ error: "address and url are required" });
     }
+    // A tenant key manages its own organisation's subscriptions only.
+    const scopeError = orgScopeViolation(request.operatorAuth, { address });
+    if (scopeError) {
+      return reply.status(403).send({ error: scopeError, code: "org_scope_mismatch" });
+    }
     // A subscription is stored under one key per event (`subscribers:<event>`),
     // so an unsubscribe that omits `events` must sweep every bucket. Touching
     // only the wildcard key left the real subscription behind and returned
@@ -148,8 +158,12 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return { unsubscribed: removed > 0, removed };
   });
 
-  app.get("/v1/webhooks/subscribers", { preHandler: requireApiKey }, async () => {
+  app.get("/v1/webhooks/subscribers", { preHandler: requireApiKey }, async (request) => {
     let keys: string[] = [];
+    // A tenant key sees its own organisation's subscriptions only. Operator
+    // keys (no binding) see every subscription, as before.
+    const scope = request.operatorAuth?.org;
+    const scopedAddress = scope ? (bindingAddress(scope) ?? "") : null;
     try {
       keys = await storeKeys();
     } catch (err) {
@@ -169,6 +183,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
           address = typeof parsed.address === "string" ? parsed.address : "";
         } catch { continue; }
         if (!url) continue;
+        if (scopedAddress !== null && address.toLowerCase() !== scopedAddress) continue;
         const id = createHash("sha256").update(url).digest("hex").slice(0, 16);
         const existing = byId.get(id);
         if (existing) {
@@ -183,8 +198,12 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
 
   // Delivery fan-out consults the same store the routes write to, so
   // subscriptions work with or without Redis.
-  setSubscriberResolver(async (eventType: string) => {
+  setSubscriberResolver(async (eventType: string, orgDid?: string) => {
     const keys = [`subscribers:${eventType}`, "subscribers:*"];
+    // An event that names an organisation address goes only to that
+    // organisation's subscriptions. Events without one, and subscriptions
+    // without an address, keep the previous broadcast behaviour.
+    const eventAddress = orgDid ? subjectAddress(orgDid) : null;
     const seen = new Set<string>();
     const out: Array<{ url: string; secret?: string }> = [];
     for (const key of keys) {
@@ -193,6 +212,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
         try {
           const parsed = JSON.parse(raw) as { url?: string; address?: string; secret?: string };
           if (!parsed.url || seen.has(`${parsed.address ?? ""}|${parsed.url}`)) continue;
+          if (eventAddress && typeof parsed.address === "string" && parsed.address.toLowerCase() !== eventAddress) continue;
           seen.add(`${parsed.address ?? ""}|${parsed.url}`);
           let secret: string | undefined;
           try { secret = parsed.secret ? decryptSecret(parsed.secret) : undefined; } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret — delivering unsigned`); }

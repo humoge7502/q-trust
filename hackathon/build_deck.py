@@ -341,7 +341,7 @@ def s05_how(prs):
         ("① DISCOVER", "TLS · SSH · source ×15\nmanifests · binaries · configs", ACCENT),
         ("② SCORE", "quantum exposure\n+ migration priority\n13 compliance frameworks", ACCENT),
         ("③ PLAN", "PyTorch Geometric GNN\n+ RL sequencing\ncosted roadmap", VIOLET),
-        ("④ ATTEST", "Merkle root · Ed25519\n11 UUPS registries\nBase L2, gasless", OK),
+        ("④ ATTEST", "Merkle root · Ed25519\n10 UUPS registries\nBase L2, gasless", OK),
     ]
     x = M
     for label, body, col in stages:
@@ -369,7 +369,7 @@ def s05_how(prs):
         Inches(5.95),
         CW,
         Inches(0.6),
-        "211 contract tests  ·  15 languages  ·  10 scanner modules  ·  13 frameworks",
+        "243 contract test functions  ·  15 languages  ·  10 scanner modules  ·  13 frameworks",
         size=13,
         color=DIM,
         font=MONO,
@@ -416,12 +416,12 @@ def s07_proof(prs):
     headline(s, "Measured, out-of-sample, audited for leakage.", Inches(1.0), size=32)
 
     stats = [
-        ("211", "contract tests\nunit · invariant · fuzz · attack"),
+        ("243", "contract tests\nunit · invariant · fuzz · attack"),
         ("277 → 42", "real TLS hosts\nhost-disjoint CBOMs"),
         ("17,171", "real code files\n58 sources"),
         ("0.9205", "detector F1\nclean held-out, 0% overlap"),
         ("147.8/s", "API throughput\np95 11.3 ms"),
-        ("7", "compliance\nframeworks"),
+        ("13", "compliance\nframeworks"),
     ]
     x, y = M, Inches(2.6)
     for i, (big, small) in enumerate(stats):

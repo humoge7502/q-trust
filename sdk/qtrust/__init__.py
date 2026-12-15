@@ -40,7 +40,15 @@ from .vc import (
     VerifiablePresentation,
 )
 
-__version__ = "1.1.0"
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _distribution_version
+
+try:
+    # The version in pyproject.toml, as installed. The literal only serves a
+    # source checkout that was never installed; a test keeps the two equal.
+    __version__ = _distribution_version("qtrust-sdk")
+except PackageNotFoundError:
+    __version__ = "2.3.1"
 __all__ = [
     "BundleVerification",
     "CBOM",

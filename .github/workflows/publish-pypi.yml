@@ -1,17 +1,22 @@
 name: Publish to PyPI
 
 # Publishes qtrust-sdk and qtrust-inspector to PyPI when a release is
-# published, via PyPI Trusted Publishing (no API token secret required).
+# published, or manually from the Actions tab (workflow_dispatch).
 #
-# One-time setup per package on pypi.org:
-#   Account settings → Publishing → Add a new pending publisher
-#     owner: <github-owner>  repository: q-trust
-#     workflow: publish-pypi.yml  environment: pypi
-#     project name: qtrust-sdk / qtrust-inspector
+# Authentication: PyPI API token in the repository secret PYPI_API_TOKEN
+# (user __token__). Trusted Publishing (OIDC) previously failed with
+# `invalid-publisher` because no pending publisher was configured on PyPI
+# for this repository; the token path works without that setup.
+#
+# To move to Trusted Publishing later: on pypi.org add a pending publisher
+# (owner humoge7502, repo q-trust, workflow publish-pypi.yml, environment
+# pypi, project qtrust-sdk / qtrust-inspector), then delete the `password:`
+# line in both publish steps — `id-token: write` is already granted.
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,7 +30,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - run: pip install build
@@ -39,6 +44,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
         with:
           packages-dir: sdk/dist
+          password: ${{ secrets.PYPI_API_TOKEN }}
 
   publish-inspector:
     name: Build & publish qtrust-inspector
@@ -48,7 +54,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - run: pip install build
@@ -62,3 +68,4 @@ jobs:
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
         with:
           packages-dir: inspector/dist
+          password: ${{ secrets.PYPI_API_TOKEN }}

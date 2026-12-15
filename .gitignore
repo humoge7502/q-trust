@@ -288,3 +288,7 @@ paper/refs_backup.bib
 # --- DeFy'27 demo generated artifacts (never commit) ---
 hackathon/demo/out/
 hackathon/demo/estate/
+
+# --- local agent tooling state (never commit) ---
+.mimosa/
+.video_agent/
