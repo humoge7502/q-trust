@@ -666,6 +666,10 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
   server.post(
     "/v1/enterprise/kms/verify",
     {
+      // D-11: verification is public-key only, but require an authenticated
+      // enterprise caller so anonymous traffic cannot burn CPU in two
+      // signature verifications per request.
+      preHandler: requireEnterpriseAuth,
       schema: {
         body: Type.Object({
           payload: Type.String({ minLength: 1, maxLength: 65536 }),

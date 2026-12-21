@@ -69,6 +69,9 @@ let processHandlersInstalled = false;
  * still builds and starts the HTTP listener plus the on-chain indexer.
  */
 export async function buildServer(): Promise<FastifyInstance> {
+  // Fail closed in every runtime path (standalone and serverless): production
+  // must inject real JWT/KMS/webhook secrets before any route is registered.
+  assertEnterpriseConfig();
   // ajv coerceTypes:false — Mission 3 Phase 7: Fastify's default scalar
   // coercion silently turns `code: 42` into "42" before schema validation,
   // so mistyped JSON is scanned instead of rejected. Strict types at the

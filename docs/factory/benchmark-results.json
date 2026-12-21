@@ -1,0 +1,64 @@
+{
+  "generatedAt": "2026-12-21T19:31:22.604Z",
+  "runtime": "v26.15.1",
+  "platform": "win32",
+  "mode": "local in-process Fastify inject; transformer inference disabled (QTRUST_CODEBERT_URL empty)",
+  "results": [
+    {
+      "name": "GET /health",
+      "iterations": 40,
+      "status": 200,
+      "p50_ms": 0.26,
+      "p95_ms": 0.63,
+      "max_ms": 0.69
+    },
+    {
+      "name": "POST /v1/scan/dependencies (3 manifests)",
+      "iterations": 40,
+      "status": 200,
+      "p50_ms": 1.31,
+      "p95_ms": 1.68,
+      "max_ms": 1.89
+    },
+    {
+      "name": "POST /v1/engine/readiness (50 assets)",
+      "iterations": 40,
+      "status": 200,
+      "p50_ms": 0.81,
+      "p95_ms": 1.14,
+      "max_ms": 2.47
+    },
+    {
+      "name": "POST /v1/ai/recommendations (20 assets)",
+      "iterations": 40,
+      "status": 200,
+      "p50_ms": 0.51,
+      "p95_ms": 0.77,
+      "max_ms": 0.92
+    },
+    {
+      "name": "POST /v1/ai/migrate/assist (deterministic)",
+      "iterations": 40,
+      "status": 200,
+      "p50_ms": 0.4,
+      "p95_ms": 0.52,
+      "max_ms": 0.57
+    },
+    {
+      "name": "POST /v1/billing/onboard (scrypt)",
+      "iterations": 11,
+      "status": 201,
+      "p50_ms": 50.98,
+      "p95_ms": 52.91,
+      "max_ms": 52.91
+    },
+    {
+      "name": "GET /v1/enterprise/projects (JWT, in-memory store)",
+      "iterations": 40,
+      "status": 200,
+      "p50_ms": 0.25,
+      "p95_ms": 0.46,
+      "max_ms": 0.5
+    }
+  ]
+}

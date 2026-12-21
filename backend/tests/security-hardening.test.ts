@@ -205,4 +205,26 @@ describe("Security hardening — billing plan activation & trusted keys", () => 
     } as NodeJS.ProcessEnv);
     expect(ok).toEqual([]);
   });
+
+  it("buildServer() itself fails closed in production when enterprise secrets are missing", async () => {
+    const saved = {
+      NODE_ENV: process.env.NODE_ENV,
+      QTRUST_JWT_SECRET: process.env.QTRUST_JWT_SECRET,
+      QTRUST_KMS_MASTER_KEY: process.env.QTRUST_KMS_MASTER_KEY,
+      QTRUST_BILLING_WEBHOOK_SECRET: process.env.QTRUST_BILLING_WEBHOOK_SECRET,
+    };
+    process.env.NODE_ENV = "production";
+    delete process.env.QTRUST_JWT_SECRET;
+    delete process.env.QTRUST_KMS_MASTER_KEY;
+    delete process.env.QTRUST_BILLING_WEBHOOK_SECRET;
+    try {
+      const { buildServer } = await import("../src/server.js");
+      await expect(buildServer()).rejects.toThrow(/Enterprise SaaS configuration invalid/);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
 });

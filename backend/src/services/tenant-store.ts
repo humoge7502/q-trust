@@ -295,9 +295,13 @@ export class TenantStore {
    * Returns true when state was hydrated. No-op without a database.
    */
   private persistenceEnabled(): boolean {
+    // D-01: unit tests run with NODE_ENV=test/VITEST and must never hydrate
+    // from or flush to an ambient Postgres instance (test fixtures previously
+    // leaked into tenant_state_snapshots and made the suite non-deterministic).
+    if (process.env.NODE_ENV === "test" || process.env.VITEST) return false;
+    if (process.env.QTRUST_TENANT_PERSISTENCE === "0") return false;
     if (!pgPool) return false;
     if (process.env.QTRUST_TENANT_PERSISTENCE === "1") return true;
-    if (process.env.QTRUST_TENANT_PERSISTENCE === "0") return false;
     return process.env.NODE_ENV === "production";
   }
 

@@ -152,9 +152,17 @@ describe("Stages 4, 5 & 6 — Multi-Tenant Enterprise SaaS, Security & Billing",
     const signature = signRes.json().signature;
     expect(signature.scheme).toBe("Hybrid-Ed25519-MLDSA65");
 
+    const verifyAnonymous = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/kms/verify",
+      payload: { payload, signature },
+    });
+    expect(verifyAnonymous.statusCode).toBe(401);
+
     const verifyOk = await server.inject({
       method: "POST",
       url: "/v1/enterprise/kms/verify",
+      headers: { authorization: `Bearer ${token}` },
       payload: { payload, signature },
     });
     expect(verifyOk.statusCode).toBe(200);
@@ -164,6 +172,7 @@ describe("Stages 4, 5 & 6 — Multi-Tenant Enterprise SaaS, Security & Billing",
     const verifyTampered = await server.inject({
       method: "POST",
       url: "/v1/enterprise/kms/verify",
+      headers: { authorization: `Bearer ${token}` },
       payload: { payload: `${payload} tampered`, signature },
     });
     expect(verifyTampered.statusCode).toBe(200);

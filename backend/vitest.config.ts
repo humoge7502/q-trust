@@ -12,5 +12,10 @@ export default defineConfig({
     // bounded, but do not turn CPU contention into a false bug.
     testTimeout: 30_000,
     hookTimeout: 45_000,
+    // D-01 test isolation: never read/write an ambient Postgres tenant snapshot
+    // from unit tests, regardless of what PG env vars exist in the shell/CI.
+    env: {
+      QTRUST_TENANT_PERSISTENCE: "0",
+    },
   },
 });

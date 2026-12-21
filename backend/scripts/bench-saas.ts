@@ -102,16 +102,32 @@ async function main() {
 
   const results: Array<Record<string, unknown>> = [];
 
+  // The routes set per-route `config.rateLimit` (e.g. 30/min) which overrides
+  // global:false above. A benchmark needs unthrottled handlers, so each
+  // synthetic in-process request uses a distinct remoteAddress. Rate limiting
+  // itself is covered by the backend route tests, not measured here.
+  let requestSeq = 0;
+  const inject = (opts: { method: "GET" | "POST"; url: string; payload?: unknown; headers?: Record<string, string> }) =>
+    app.inject({
+      method: opts.method,
+      url: opts.url,
+      payload: opts.payload as never,
+      headers: opts.headers,
+      remoteAddress: `10.${Math.floor(requestSeq / 250) % 250}.${(requestSeq % 250) + 1}.${(requestSeq % 200) + 1}`,
+    }).finally(() => {
+      requestSeq += 1;
+    });
+
   for (const s of scenarios) {
     for (let i = 0; i < 5; i++) {
-      const res = await app.inject({ method: s.method, url: s.url, payload: s.payload as never });
+      const res = await inject({ method: s.method, url: s.url, payload: s.payload, headers: s.headers });
       if (res.statusCode >= 400) throw new Error(`${s.name} warmup failed: ${res.statusCode} ${res.body}`);
     }
     const samples: number[] = [];
     let lastStatus = 0;
     for (let i = 0; i < s.iterations; i++) {
       const t0 = performance.now();
-      const res = await app.inject({ method: s.method, url: s.url, payload: s.payload as never });
+      const res = await inject({ method: s.method, url: s.url, payload: s.payload, headers: s.headers });
       const dt = performance.now() - t0;
       lastStatus = res.statusCode;
       if (res.statusCode >= 400) throw new Error(`${s.name} failed: ${res.statusCode} ${res.body}`);
@@ -133,7 +149,7 @@ async function main() {
   let token = "";
   for (let i = 0; i < 12; i++) {
     const t0 = performance.now();
-    const res = await app.inject({
+    const res = await inject({
       method: "POST",
       url: "/v1/billing/onboard",
       payload: {
@@ -160,7 +176,7 @@ async function main() {
 
   const listSamples: number[] = [];
   for (let i = 0; i < 5; i++) {
-    const res = await app.inject({
+    const res = await inject({
       method: "GET",
       url: "/v1/enterprise/projects",
       headers: { authorization: `Bearer ${token}` },
@@ -169,7 +185,7 @@ async function main() {
   }
   for (let i = 0; i < 40; i++) {
     const t0 = performance.now();
-    const res = await app.inject({
+    const res = await inject({
       method: "GET",
       url: "/v1/enterprise/projects",
       headers: { authorization: `Bearer ${token}` },

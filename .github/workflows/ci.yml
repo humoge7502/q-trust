@@ -199,6 +199,9 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: frontend
+      - name: Frontend unit tests (D-09)
+        run: npx vitest run --reporter=dot
+        working-directory: frontend
       - run: npm run build
         working-directory: frontend
       # Audit the dependency tree that actually ships. The only remaining
@@ -334,6 +337,9 @@ jobs:
       # on-disk artifacts. A stale 0.9525 or an "outperforms" claim fails CI so the
       # project can never again contradict its own paper.
       - run: python scripts/verify_metric_consistency.py
+      # D-09: recompute the v4 de-duplicated held-out metrics from checked-in
+      # artifacts (F1 0.9205 keep_longest) so the published number cannot drift.
+      - run: python scripts/verify_codebert_eval.py
 
   sdk-mypy:
     name: SDK Type Check (mypy — strict)

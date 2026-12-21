@@ -62,8 +62,9 @@ ADR records the decisions taken and the remaining irreversible choices.
   subscriptions RLS, and columns matching the runtime record shapes.
 - **Evidence:** applied on live Postgres 16; cross-tenant SELECT/INSERT denied
   for a non-superuser role (see `TEST_EVIDENCE.md`).
-- **Residual:** runtime `TenantStore` is still in-memory; RLS is schema-ready
-  but not yet the persistence path. **Blocking SaaS gap F-06.**
+- **Residual:** runtime CRUD still loads/writes a single in-memory map (with
+  optional Postgres singleton-snapshot hydration/flush in production); RLS is
+  schema-ready but not the runtime query path. **Blocking SaaS gap F-06.**
 
 ## Open decisions (owner / next engineering cycle)
 
@@ -77,10 +78,17 @@ ADR records the decisions taken and the remaining irreversible choices.
   - **B (interim):** explicitly downgrade all pricing/docs to "single-instance
     reference deployment, data resets on restart"; keep RLS migration for
     future. Zero code risk, but not sellable as multi-tenant SaaS.
-- **Current behavior:** in-memory `Map`s; restart wipes all orgs/users/projects/
-  assets/audit logs/subscriptions. Do not market as durable.
-- **Note:** `withTenantTransaction` is defined but unused; tenant API keys are
-  created/hashed yet never authenticated by any middleware.
+- **Current behavior (updated):** default local/test runtime uses in-memory
+  `Map`s. When `QTRUST_PG_URL`/`DATABASE_URL` is configured and
+  `NODE_ENV=production` (or `QTRUST_TENANT_PERSISTENCE=1`), `server.ts` hydrates
+  `TenantStore` from a singleton JSONB row in `tenant_state_snapshots` and flushes
+  on `onSend`/`onClose` when the serialized state hash changes. This gives
+  single-writer restart durability (snapshot export/import round-trip is tested;
+  live-DB restart integration test not yet run) but **not** query-level RLS
+  isolation, failover, or horizontal scaling. Flush failures only log a warning.
+  Do not market as durable multi-tenant/horizontally scalable SaaS.
+- **Note:** `withTenantTransaction` is defined but unused by CRUD; tenant API
+  keys are created/hashed yet never authenticated by any middleware.
 
 ### ADR-07 — Per-tenant KMS vs deployment-global key ring **HUMAN GATE (scope)**
 - **Options:** wrap a per-org key (KEK derived from master + org id) and keep a
@@ -98,11 +106,13 @@ ADR records the decisions taken and the remaining irreversible choices.
   customer-facing copy (CTO-I).
 
 ### ADR-09 — Registration and auth hardening **HUMAN GATE (scope) + next cycle**
-- Two account-creation endpoints exist (`/v1/enterprise/auth/register` and
-  `/v1/billing/onboard`); no email verification; JWT HS256 8h with no `jti`
-  revocation; per-route login/onboarding rate limits added in hardening pass.
-  Decision: consolidate registration, add email verification + token
-  revocation/refresh before public launch.
+- Two account-creation endpoints exist (`/v1/enterprise/auth/register` now
+  delegates to the same onboarding path as `/v1/billing/onboard`); logout token
+  revocation and tampered-JWT rejection are tested (`cto-auth.test.ts`), but the
+  revocation set is in-memory; no email verification; JWT HS256 8h without
+  refresh-token flow; per-route login/onboarding rate limits added in hardening
+  pass. Decision: add email verification + durable revocation/refresh before
+  public launch.
 
 ### ADR-10 — ML inference deployment boundary
 - **Decision:** ml-inference serves the clean v4 model
@@ -118,9 +128,9 @@ ADR records the decisions taken and the remaining irreversible choices.
 
 | Concern | State | Verdict |
 |---|---|---|
-| Tenant isolation (API layer) | `claims.orgId` on every query; cross-tenant tests; RLS schema verified | PARTIAL (works in-process; not durable) |
-| Persistence / failover | in-memory Maps; Postgres migrations unused | **FAIL — blocking** |
-| Stateless horizontal scale | API holds org/user/project/audit/subscription state in memory + KMS key ring in memory (metadata file) | **FAIL** |
+| Tenant isolation (API layer) | `claims.orgId` on every query; cross-tenant tests; RLS schema verified; runtime uses singleton snapshot, not per-table RLS | PARTIAL (works in-process; snapshot single-writer) |
+| Persistence / failover | optional Postgres singleton snapshot hydrate/flush in production; default local in-memory; RLS CRUD unused | **PARTIAL — blocking for multi-instance** |
+| Stateless horizontal scale | API holds org/user/project/audit/subscription state in memory (single-writer snapshot) + KMS key ring in memory/metadata file | **FAIL** |
 | Rate limiting | Redis-backed when configured, per-IP+route+key bucket | PASS (with Redis) |
 | Billing provider | none; webhook receiver hardened | BLOCKED (owner/payments) |
 | Observability | Fastify logs, Prometheus metrics, Sentry hooks, audit plugin | PARTIAL (no staging dashboards/SLA) |

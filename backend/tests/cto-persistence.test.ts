@@ -55,4 +55,19 @@ describe("F-06 — TenantStore snapshot export/import round-trip (durability log
     expect(logs.entries).toHaveLength(1);
     expect(logs.chainVerified).toBe(true);
   });
+
+  it("refuses Postgres persistence under the test runner (D-01 isolation)", async () => {
+    const store = new TenantStore();
+    const prev = process.env.QTRUST_TENANT_PERSISTENCE;
+    process.env.QTRUST_TENANT_PERSISTENCE = "1";
+    try {
+      const internal = store as unknown as { persistenceEnabled(): boolean };
+      expect(internal.persistenceEnabled()).toBe(false);
+      await expect(store.hydrateFromPostgres()).resolves.toBe(false);
+      await expect(store.flush()).resolves.toBeUndefined();
+    } finally {
+      if (prev === undefined) delete process.env.QTRUST_TENANT_PERSISTENCE;
+      else process.env.QTRUST_TENANT_PERSISTENCE = prev;
+    }
+  });
 });
