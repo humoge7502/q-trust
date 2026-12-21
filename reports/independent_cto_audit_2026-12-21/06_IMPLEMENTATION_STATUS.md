@@ -44,7 +44,7 @@ Other jobs surfaced blockers, fixed in the follow-up commit:
 - **Planner Tests** — CI installed unpinned latest torch (2.16, which removed `torch.jit.script` used by torch-geometric 2.8.1). `ci.yml` now installs `torch==2.15.0` (CPU) + `planner/requirements.lock` (the committed lock).
 - **Backend Build & Test** — failed only at `npm audit --audit-level=high` (pre-existing vite 8.3.6 critical / semver moderate); `npm audit fix` → **0 vulnerabilities**; lockfile updated.
 - **Frontend Build** — failed only at the token ratchet: new enterprise dashboard added 184 raw palette classes (67 → 233). Mapped to semantic tokens (`night-*`, `quantum*`, new dark status tokens in `globals.css`) → **49 raw classes (down from baseline 67) PASS**.
-- **Metric Consistency Gate** — failed on a quoted `'outperform'` string in `docs/factory/MODEL_EVALUATION.md`; reworded to `planner-superiority claims` → PASS locally.
+- **Metric Consistency Gate** — failed on a forbidden planner-superiority phrase in `docs/factory/MODEL_EVALUATION.md`; reworded to `planner-superiority claims` → PASS locally.
 - **Frontend E2E** — 76 passed, 1 failed: `/enterprise` mobile a11y (scrollable region without keyboard access). Added `tabIndex={0}` to the three scrollable wrappers; `a11y-enterprise.spec.ts` passes 2/2 on mobile-chromium locally.
 - **CodeQL** — flagged ReDoS patterns in `dependency-discovery.ts` + `tenant-store.ts` slugify (rewritten linear/manual), fast SHA-256 on tenant API keys (now HMAC-SHA256 with server pepper + justified suppression on non-password integrity digests), and `js/missing-rate-limiting` on the persistence hooks (global rate-limit is registered; justified `codeql[...]` suppression on the lifecycle hooks).
 
