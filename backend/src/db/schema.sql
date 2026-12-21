@@ -89,3 +89,19 @@ CREATE TABLE IF NOT EXISTS processed_blocks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_processed_blocks_number ON processed_blocks (block_number DESC);
+
+-- Stage 1: Dependency discovery scan metadata & CycloneDX CBOM digest log.
+CREATE TABLE IF NOT EXISTS dependency_scans (
+    scan_id               TEXT PRIMARY KEY,
+    target_hash           TEXT NOT NULL,
+    cbom_digest           TEXT NOT NULL,
+    files_processed       INTEGER NOT NULL DEFAULT 0,
+    total_dependencies    INTEGER NOT NULL DEFAULT 0,
+    crypto_dependencies   INTEGER NOT NULL DEFAULT 0,
+    quantum_vulnerable    INTEGER NOT NULL DEFAULT 0,
+    quantum_safe          INTEGER NOT NULL DEFAULT 0,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_dependency_scans_target ON dependency_scans (target_hash, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dependency_scans_digest ON dependency_scans (cbom_digest);

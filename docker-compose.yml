@@ -31,7 +31,11 @@ services:
       - QTRUST_REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379
       - QTRUST_PG_URL=postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
       - QTRUST_PLANNER_URL=http://planner:8000
+      - QTRUST_CODEBERT_URL=http://ml-inference:8010
       - QTRUST_PLANNER_API_KEY=${QTRUST_PLANNER_API_KEY:?QTRUST_PLANNER_API_KEY must be set in .env}
+      - QTRUST_JWT_SECRET=${QTRUST_JWT_SECRET:-qtrust-change-me-enterprise-jwt-secret-32chars}
+      - QTRUST_KMS_MASTER_KEY=${QTRUST_KMS_MASTER_KEY:-}
+      - QTRUST_BILLING_WEBHOOK_SECRET=${QTRUST_BILLING_WEBHOOK_SECRET:-qtrust-change-me-billing-webhook-secret}
       - QTRUST_SCAN_ALLOWED_ROOTS=${QTRUST_SCAN_ALLOWED_ROOTS:?QTRUST_SCAN_ALLOWED_ROOTS must be set in .env}
       - QTRUST_BASE_SEPOLIA_RPC=${QTRUST_BASE_SEPOLIA_RPC:-https://sepolia.base.org}
       - QTRUST_DATA_DIR=/var/lib/qtrust
@@ -99,7 +103,9 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:-qtrust}
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./backend/src/db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+      - ./backend/src/db/schema.sql:/docker-entrypoint-initdb.d/00_schema.sql:ro
+      - ./backend/src/db/migrations/001_dependency_scans.sql:/docker-entrypoint-initdb.d/01_dependency_scans.sql:ro
+      - ./backend/src/db/migrations/002_enterprise_saas.sql:/docker-entrypoint-initdb.d/02_enterprise_saas.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qtrust} -d ${POSTGRES_DB:-qtrust}"]
       interval: 5s
@@ -133,6 +139,21 @@ services:
       - QTRUST_DEVICE=auto
     # NVIDIA GPU passthrough lives in docker-compose.gpu.yml (optional).
     # The planner transparently falls back to CPU when no device is exposed.
+    networks:
+      - qtrust-net
+
+  ml-inference:
+    build:
+      context: ./ml-inference
+      dockerfile: Dockerfile
+    image: qtrust-ml-inference:1.0.0
+    container_name: qtrust-ml-inference
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8010:8010"
+    environment:
+      - QTRUST_CODEBERT_MODEL=${QTRUST_CODEBERT_MODEL:-KRISHNAPURI/q-trust-crypto-detector}
+      - QTRUST_TEMPERATURE=${QTRUST_TEMPERATURE:-1.2142}
     networks:
       - qtrust-net
 

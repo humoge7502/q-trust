@@ -88,6 +88,7 @@ export const MAX_OPERATOR_KEY_LENGTH = 512;
 const GET: ReadonlySet<string> = new Set(["GET"]);
 const POST: ReadonlySet<string> = new Set(["POST"]);
 const GET_POST: ReadonlySet<string> = new Set(["GET", "POST"]);
+const ENTERPRISE_CRUD: ReadonlySet<string> = new Set(["GET", "POST", "PATCH", "DELETE"]);
 
 /**
  * Every entry is (exact path or segment prefix) -> authorization class.
@@ -140,6 +141,13 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/passport", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/pqc/verify", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/advise", methods: POST, routeClass: "public-compute" },
+  // Stage 1 Core Engine, Stage 2 AI Migration, Stage 4/5 Enterprise JWT & Stage 6 Billing.
+  // Enterprise & billing endpoints enforce their own Bearer JWT + RBAC middleware on the backend.
+  { prefix: "/v1/scan/dependencies", methods: GET_POST, routeClass: "public-compute" },
+  { prefix: "/v1/engine/", methods: GET_POST, routeClass: "public-compute" },
+  { prefix: "/v1/ai/", methods: GET_POST, routeClass: "public-compute" },
+  { prefix: "/v1/enterprise/", methods: ENTERPRISE_CRUD, routeClass: "public-compute" },
+  { prefix: "/v1/billing/", methods: GET_POST, routeClass: "public-compute" },
   // GET is deliberately allowed here: a read-only liveness probe that reports
   // which planner implementation is serving plans. `public-read` keeps it
   // observable from a browser and from the production canary, and it exposes

@@ -14,6 +14,11 @@ import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js
 import { fetchWithRetry } from "./services/upstream.js";
 import { appendScanHistory, hashScanTarget } from "./services/scan-history-store.js";
 import { registerScannerRoutes } from "./routes/scanner.js";
+import { registerDependencyRoutes } from "./routes/dependencies.js";
+import { registerEngineRoutes } from "./routes/engine.js";
+import { registerAiMigrationRoutes } from "./routes/ai-migration.js";
+import { registerEnterpriseRoutes } from "./routes/enterprise.js";
+import { registerBillingRoutes } from "./routes/billing.js";
 import { registerRelayRoutes } from "./routes/relay.js";
 import { registerGPURoutes } from "./services/gpu-service.js";
 import { registerHealthRoutes } from "./routes/health.js";
@@ -117,7 +122,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   // REG-14: API returns JSON, not HTML — CSP false is intentional for /docs Swagger UI.
   // Frontend (Next.js) enforces strict CSP via next.config.js (QTRUST-014).
   await server.register(helmet, { contentSecurityPolicy: false, hsts: { maxAge: 15552000 } });
-  server.register(cors, { origin: CORS_ORIGINS.includes("*") ? true : CORS_ORIGINS, methods: ["GET", "POST", "OPTIONS"] });
+  server.register(cors, { origin: CORS_ORIGINS.includes("*") ? true : CORS_ORIGINS, methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"] });
 
   const rateLimitOptions = {
     max: Number(process.env.QTRUST_RATE_LIMIT_MAX) || 120,
@@ -189,9 +194,15 @@ export async function buildServer(): Promise<FastifyInstance> {
   if (scannerProxy) {
     server.addHook("preHandler", async (request, reply) => {
       const path = request.url.split("?")[0] ?? "";
-      // Repository ingestion and snippet scanning run in-process (or via the
-      // hosted scanner service), never through the operator tunnel.
-      if (path === "/v1/scan/repo" || path === "/v1/scan/snippet") {
+      // Repository ingestion, snippet scanning, and dependency discovery run
+      // in-process (or via the hosted scanner service), never through the
+      // operator tunnel.
+      if (
+        path === "/v1/scan/repo" ||
+        path === "/v1/scan/snippet" ||
+        path === "/v1/scan/dependencies" ||
+        path === "/v1/scan/dependencies/ecosystems"
+      ) {
         return;
       }
       if (
@@ -270,6 +281,11 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerAssuranceRoutes(server);
   await registerRelayRoutes(server);
   registerScannerRoutes(server);
+  await registerDependencyRoutes(server);
+  await registerEngineRoutes(server);
+  await registerAiMigrationRoutes(server);
+  await registerEnterpriseRoutes(server);
+  await registerBillingRoutes(server);
   await server.register(registerGPURoutes);
   await registerWebhookRoutes(server, redis);
   await registerAuthRoutes(server);
