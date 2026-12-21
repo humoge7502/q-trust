@@ -123,6 +123,18 @@
   --color-quantum-soft: #67e8f9; /* cyan-300 — bright/hover state */
   --color-quantum-dim: #0e7490;  /* cyan-700 — pressed/subdued edge */
 
+  /* Dark enterprise status inks/surfaces — readable on --color-night
+     (used by the /enterprise workspace; replaces raw slate/emerald/rose/
+     amber literals so the token ratchet stays flat). */
+  --color-night-success: #6ee7b7;
+  --color-night-success-soft: #a7f3d0;
+  --color-night-success-surface: #052e22;
+  --color-night-danger: #fda4af;
+  --color-night-danger-surface: #3b0d16;
+  --color-night-warning: #fcd34d;
+  --color-night-warning-surface: #3b2a06;
+  --color-night-primary-surface: #083344;
+
   /* Display type scale. The marketing layer was setting the same editorial
      scale through per-section clamp() literals; these roles make the hierarchy
      a token decision. Tailwind v4 exposes each as `text-hero`, etc., with the

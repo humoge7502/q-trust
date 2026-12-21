@@ -224,9 +224,11 @@ jobs:
           cache: pip
       - name: Install planner dependencies (CPU torch)
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -r planner/requirements.txt
-          pip install pytest httpx scipy numpy
+          # Install the committed lockfile (torch 2.15.0 + torch-geometric 2.8.1);
+          # unpinned latest torch 2.16 removed torch.jit.script used by torch-geometric.
+          pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r planner/requirements.lock
+          pip install pytest httpx
       - name: Run planner tests
         run: pytest planner/tests/ -v
         env:

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool as pgPool } from "./indexer.js";
 import type { EnterpriseRole } from "./enterprise-auth.js";
@@ -149,12 +149,21 @@ export function currentPeriodKey(date = new Date()): string {
 }
 
 function slugify(name: string): string {
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
+  let base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  while (base.startsWith("-")) base = base.slice(1);
+  while (base.endsWith("-")) base = base.slice(0, -1);
+  base = base.slice(0, 40);
+  while (base.endsWith("-")) base = base.slice(0, -1);
   return base || "org";
+}
+
+/** Server-side pepper for tenant API-key digests (falls back to the JWT secret). */
+function tenantKeyPepper(): string {
+  const p = process.env.QTRUST_TENANT_KEY_PEPPER?.trim();
+  if (p && p.length >= 16) return p;
+  const jwt = process.env.QTRUST_JWT_SECRET?.trim();
+  if (jwt && jwt.length >= 16) return jwt;
+  return "qtrust-tenant-key-pepper-dev-only";
 }
 
 function hashAuditEntry(entry: {
@@ -177,6 +186,8 @@ function hashAuditEntry(entry: {
     prevHash: entry.prevHash,
     createdAt: entry.createdAt,
   });
+  // codeql[js/insufficient-password-hash] Integrity digest of the audit hash
+  // chain over public event fields — not a password hash.
   return createHash("sha256").update(canonical).digest("hex");
 }
 
@@ -324,6 +335,9 @@ export class TenantStore {
       }
     }
     const json = JSON.stringify(this.exportState());
+    // codeql[js/insufficient-password-hash] Change-detection digest of the
+    // persisted state snapshot — not a password hash (API key digests inside
+    // the snapshot are HMAC-SHA256 of 256-bit random secrets).
     const hash = createHash("sha256").update(json).digest("hex");
     if (hash === this.lastPersistedHash) return;
     this.flushInFlight = (async () => {
@@ -483,7 +497,10 @@ export class TenantStore {
     const rawSecret = randomBytes(24).toString("base64url");
     const plaintextKey = `qt_ent_${rawSecret}`;
     const keyPrefix = plaintextKey.slice(0, 14);
-    const keyHash = createHash("sha256").update(plaintextKey).digest("hex");
+    // codeql[js/insufficient-password-hash] API keys are 256-bit random secrets,
+    // not user passwords; a keyed HMAC-SHA256 digest is appropriate (a slow
+    // password hash would be an unnecessary per-request DoS vector).
+    const keyHash = createHmac("sha256", tenantKeyPepper()).update(plaintextKey).digest("hex");
     const record: TenantApiKeyRecord = {
       id: randomUUID(),
       orgId: params.orgId,

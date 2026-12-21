@@ -690,7 +690,7 @@ function parseRequirementsTxt(content: string, manifestFile: string): Discovered
 function parsePyprojectToml(content: string, manifestFile: string): DiscoveredDependency[] {
   const deps: DiscoveredDependency[] = [];
   // Extract PEP 621 dependencies = [ ... ]
-  const pep621 = /dependencies\s*=\s*\[([\s\S]*?)\]/g;
+  const pep621 = /dependencies\s*=\s*\[([^\]]*)\]/g;
   let m: RegExpExecArray | null;
   while ((m = pep621.exec(content)) !== null) {
     const items = m[1].match(/["']([^"']+)["']/g) ?? [];
@@ -709,16 +709,19 @@ function parsePyprojectToml(content: string, manifestFile: string): DiscoveredDe
     }
   }
   // Extract Poetry [tool.poetry.dependencies]
-  const poetrySection = /\[tool\.poetry\.dependencies\]([\s\S]*?)(?:\n\[|$)/.exec(content);
+  const poetrySection = /\[tool\.poetry\.dependencies\]([^\[]*)/.exec(content);
   if (poetrySection) {
     for (const line of poetrySection[1].split(/\r?\n/)) {
       const cleaned = line.split("#")[0].trim();
       if (!cleaned) continue;
-      const kv = /^([A-Za-z0-9._-]+)\s*=\s*(.+)$/.exec(cleaned);
-      if (!kv || kv[1].toLowerCase() === "python") continue;
-      const verMatch = /["']([^"']+)["']/.exec(kv[2]);
+      const eq = cleaned.indexOf("=");
+      if (eq <= 0) continue;
+      const name = cleaned.slice(0, eq).trim();
+      const value = cleaned.slice(eq + 1).trim();
+      if (!/^[A-Za-z0-9._-]+$/.test(name) || name.toLowerCase() === "python") continue;
+      const verMatch = /["']([^"']+)["']/.exec(value);
       deps.push(makeDep({
-        name: kv[1],
+        name,
         version: verMatch ? verMatch[1] : "unspecified",
         ecosystem: "pypi",
         manifestFile,
@@ -744,13 +747,29 @@ function parseCargoToml(content: string, manifestFile: string): DiscoveredDepend
       continue;
     }
     if (!currentScope) continue;
-    const kv = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(line);
-    if (!kv) continue;
-    const version =
-      /version\s*=\s*["']([^"']+)["']/.exec(kv[2])?.[1] ??
-      /^["']([^"']+)["']$/.exec(kv[2].trim())?.[1] ??
-      "unspecified";
-    deps.push(makeDep({ name: kv[1], version, ecosystem: "cargo", manifestFile, direct: true, scope: currentScope }));
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const name = line.slice(0, eq).trim();
+    const value = line.slice(eq + 1).trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) continue;
+    let version = "unspecified";
+    if (value.startsWith('"') || value.startsWith("'")) {
+      const quote = value[0];
+      const end = value.indexOf(quote, 1);
+      if (end > 1) version = value.slice(1, end);
+    } else {
+      for (const part of value.split(",")) {
+        const seg = part.trim();
+        if (!seg.startsWith("version")) continue;
+        const eq2 = seg.indexOf("=");
+        if (eq2 < 0) continue;
+        const raw = seg.slice(eq2 + 1).trim();
+        const quote = raw[0];
+        const end = quote === '"' || quote === "'" ? raw.indexOf(quote, 1) : -1;
+        if (end > 1) version = raw.slice(1, end);
+      }
+    }
+    deps.push(makeDep({ name, version, ecosystem: "cargo", manifestFile, direct: true, scope: currentScope }));
   }
   return deps;
 }
@@ -825,7 +844,7 @@ function parsePomXml(content: string, manifestFile: string): DiscoveredDependenc
 
 function parseGradle(content: string, manifestFile: string): DiscoveredDependency[] {
   const deps: DiscoveredDependency[] = [];
-  const depRe = /\b(implementation|api|compileOnly|runtimeOnly|testImplementation)\s*\(?\s*["']([^:"']+):([^:"']+)(?::([^"']+))?["']\s*\)?/g;
+  const depRe = /\b(implementation|api|compileOnly|runtimeOnly|testImplementation)[ \t]*(?:\([ \t]*)?["']([^:"']+):([^:"']+)(?::([^"']+))?["']/g;
   let m: RegExpExecArray | null;
   while ((m = depRe.exec(content)) !== null) {
     const scope: DiscoveredDependency["scope"] = m[1] === "testImplementation" ? "dev" : "runtime";

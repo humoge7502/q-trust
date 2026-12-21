@@ -36,6 +36,18 @@ Commit: `e0a349e` on `feat/factory-saas-hardening` (local; no merge).
 | **F-06** | `TenantStore` export/import snapshot + `hydrateFromPostgres()`/`flush()`; wired to server `onSend`/`onClose` hooks; gated by `QTRUST_TENANT_PERSISTENCE` (on in production, opt-in in dev/test) so tests don't touch an ambient DB | `backend/tests/cto-persistence.test.ts` |
 | **CTO-M (frontend flake)** | `vitest.config.mts` `testTimeout: 15000` (5s default flaked under 46-file parallel jsdom load; file passes in 292ms alone) | rerun |
 
+## CI round 1 (PR #217) — findings fixed
+
+First CI run (commit `71f1e51`): **Solidity Tests passed `forge build`, `forge test -vvv` and the storage-layout guard** (only the slow `forge coverage` step remained running).
+Other jobs surfaced blockers, fixed in the follow-up commit:
+
+- **Planner Tests** — CI installed unpinned latest torch (2.16, which removed `torch.jit.script` used by torch-geometric 2.8.1). `ci.yml` now installs `torch==2.15.0` (CPU) + `planner/requirements.lock` (the committed lock).
+- **Backend Build & Test** — failed only at `npm audit --audit-level=high` (pre-existing vite 8.3.6 critical / semver moderate); `npm audit fix` → **0 vulnerabilities**; lockfile updated.
+- **Frontend Build** — failed only at the token ratchet: new enterprise dashboard added 184 raw palette classes (67 → 233). Mapped to semantic tokens (`night-*`, `quantum*`, new dark status tokens in `globals.css`) → **49 raw classes (down from baseline 67) PASS**.
+- **Metric Consistency Gate** — failed on a quoted `'outperform'` string in `docs/factory/MODEL_EVALUATION.md`; reworded to `planner-superiority claims` → PASS locally.
+- **Frontend E2E** — 76 passed, 1 failed: `/enterprise` mobile a11y (scrollable region without keyboard access). Added `tabIndex={0}` to the three scrollable wrappers; `a11y-enterprise.spec.ts` passes 2/2 on mobile-chromium locally.
+- **CodeQL** — flagged ReDoS patterns in `dependency-discovery.ts` + `tenant-store.ts` slugify (rewritten linear/manual), fast SHA-256 on tenant API keys (now HMAC-SHA256 with server pepper + justified suppression on non-password integrity digests), and `js/missing-rate-limiting` on the persistence hooks (global rate-limit is registered; justified `codeql[...]` suppression on the lifecycle hooks).
+
 ## Still open (explicitly not done / blocked)
 
 1. **Email verification + SSO/SCIM** — needs mail/IdP infrastructure; not
