@@ -6,7 +6,7 @@ fastapi>=0.141.1
 uvicorn>=0.56.0
 pydantic>=2.14.4
 numpy>=2.5.5
-redis>=8.2.0
+redis>=8.2.1
 # Security floor (pip-audit 2026-09-19): anyio<4.14.2 carries
 # CVE-2026-63374/64847/63349; pulled in transitively via fastapi/starlette.
 anyio>=4.16.0
