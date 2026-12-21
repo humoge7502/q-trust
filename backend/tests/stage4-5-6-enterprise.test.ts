@@ -35,7 +35,7 @@ describe("Stages 4, 5 & 6 — Multi-Tenant Enterprise SaaS, Security & Billing",
         ownerEmail: "owner@alpha.example",
         ownerName: "Alice Owner",
         password: "StrongPassword123!",
-        planTier: "pro",
+        planTier: "free",
         initialProjectName: "Alpha Core Banking",
       },
     });
@@ -125,7 +125,7 @@ describe("Stages 4, 5 & 6 — Multi-Tenant Enterprise SaaS, Security & Billing",
         ownerEmail: "ciso@qvault.example",
         ownerName: "CISO Admin",
         password: "StrongPassword123!",
-        planTier: "enterprise",
+        planTier: "free",
       },
     });
     const token = onboard.json().accessToken as string;

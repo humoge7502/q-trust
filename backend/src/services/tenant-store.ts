@@ -180,7 +180,28 @@ function hashAuditEntry(entry: {
   return createHash("sha256").update(canonical).digest("hex");
 }
 
-class TenantStore {
+export interface TenantStoreSnapshot {
+  version: 1;
+  orgs: OrganizationRecord[];
+  users: UserRecord[];
+  memberships: MembershipRecord[];
+  apiKeys: TenantApiKeyRecord[];
+  projects: ProjectRecord[];
+  assets: CryptoAssetRecord[];
+  auditLogsByOrg: Record<string, EnterpriseAuditLogRecord[]>;
+  subscriptionsByOrg: Record<string, SubscriptionRecord>;
+  usageRecords: UsageRecord[];
+  securityEvents: Array<{
+    id: string;
+    orgId: string;
+    severity: "info" | "warning" | "critical";
+    category: string;
+    message: string;
+    timestamp: string;
+  }>;
+}
+
+export class TenantStore {
   private orgs = new Map<string, OrganizationRecord>();
   private users = new Map<string, UserRecord>();
   private usersByEmail = new Map<string, string>();
@@ -212,6 +233,115 @@ class TenantStore {
     this.subscriptionsByOrg.clear();
     this.usageRecords = [];
     this.securityEvents = [];
+    this.lastPersistedHash = "";
+  }
+
+  private lastPersistedHash = "";
+  private flushInFlight: Promise<void> | null = null;
+
+  /** Serialize the full store state (for durable snapshots / round-trip tests). */
+  exportState(): TenantStoreSnapshot {
+    return {
+      version: 1,
+      orgs: Array.from(this.orgs.values()),
+      users: Array.from(this.users.values()),
+      memberships: Array.from(this.memberships.values()),
+      apiKeys: Array.from(this.apiKeys.values()),
+      projects: Array.from(this.projects.values()),
+      assets: Array.from(this.assets.values()),
+      auditLogsByOrg: Object.fromEntries(this.auditLogsByOrg),
+      subscriptionsByOrg: Object.fromEntries(this.subscriptionsByOrg),
+      usageRecords: [...this.usageRecords],
+      securityEvents: [...this.securityEvents],
+    };
+  }
+
+  /** Replace all in-memory state from a snapshot (used on hydrate). */
+  importState(state: TenantStoreSnapshot): void {
+    this.reset();
+    if (!state || state.version !== 1) return;
+    for (const o of state.orgs ?? []) this.orgs.set(o.id, o);
+    for (const u of state.users ?? []) {
+      this.users.set(u.id, u);
+      this.usersByEmail.set(u.email.trim().toLowerCase(), u.id);
+    }
+    for (const m of state.memberships ?? []) this.memberships.set(m.id, m);
+    for (const k of state.apiKeys ?? []) this.apiKeys.set(k.id, k);
+    for (const p of state.projects ?? []) this.projects.set(p.id, p);
+    for (const a of state.assets ?? []) this.assets.set(a.id, a);
+    for (const [orgId, logs] of Object.entries(state.auditLogsByOrg ?? {})) {
+      this.auditLogsByOrg.set(orgId, logs);
+    }
+    for (const [orgId, sub] of Object.entries(state.subscriptionsByOrg ?? {})) {
+      this.subscriptionsByOrg.set(orgId, sub);
+    }
+    this.usageRecords = [...(state.usageRecords ?? [])];
+    this.securityEvents = [...(state.securityEvents ?? [])];
+  }
+
+  /**
+   * Load the persisted singleton snapshot when PostgreSQL is configured.
+   * Returns true when state was hydrated. No-op without a database.
+   */
+  private persistenceEnabled(): boolean {
+    if (!pgPool) return false;
+    if (process.env.QTRUST_TENANT_PERSISTENCE === "1") return true;
+    if (process.env.QTRUST_TENANT_PERSISTENCE === "0") return false;
+    return process.env.NODE_ENV === "production";
+  }
+
+  async hydrateFromPostgres(): Promise<boolean> {
+    if (!this.persistenceEnabled()) return false;
+    const pool = pgPool;
+    if (!pool) return false;
+    await pool.query(
+      "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+    );
+    const res = await pool.query(
+      "SELECT state FROM tenant_state_snapshots WHERE scope = 'singleton'",
+    );
+    if (!res.rowCount) return false;
+    const state = res.rows[0].state as TenantStoreSnapshot;
+    this.importState(state);
+    this.lastPersistedHash = createHash("sha256").update(JSON.stringify(state)).digest("hex");
+    return true;
+  }
+
+  /**
+   * Persist the current state to PostgreSQL when it changed. No-op without a
+   * database. Called from the server's onSend/onClose hooks so a response is
+   * only sent after the state change is durable.
+   */
+  async flush(): Promise<void> {
+    if (!this.persistenceEnabled()) return;
+    const pool = pgPool;
+    if (!pool) return;
+    if (this.flushInFlight) {
+      try {
+        await this.flushInFlight;
+      } catch {
+        // fall through and retry with current state
+      }
+    }
+    const json = JSON.stringify(this.exportState());
+    const hash = createHash("sha256").update(json).digest("hex");
+    if (hash === this.lastPersistedHash) return;
+    this.flushInFlight = (async () => {
+      await pool.query(
+        "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+      );
+      await pool.query(
+        "INSERT INTO tenant_state_snapshots (scope, state, updated_at) VALUES ('singleton', $1::jsonb, now()) " +
+          "ON CONFLICT (scope) DO UPDATE SET state = EXCLUDED.state, updated_at = now()",
+        [json],
+      );
+      this.lastPersistedHash = hash;
+    })();
+    try {
+      await this.flushInFlight;
+    } finally {
+      this.flushInFlight = null;
+    }
   }
 
   // ---- Organizations ----

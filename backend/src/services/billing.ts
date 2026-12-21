@@ -35,6 +35,9 @@ export interface PlanDefinition {
     monthlyReports: number;
   };
   features: string[];
+  /** True only when the tier can actually be bought right now (free = yes). */
+  purchasable: boolean;
+  purchaseNote: string;
 }
 
 export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
@@ -57,6 +60,8 @@ export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
       "Post-quantum readiness scorecard",
       "Tamper-evident audit log (30-day retention)",
     ],
+    purchasable: true,
+    purchaseNote: "Free tier — self-serve onboarding available immediately.",
   },
   pro: {
     tier: "pro",
@@ -73,11 +78,13 @@ export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
     },
     features: [
       "Everything in Developer Free",
-      "CodeBERTa v4 AI vulnerability classification & code-level migration assist",
+      "CodeBERTa v4 AI vulnerability classification & code-level migration assist (ML-alone ~0.9047 F1)",
       "Role-Based Access Control (Owner, Admin, Security Engineer, Auditor)",
       "Hybrid Ed25519 + ML-DSA-65 (FIPS 204) KMS attestation signing",
-      "Compliance dashboards (NIST IR 8547, CNSA 2.0, NIST SP 800-131A, EU DORA)",
+      "Readiness & gap-analysis dashboards (NIST IR 8547, CNSA 2.0, NIST SP 800-131A, DORA heuristic mapping — not a legal compliance determination)",
     ],
+    purchasable: false,
+    purchaseNote: "Not purchasable yet: no payment provider is integrated. Paid activation requires an owner-approved provider and a signed webhook.",
   },
   enterprise: {
     tier: "enterprise",
@@ -94,11 +101,13 @@ export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
     },
     features: [
       "Everything in Security Pro",
-      "Dedicated PostgreSQL Row-Level Security (RLS) tenant isolation",
-      "Zero-downtime KMS key rotation & custom HSM/KMS integration",
-      "Executive board-ready compliance reports & SLA monitoring",
-      "Scoped automation API keys & webhook integrations",
+      "PostgreSQL snapshot persistence when a database is configured (normalized per-table RLS isolation planned)",
+      "Durable versioned KMS key rotation (HSM/custom KMS integration planned)",
+      "Executive readiness reports (SLA monitoring planned)",
+      "Scoped automation API keys (webhook integrations available)",
     ],
+    purchasable: false,
+    purchaseNote: "Not purchasable yet: no payment provider is integrated, and persistence/SSO enterprise features are not complete.",
   },
 };
 
@@ -214,7 +223,9 @@ export function onboardEnterpriseCustomer(params: {
   planTier?: PlanTier;
   initialProjectName?: string;
 }) {
-  const tier: PlanTier = params.planTier ?? "free";
+  // Defense in depth: self-serve onboarding always starts on Free. Paid tiers
+  // can only be activated by a verified billing webhook.
+  const tier: PlanTier = "free";
   const org = tenantStore.createOrganization(params.organizationName, tier);
   const user = tenantStore.createUser({
     email: params.ownerEmail,
@@ -259,30 +270,34 @@ export function onboardEnterpriseCustomer(params: {
   };
 }
 
-/** Create a checkout session (instant activation in dev/test, or external checkout handle in prod). */
+/**
+ * Create a checkout session for a plan change.
+ *
+ * Paid tiers NEVER activate from caller input: only a verified billing webhook
+ * (`processBillingWebhookEvent`) may upgrade a subscription. Returns a pending
+ * checkout handle until a real payment provider is wired (owner decision).
+ */
 export function createBillingCheckout(params: {
   orgId: string;
   targetPlan: PlanTier;
   billingCycle: "monthly" | "annual";
   actorUserId: string;
   actorEmail: string;
-  activateImmediately?: boolean;
 }) {
   const plan = PLAN_CATALOG[params.targetPlan];
   const sessionId = `cs_qtrust_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
   const amountUsd = params.billingCycle === "annual" ? plan.annualPriceUsd : plan.monthlyPriceUsd;
 
-  const shouldActivate =
-    params.activateImmediately === true ||
-    params.targetPlan === "free" ||
-    !process.env.QTRUST_BILLING_PROVIDER_KEY;
+  // Only downgrading to the free tier may apply immediately. Paid upgrades
+  // stay pending until a signed webhook confirms payment.
+  const shouldActivate = params.targetPlan === "free";
 
   let subscription = tenantStore.getSubscription(params.orgId);
   if (shouldActivate) {
     const now = new Date();
     const durationDays = params.billingCycle === "annual" ? 365 : 30;
     subscription = tenantStore.upsertSubscription(params.orgId, {
-      planTier: params.targetPlan,
+      planTier: "free",
       status: "active",
       billingCycle: params.billingCycle,
       providerSubscriptionId: `sub_${sessionId}`,
@@ -311,13 +326,31 @@ export function createBillingCheckout(params: {
     planTier: params.targetPlan,
     billingCycle: params.billingCycle,
     amountUsd,
+    providerConfigured: Boolean(process.env.QTRUST_BILLING_PROVIDER_KEY),
+    purchasable: plan.purchasable && Boolean(process.env.QTRUST_BILLING_PROVIDER_KEY),
+    purchaseNote: plan.purchaseNote,
     status: shouldActivate ? "completed" : "pending_payment",
     subscription,
   };
 }
 
+export function resolveBillingWebhookSecret(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const secret = env.QTRUST_BILLING_WEBHOOK_SECRET?.trim();
+  if (env.NODE_ENV === "production") {
+    if (!secret || secret.length < 16) {
+      throw new Error(
+        "QTRUST_BILLING_WEBHOOK_SECRET (>= 16 chars) must be configured in production",
+      );
+    }
+    return secret;
+  }
+  return secret && secret.length > 0 ? secret : "qtrust-dev-billing-webhook-secret";
+}
+
 function billingWebhookSecret(): string {
-  return process.env.QTRUST_BILLING_WEBHOOK_SECRET?.trim() || "qtrust-dev-billing-webhook-secret";
+  return resolveBillingWebhookSecret();
 }
 
 export function signBillingWebhookPayload(rawPayload: string): string {
@@ -330,6 +363,28 @@ export function verifyBillingWebhookSignature(rawPayload: string, signatureHeade
   const a = Buffer.from(clean, "utf8");
   const b = Buffer.from(expected, "utf8");
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Replay protection: a valid signature over the same payload can be replayed
+// indefinitely otherwise. Entries expire after 5 minutes; an explicit provider
+// event id is preferred, falling back to the signature hex.
+const billingWebhookReplayCache = new Map<string, number>();
+const BILLING_REPLAY_TTL_MS = 5 * 60 * 1000;
+
+export function consumeBillingWebhookReplayProtection(
+  key: string,
+  now: number = Date.now(),
+): boolean {
+  for (const [k, exp] of billingWebhookReplayCache) {
+    if (exp <= now) billingWebhookReplayCache.delete(k);
+  }
+  if (billingWebhookReplayCache.has(key)) return false;
+  billingWebhookReplayCache.set(key, now + BILLING_REPLAY_TTL_MS);
+  return true;
+}
+
+export function resetBillingWebhookReplayCache(): void {
+  billingWebhookReplayCache.clear();
 }
 
 export function processBillingWebhookEvent(event: {

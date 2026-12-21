@@ -94,14 +94,16 @@ function forwardedHeaders(
     // a raw key — both of which the backend's `requireApiKey` accepts as
     // `x-api-key`.
     if (callerCredential) headers.set("x-api-key", callerCredential);
-  } else {
+  } else if (routeClass === "public-read" || routeClass === "public-compute") {
     const apiKey = serverApiKey();
     if (apiKey) headers.set("x-api-key", apiKey);
   }
 
-  const authorization = request.headers.get("authorization");
-  if (authorization && authorization.startsWith("Bearer ")) {
-    headers.set("authorization", authorization);
+  if (routeClass === "tenant") {
+    const authorization = request.headers.get("authorization");
+    if (authorization && authorization.startsWith("Bearer ")) {
+      headers.set("authorization", authorization);
+    }
   }
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);

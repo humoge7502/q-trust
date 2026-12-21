@@ -33,9 +33,10 @@ services:
       - QTRUST_PLANNER_URL=http://planner:8000
       - QTRUST_CODEBERT_URL=http://ml-inference:8010
       - QTRUST_PLANNER_API_KEY=${QTRUST_PLANNER_API_KEY:?QTRUST_PLANNER_API_KEY must be set in .env}
-      - QTRUST_JWT_SECRET=${QTRUST_JWT_SECRET:-qtrust-change-me-enterprise-jwt-secret-32chars}
-      - QTRUST_KMS_MASTER_KEY=${QTRUST_KMS_MASTER_KEY:-}
-      - QTRUST_BILLING_WEBHOOK_SECRET=${QTRUST_BILLING_WEBHOOK_SECRET:-qtrust-change-me-billing-webhook-secret}
+      - QTRUST_JWT_SECRET=${QTRUST_JWT_SECRET:?QTRUST_JWT_SECRET must be set in .env (>= 32 chars)}
+      - QTRUST_KMS_MASTER_KEY=${QTRUST_KMS_MASTER_KEY:?QTRUST_KMS_MASTER_KEY must be set in .env (64 hex chars)}
+      - QTRUST_BILLING_WEBHOOK_SECRET=${QTRUST_BILLING_WEBHOOK_SECRET:?QTRUST_BILLING_WEBHOOK_SECRET must be set in .env}
+      - QTRUST_ML_API_KEY=${QTRUST_ML_API_KEY:?QTRUST_ML_API_KEY must be set in .env}
       - QTRUST_SCAN_ALLOWED_ROOTS=${QTRUST_SCAN_ALLOWED_ROOTS:?QTRUST_SCAN_ALLOWED_ROOTS must be set in .env}
       - QTRUST_BASE_SEPOLIA_RPC=${QTRUST_BASE_SEPOLIA_RPC:-https://sepolia.base.org}
       - QTRUST_DATA_DIR=/var/lib/qtrust
@@ -152,8 +153,12 @@ services:
     ports:
       - "127.0.0.1:8010:8010"
     environment:
-      - QTRUST_CODEBERT_MODEL=${QTRUST_CODEBERT_MODEL:-KRISHNAPURI/q-trust-crypto-detector}
-      - QTRUST_TEMPERATURE=${QTRUST_TEMPERATURE:-1.2142}
+      - QTRUST_CODEBERT_MODEL_ID=${QTRUST_CODEBERT_MODEL_ID:-KRISHNAPURI/q-trust-crypto-detector}
+      - QTRUST_CODEBERT_REVISION=${QTRUST_CODEBERT_REVISION:-main}
+      - QTRUST_CODEBERT_TEMPERATURE=${QTRUST_CODEBERT_TEMPERATURE:-1.841566}
+      - QTRUST_CODEBERT_THRESHOLD=${QTRUST_CODEBERT_THRESHOLD:-0.50}
+      - QTRUST_HF_CACHE_DIR=/tmp/hf-cache
+      - QTRUST_ML_API_KEY=${QTRUST_ML_API_KEY:?QTRUST_ML_API_KEY must be set in .env}
     networks:
       - qtrust-net
 

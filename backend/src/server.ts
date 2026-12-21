@@ -33,6 +33,8 @@ import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
 import { CORS_ORIGINS, CONTRACTS, allContractsConfigured } from "./config.js";
+import { assertEnterpriseConfig } from "./services/enterprise-config.js";
+import { tenantStore } from "./services/tenant-store.js";
 
 dotenv.config({ quiet: true });
 initSentry();
@@ -76,6 +78,56 @@ export async function buildServer(): Promise<FastifyInstance> {
     bodyLimit: 1 * 1024 * 1024,
     ajv: { customOptions: { coerceTypes: false } },
   }).withTypeProvider<TypeBoxTypeProvider>();
+
+  // Preserve the exact raw JSON bytes for HMAC verification (the billing
+  // webhook signs the bytes the provider sent, not a re-serialization).
+  // Fastify's default JSON parser is replaced so `request.rawBody` is always
+  // available; behavior for empty/invalid JSON mirrors the default (400).
+  server.removeContentTypeParser("application/json");
+  server.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
+    const raw = typeof body === "string" ? body : body.toString("utf8");
+    (req as FastifyRequest & { rawBody?: string }).rawBody = raw;
+    if (raw.length === 0) {
+      const err = new Error(
+        "Body cannot be empty when content-type is set to application/json",
+      ) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 400;
+      err.code = "FST_ERR_CTP_EMPTY_JSON_BODY";
+      done(err, undefined);
+      return;
+    }
+    try {
+      done(null, JSON.parse(raw));
+    } catch (parseErr) {
+      done(parseErr as Error, undefined);
+    }
+  });
+
+  // F-06 durability: hydrate the in-memory TenantStore from the PostgreSQL
+  // snapshot when a database is configured, and flush state changes before a
+  // response is sent so a restart does not lose tenant data.
+  try {
+    if (await tenantStore.hydrateFromPostgres()) {
+      server.log.info("TenantStore hydrated from PostgreSQL snapshot");
+    }
+  } catch (err) {
+    server.log.warn({ err }, "TenantStore hydration failed; continuing in-memory");
+  }
+  server.addHook("onSend", async (_request, _reply, payload) => {
+    try {
+      await tenantStore.flush();
+    } catch (err) {
+      server.log.warn({ err }, "TenantStore flush failed (state not yet durable)");
+    }
+    return payload;
+  });
+  server.addHook("onClose", async () => {
+    try {
+      await tenantStore.flush();
+    } catch {
+      // best-effort on shutdown
+    }
+  });
 
   if (!processHandlersInstalled) {
     processHandlersInstalled = true;
@@ -297,6 +349,7 @@ const isStandalone = !IS_SERVERLESS && process.env.QTRUST_STANDALONE !== "0";
 
 if (isStandalone) {
   const start = async () => {
+    assertEnterpriseConfig();
     const server = await buildServer();
     try {
       if (process.env.NODE_ENV === "production" && !process.env.QTRUST_SCAN_ALLOWED_ROOTS) {

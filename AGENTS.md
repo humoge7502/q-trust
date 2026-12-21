@@ -54,7 +54,9 @@ Counts drift legitimately when tests are added — update this file when they do
    `public-*` only if the backend leaves it open (no `requireApiKey`).
    Every `requireApiKey` route must be `operator` in
    `frontend/src/lib/api-route-policy.ts`. The proxy never lends the server
-   admin key anonymously. Classes: `public-read`, `public-compute`, `operator`.
+   admin key anonymously. Classes: `public-read`, `public-compute`,
+   `tenant` (backend Bearer-JWT + RBAC routes; proxy forwards `Authorization`
+   and never attaches the server admin key), `operator`.
 2. **AJV coercion trap (Fastify v5).** `ajv.coerceTypes` at top level is
    silently IGNORED. The working form is
    `ajv: { customOptions: { coerceTypes: false } }` in `backend/src/server.ts`.

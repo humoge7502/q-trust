@@ -28,10 +28,13 @@ export interface AuditEvent {
   durationMs: number;
   ip: string;
   /** `rejected`: a credential was presented and refused. `anonymous`: none was. */
-  auth: "static" | "session" | "rejected" | "anonymous";
+  auth: "static" | "session" | "rejected" | "anonymous" | "enterprise-jwt";
   keyFingerprint?: string;
   /** The credential's organisation binding, when it is a tenant key. */
   org?: string;
+  /** Authenticated enterprise user id / role when the caller used a Bearer JWT. */
+  userSub?: string;
+  role?: string;
 }
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -39,9 +42,10 @@ const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** The audit event for a finished request, or null when it is not auditable. */
 export function auditEventFor(request: FastifyRequest, reply: FastifyReply): AuditEvent | null {
   const auth = request.operatorAuth;
+  const enterprise = request.enterpriseUser;
   // Unauthenticated reads (the public verifier and ledgers) are traffic,
   // not auditable actions.
-  if (!auth && READ_METHODS.has(request.method.toUpperCase())) return null;
+  if (!auth && !enterprise && READ_METHODS.has(request.method.toUpperCase())) return null;
 
   const route = request.routeOptions?.url ?? request.url.split("?")[0] ?? "";
   const event: AuditEvent = {
@@ -52,11 +56,16 @@ export function auditEventFor(request: FastifyRequest, reply: FastifyReply): Aud
     status: reply.statusCode,
     durationMs: Math.round(reply.elapsedTime),
     ip: request.ip,
-    auth: auth?.type ?? (request.headers["x-api-key"] ? "rejected" : "anonymous"),
+    auth: auth?.type ?? (enterprise ? "enterprise-jwt" : request.headers["x-api-key"] ? "rejected" : "anonymous"),
   };
   if (auth) {
     event.keyFingerprint = auth.keyFingerprint;
     if (auth.org) event.org = auth.org.kind === "address" ? auth.org.address : auth.org.did;
+  } else if (enterprise) {
+    // CTO-G: JWT-authenticated tenant actions must not be logged as anonymous.
+    event.org = enterprise.orgId;
+    event.userSub = enterprise.sub;
+    event.role = enterprise.role;
   }
   return event;
 }

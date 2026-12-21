@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
   hashPassword,
+  revokeAccessToken,
   signAccessToken,
   verifyPassword,
   type EnterpriseRole,
@@ -11,7 +12,7 @@ import {
   requirePermission,
 } from "../middleware/rbac.js";
 import { tenantStore } from "../services/tenant-store.js";
-import { checkResourceQuota } from "../services/billing.js";
+import { checkResourceQuota, onboardEnterpriseCustomer } from "../services/billing.js";
 import { evaluatePostQuantumReadiness } from "../services/pqc-readiness.js";
 import { kmsManager } from "../services/kms-provider.js";
 
@@ -38,9 +39,12 @@ const RoleEnum = Type.Union([
 
 export async function registerEnterpriseRoutes(server: FastifyInstance): Promise<void> {
   // ---- Auth: Register ----
+  // Unified with billing onboarding (CTO-J): one account-creation path creates
+  // org + owner + starter project + free subscription + audit entry.
   server.post(
     "/v1/enterprise/auth/register",
     {
+      config: { rateLimit: { max: 5, timeWindow: "1 minute" } },
       schema: {
         body: Type.Object({
           organizationName: Type.String({ minLength: 2, maxLength: 120 }),
@@ -63,35 +67,14 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       if (tenantStore.getUserByEmail(body.email)) {
         return reply.code(409).send({ error: "Email is already registered" });
       }
-      const org = tenantStore.createOrganization(body.organizationName, "free");
-      const user = tenantStore.createUser({
-        email: body.email,
-        fullName: body.fullName,
-        passwordHash: hashPassword(body.password),
+      const result = onboardEnterpriseCustomer({
+        organizationName: body.organizationName,
+        ownerEmail: body.email,
+        ownerName: body.fullName,
+        password: body.password,
+        planTier: "free",
       });
-      tenantStore.addMembership(org.id, user.id, "owner");
-      tenantStore.appendAuditLog({
-        orgId: org.id,
-        actorUserId: user.id,
-        actorEmail: user.email,
-        action: "auth.register",
-        resourceType: "organization",
-        resourceId: org.id,
-        metadata: { role: "owner" },
-      });
-
-      const auth = signAccessToken({
-        userId: user.id,
-        email: user.email,
-        orgId: org.id,
-        role: "owner",
-      });
-      return reply.code(201).send({
-        accessToken: auth.token,
-        expiresAt: auth.expiresAt,
-        user: { id: user.id, email: user.email, fullName: user.fullName, role: "owner" },
-        organization: org,
-      });
+      return reply.code(201).send(result);
     },
   );
 
@@ -99,6 +82,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
   server.post(
     "/v1/enterprise/auth/login",
     {
+      config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
       schema: {
         body: Type.Object({
           email: Type.String({ minLength: 3, maxLength: 180 }),
@@ -137,6 +121,25 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         user: { id: user.id, email: user.email, fullName: user.fullName, role: membership.role },
         organization: org,
       });
+    },
+  );
+
+  // ---- Auth: Logout (revoke the presented token's jti) ----
+  server.post(
+    "/v1/enterprise/auth/logout",
+    { preHandler: requireEnterpriseAuth },
+    async (request, reply) => {
+      const claims = request.enterpriseUser!;
+      revokeAccessToken(claims.jti, claims.exp);
+      tenantStore.appendAuditLog({
+        orgId: claims.orgId,
+        actorUserId: claims.sub,
+        actorEmail: claims.email,
+        action: "auth.logout",
+        resourceType: "session",
+        resourceId: claims.jti,
+      });
+      return reply.code(200).send({ revoked: true });
     },
   );
 

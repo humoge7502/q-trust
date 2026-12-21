@@ -292,3 +292,6 @@ hackathon/demo/estate/
 # --- local agent tooling state (never commit) ---
 .mimosa/
 .video_agent/
+
+# Accidental Windows PowerShell module cache
+**/Microsoft/Windows/PowerShell/ModuleAnalysisCache

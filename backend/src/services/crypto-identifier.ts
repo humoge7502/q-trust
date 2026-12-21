@@ -31,6 +31,8 @@ export interface IdentifiedAlgorithm {
   family: string;
   primitive: AlgorithmPrimitive;
   keySizeBits: number | null;
+  /** NIST security category (1..5) for PQC algorithms; null when not applicable. */
+  securityCategory: 1 | 2 | 3 | 5 | null;
   mode: string | null;
   quantumCategory: QuantumCategory;
   quantumVulnerable: boolean;
@@ -65,6 +67,7 @@ interface TaxonomyEntry {
   family: string;
   primitive: AlgorithmPrimitive;
   defaultBits: number | null;
+  securityCategory?: 1 | 2 | 3 | 5 | null;
   quantumCategory: QuantumCategory;
   nist800131aCompliant: boolean;
   cnsa2Compliant: boolean;
@@ -75,12 +78,15 @@ interface TaxonomyEntry {
 
 const TAXONOMY: TaxonomyEntry[] = [
   // NIST Post-Quantum Standards (FIPS 203, 204, 205)
+  // NOTE: lattice/hash-based schemes have no "key size in bits" — they carry a
+  // NIST security category instead. keySizeBits is null; securityCategory holds it.
   {
     match: /\b(ml[-_ ]?kem[-_ ]?1024|kyber[-_ ]?1024)\b/i,
     canonicalName: "ML-KEM-1024",
     family: "ML-KEM",
     primitive: "asymmetric_kem_or_kex",
-    defaultBits: 256,
+    defaultBits: null,
+    securityCategory: 5,
     quantumCategory: "pqc-standard",
     nist800131aCompliant: true,
     cnsa2Compliant: true,
@@ -89,11 +95,12 @@ const TAXONOMY: TaxonomyEntry[] = [
     rationale: "Lattice KEM standardized in FIPS 203; meets CNSA 2.0 Category 5.",
   },
   {
-    match: /\b(ml[-_ ]?kem[-_ ]?768|kyber[-_ ]?768|ml[-_ ]?kem|kyber)\b/i,
+    match: /\b(ml[-_ ]?kem[-_ ]?768|kyber[-_ ]?768)\b/i,
     canonicalName: "ML-KEM-768",
     family: "ML-KEM",
     primitive: "asymmetric_kem_or_kex",
-    defaultBits: 192,
+    defaultBits: null,
+    securityCategory: 3,
     quantumCategory: "pqc-standard",
     nist800131aCompliant: true,
     cnsa2Compliant: false,
@@ -106,7 +113,8 @@ const TAXONOMY: TaxonomyEntry[] = [
     canonicalName: "ML-KEM-512",
     family: "ML-KEM",
     primitive: "asymmetric_kem_or_kex",
-    defaultBits: 128,
+    defaultBits: null,
+    securityCategory: 1,
     quantumCategory: "pqc-standard",
     nist800131aCompliant: true,
     cnsa2Compliant: false,
@@ -115,11 +123,27 @@ const TAXONOMY: TaxonomyEntry[] = [
     rationale: "FIPS 203 Category 1 KEM; quantum-safe but below Category 3/5 enterprise baseline.",
   },
   {
+    // Parameter-less / legacy "Kyber" label defaults to ML-KEM-768 (Category 3).
+    match: /\b(ml[-_ ]?kem|kyber)\b/i,
+    canonicalName: "ML-KEM-768",
+    family: "ML-KEM",
+    primitive: "asymmetric_kem_or_kex",
+    defaultBits: null,
+    securityCategory: 3,
+    quantumCategory: "pqc-standard",
+    nist800131aCompliant: true,
+    cnsa2Compliant: false,
+    nistStandard: "NIST FIPS 203",
+    recommendedTarget: "Confirm the parameter set (ML-KEM-768 assumed) or upgrade to ML-KEM-1024 for CNSA 2.0",
+    rationale: "Lattice KEM standardized in FIPS 203; parameter unstated, defaulting to Category 3.",
+  },
+  {
     match: /\b(ml[-_ ]?dsa[-_ ]?87|dilithium[-_ ]?5)\b/i,
     canonicalName: "ML-DSA-87",
     family: "ML-DSA",
     primitive: "asymmetric_signature",
-    defaultBits: 256,
+    defaultBits: null,
+    securityCategory: 5,
     quantumCategory: "pqc-standard",
     nist800131aCompliant: true,
     cnsa2Compliant: true,
@@ -128,11 +152,12 @@ const TAXONOMY: TaxonomyEntry[] = [
     rationale: "Lattice signature standardized in FIPS 204; meets CNSA 2.0.",
   },
   {
-    match: /\b(ml[-_ ]?dsa[-_ ]?65|dilithium[-_ ]?3|ml[-_ ]?dsa|dilithium)\b/i,
+    match: /\b(ml[-_ ]?dsa[-_ ]?65|dilithium[-_ ]?3)\b/i,
     canonicalName: "ML-DSA-65",
     family: "ML-DSA",
     primitive: "asymmetric_signature",
-    defaultBits: 192,
+    defaultBits: null,
+    securityCategory: 3,
     quantumCategory: "pqc-standard",
     nist800131aCompliant: true,
     cnsa2Compliant: false,
@@ -145,7 +170,8 @@ const TAXONOMY: TaxonomyEntry[] = [
     canonicalName: "ML-DSA-44",
     family: "ML-DSA",
     primitive: "asymmetric_signature",
-    defaultBits: 128,
+    defaultBits: null,
+    securityCategory: 2,
     quantumCategory: "pqc-standard",
     nist800131aCompliant: true,
     cnsa2Compliant: false,
@@ -154,17 +180,48 @@ const TAXONOMY: TaxonomyEntry[] = [
     rationale: "FIPS 204 Category 2 signature.",
   },
   {
+    // Parameter-less / legacy "Dilithium" label defaults to ML-DSA-65 (Category 3).
+    match: /\b(ml[-_ ]?dsa|dilithium)\b/i,
+    canonicalName: "ML-DSA-65",
+    family: "ML-DSA",
+    primitive: "asymmetric_signature",
+    defaultBits: null,
+    securityCategory: 3,
+    quantumCategory: "pqc-standard",
+    nist800131aCompliant: true,
+    cnsa2Compliant: false,
+    nistStandard: "NIST FIPS 204",
+    recommendedTarget: "Confirm the parameter set (ML-DSA-65 assumed) or upgrade to ML-DSA-87 for CNSA 2.0",
+    rationale: "Lattice signature standardized in FIPS 204; parameter unstated, defaulting to Category 3.",
+  },
+  {
+    // CNSA 2.0 approves a specific SLH-DSA parameter set (the "-256s" sets).
+    match: /\b(slh[-_ ]?dsa)[-_ ]?(?:sha2|shake)[-_ ]?256s?\b|\b(sphincs[-_ ]?sha2[-_ ]?256s)\b/i,
+    canonicalName: "SLH-DSA-SHA2-256s",
+    family: "SLH-DSA",
+    primitive: "asymmetric_signature",
+    defaultBits: null,
+    securityCategory: 5,
+    quantumCategory: "pqc-standard",
+    nist800131aCompliant: true,
+    cnsa2Compliant: true,
+    nistStandard: "NIST FIPS 205 (CNSA 2.0 approved parameter set)",
+    recommendedTarget: "Retain SLH-DSA-SHA2-256s / SLH-DSA-SHAKE-256s for CNSA 2.0 signing",
+    rationale: "Hash-based signature standardized in FIPS 205; the -256s parameter set is approved by CNSA 2.0.",
+  },
+  {
     match: /\b(slh[-_ ]?dsa|sphincs\+?)\b/i,
     canonicalName: "SLH-DSA",
     family: "SLH-DSA",
     primitive: "asymmetric_signature",
-    defaultBits: 128,
+    defaultBits: null,
+    securityCategory: null,
     quantumCategory: "pqc-standard",
     nist800131aCompliant: true,
     cnsa2Compliant: false,
     nistStandard: "NIST FIPS 205",
-    recommendedTarget: "Retain SLH-DSA for long-lived root/firmware signing",
-    rationale: "Stateless hash-based signature standardized in FIPS 205.",
+    recommendedTarget: "Retain SLH-DSA for long-lived signing; use a CNSA-approved parameter set (e.g. SLH-DSA-SHA2-256s) for CNSA 2.0",
+    rationale: "Stateless hash-based signature standardized in FIPS 205; generic label does not identify the parameter set, so CNSA 2.0 cannot be assumed.",
   },
   // Broken classical algorithms
   {
@@ -233,21 +290,11 @@ const TAXONOMY: TaxonomyEntry[] = [
     recommendedTarget: "ML-KEM-768/1024 (key transport) + ML-DSA-65/87 (signatures)",
     rationale: "Integer factorization is broken in polynomial time by Shor's algorithm.",
   },
+  // Key exchange / KEX rules MUST precede the signature rules: "ECDHE-P256"
+  // and "ECDH P-256" carry the curve token "P-256", and a signature rule that
+  // matched first would misclassify a confidentiality primitive as a signature.
   {
-    match: /\b(ecdsa|secp256k1|p-?256|p-?384|p-?521|es256|es384|es512)\b/i,
-    canonicalName: "ECDSA",
-    family: "ECDSA",
-    primitive: "asymmetric_signature",
-    defaultBits: 256,
-    quantumCategory: "shor-broken",
-    nist800131aCompliant: true,
-    cnsa2Compliant: false,
-    nistStandard: "NIST IR 8547 (Deprecate 2030 / Disallow 2035)",
-    recommendedTarget: "Hybrid ECDSA + ML-DSA-65 (or ML-DSA-87 for CNSA 2.0)",
-    rationale: "Elliptic-curve discrete logarithm is broken by Shor's algorithm.",
-  },
-  {
-    match: /\b(ecdh|x25519|x448|curve25519)\b/i,
+    match: /\b(ecdh|ecdhe|x25519|x448|curve25519|curve[-_ ]?25519)\b/i,
     canonicalName: "ECDH/X25519",
     family: "ECDH",
     primitive: "asymmetric_kem_or_kex",
@@ -258,6 +305,19 @@ const TAXONOMY: TaxonomyEntry[] = [
     nistStandard: "NIST IR 8547 (HNDL priority)",
     recommendedTarget: "Hybrid X25519MLKEM768 or ML-KEM-1024",
     rationale: "Key exchange is exposed to Harvest-Now-Decrypt-Later (HNDL) attacks.",
+  },
+  {
+    match: /\b(ecdsa|secp256k1|secp256r1|secp384r1|secp521r1|prime256v1|brainpool\w*|p-?256|p-?384|p-?521|es256|es384|es512)\b/i,
+    canonicalName: "ECDSA",
+    family: "ECDSA",
+    primitive: "asymmetric_signature",
+    defaultBits: 256,
+    quantumCategory: "shor-broken",
+    nist800131aCompliant: true,
+    cnsa2Compliant: false,
+    nistStandard: "NIST IR 8547 (Deprecate 2030 / Disallow 2035)",
+    recommendedTarget: "Hybrid ECDSA + ML-DSA-65 (or ML-DSA-87 for CNSA 2.0)",
+    rationale: "Elliptic-curve discrete logarithm is broken by Shor's algorithm.",
   },
   {
     match: /\b(ed25519|ed448|eddsa)\b/i,
@@ -396,8 +456,25 @@ function extractKeySize(raw: string, explicitBits?: number | null): number | nul
   if (typeof explicitBits === "number" && Number.isFinite(explicitBits) && explicitBits > 0) {
     return Math.floor(explicitBits);
   }
-  const m = /\b(512|768|1024|1536|2048|3072|4096|8192|128|192|256|384|521)\b/.exec(raw);
-  return m ? Number(m[1]) : null;
+  // Strip hash-suffix / AEAD-mode numbers so "RSA-OAEP-256" or
+  // "RSA-PSS-SHA256" is not misread as a 256-bit RSA key, while
+  // "AES-256-GCM" keeps its key size.
+  const cleaned = raw
+    .toLowerCase()
+    // PQC parameter suffixes are security-category labels, not key sizes.
+    .replace(/\b(ml[-_ ]?(?:kem|dsa)|kyber|dilithium|sphincs)[-_ ]?\d+\b/g, "$1")
+    .replace(/\b(?:sha|sha3)[-_]?(?:1|224|256|384|512|3[-_]?\d+)\b/g, " ")
+    .replace(
+      /\b(?:oaep|gcm|cbc|ctr|ecb|cfb|ofb|ccm|pss|pkcs1|rsaes|poly1305|xchacha|xsalsa)[-_]?(?:128|192|256|384|512)?\b/g,
+      " ",
+    );
+  // Large symmetric / RSA / DH key sizes take precedence.
+  const big = /\b(8192|4096|3072|2048|1536|1024|512)\b/.exec(cleaned);
+  if (big) return Number(big[1]);
+  // Small sizes (128/192/256/384/521) are only key sizes when delimited as
+  // tokens — never the "256" inside "secp256r1" or "p256".
+  const small = /(?:^|[\s_-])(128|192|256|384|521)(?:$|[\s_-])/.exec(cleaned);
+  return small ? Number(small[1]) : null;
 }
 
 function extractMode(raw: string): string | null {
@@ -453,6 +530,7 @@ export function identifyAlgorithm(
       family: entry.family,
       primitive: entry.primitive,
       keySizeBits,
+      securityCategory: entry.securityCategory ?? null,
       mode,
       quantumCategory,
       quantumVulnerable,
@@ -470,6 +548,7 @@ export function identifyAlgorithm(
     family: "Unknown",
     primitive: "unknown",
     keySizeBits: extractedBits,
+    securityCategory: null,
     mode,
     quantumCategory: "unknown",
     quantumVulnerable: false,

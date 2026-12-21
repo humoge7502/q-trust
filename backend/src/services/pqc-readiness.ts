@@ -26,10 +26,12 @@ export interface AssetRiskInput {
 
 export interface ComplianceFrameworkStatus {
   framework: "NIST_IR_8547" | "CNSA_2_0" | "NIST_SP_800_131A" | "EU_DORA";
-  status: "compliant" | "at_risk" | "non_compliant";
+  status: "compliant" | "at_risk" | "non_compliant" | "no_data";
   passingAssets: number;
   failingAssets: number;
   deadlineYear: number;
+  /** How the row was derived: a standards mapping or a heuristic gap analysis. */
+  basis: "standards-mapping" | "heuristic-gap-analysis";
   note: string;
 }
 
@@ -39,7 +41,11 @@ export interface MigrationRiskItem {
   location: string;
   identified: IdentifiedAlgorithm;
   riskScore: number; // 0..100 (higher = worse risk)
+  /** Confidentiality primitives face Harvest-Now-Decrypt-Later; signatures face forgery at CRQC. */
+  riskClass: "confidentiality" | "integrity";
   hndlUrgency: "critical" | "high" | "moderate" | "low";
+  /** Mosca's X+Y>Z theorem applies only to confidentiality. */
+  moscaApplies: boolean;
   moscaBreach: boolean;
   moscaMarginYears: number;
   wave: 1 | 2 | 3;
@@ -48,8 +54,14 @@ export interface MigrationRiskItem {
 }
 
 export interface ReadinessAndRiskReport {
-  readinessScore: number; // 0..100 (higher = more quantum-ready)
-  grade: "A+" | "A" | "B" | "C" | "D" | "F";
+  /** Version of the heuristic scoring formula (constants are documented here). */
+  riskModelVersion: string;
+  /** `no_data` for an empty asset list — never a passing verdict. */
+  status: "evaluated" | "no_data";
+  readinessScore: number; // 0..100 (higher = more quantum-ready); 0 when no_data
+  grade: "A+" | "A" | "B" | "C" | "D" | "F" | "N/A";
+  /** Explicit disclaimer: heuristic mapping, not a legal compliance determination. */
+  disclaimer: string;
   crqcHorizonYears: number;
   hndlExposureIndex: number; // 0..100
   totalAssets: number;
@@ -160,10 +172,14 @@ export function evaluatePostQuantumReadiness(params: {
       baseRisk = 45;
     }
 
-    // Mosca's theorem: X (shelf life) + Y (migration time) > Z (CRQC horizon)
+    // Mosca's theorem (X + Y > Z) is a CONFIDENTIALITY / HNDL risk. Applying it
+    // to signature-only algorithms (ECDSA, EdDSA, ML-DSA, SLH-DSA) conflates the
+    // forgery clock with the harvest-now-decrypt-later clock.
+    const riskClass: MigrationRiskItem["riskClass"] =
+      identified.primitive === "asymmetric_signature" ? "integrity" : "confidentiality";
     const moscaMarginYears = Math.round((crqcHorizonYears - (shelfLife + migrationYears)) * 10) / 10;
-    const moscaBreach =
-      identified.quantumVulnerable && moscaMarginYears < 0;
+    const moscaApplies = riskClass === "confidentiality" && identified.quantumVulnerable;
+    const moscaBreach = moscaApplies && moscaMarginYears < 0;
 
     // Combine base risk, criticality, internet exposure, transitive penalty, Mosca breach
     let riskScore = baseRisk * critMult;
@@ -190,7 +206,11 @@ export function evaluatePostQuantumReadiness(params: {
 
     if (identified.nist800131aCompliant) nist131aPass += 1;
     if (identified.cnsa2Compliant) cnsa2Pass += 1;
-    if (!identified.quantumVulnerable) nist8547Pass += 1;
+    // Unknown algorithms must never count as NIST IR 8547 compliant: an
+    // unrecognised algorithm is unverified, not quantum-safe.
+    if (!identified.quantumVulnerable && identified.quantumCategory !== "unknown") {
+      nist8547Pass += 1;
+    }
 
     readinessWeightedSum += assetReadiness * critMult;
     weightTotal += critMult;
@@ -202,7 +222,9 @@ export function evaluatePostQuantumReadiness(params: {
       location: asset.location ?? "unspecified",
       identified,
       riskScore,
+      riskClass,
       hndlUrgency,
+      moscaApplies,
       moscaBreach,
       moscaMarginYears,
       wave,
@@ -214,14 +236,17 @@ export function evaluatePostQuantumReadiness(params: {
   riskItems.sort((a, b) => b.riskScore - a.riskScore);
 
   const totalAssets = params.assets.length;
+  const status: ReadinessAndRiskReport["status"] = totalAssets === 0 ? "no_data" : "evaluated";
   const readinessScore =
-    totalAssets === 0 ? 100 : Math.round(readinessWeightedSum / Math.max(weightTotal, 1));
+    totalAssets === 0 ? 0 : Math.round(readinessWeightedSum / Math.max(weightTotal, 1));
   const hndlExposureIndex =
     totalAssets === 0 ? 0 : Math.round(hndlSum / totalAssets);
   const estimatedTotalEffortDays = riskItems.reduce((s, r) => s + r.estimatedEffortDays, 0);
 
   const mkStatus = (pass: number): ComplianceFrameworkStatus["status"] => {
-    if (totalAssets === 0 || pass === totalAssets) return "compliant";
+    // An empty estate is "no data", never "compliant" (vacuous compliance).
+    if (totalAssets === 0) return "no_data";
+    if (pass === totalAssets) return "compliant";
     return pass / totalAssets >= 0.7 ? "at_risk" : "non_compliant";
   };
 
@@ -232,6 +257,7 @@ export function evaluatePostQuantumReadiness(params: {
       passingAssets: nist131aPass,
       failingAssets: totalAssets - nist131aPass,
       deadlineYear: 2026,
+      basis: "standards-mapping",
       note: "Disallows MD5, SHA-1 signatures, DES/3DES, RC4, RSA < 2048, and AES-ECB.",
     },
     {
@@ -240,7 +266,8 @@ export function evaluatePostQuantumReadiness(params: {
       passingAssets: nist8547Pass,
       failingAssets: totalAssets - nist8547Pass,
       deadlineYear: 2030,
-      note: "Deprecates classical RSA/ECDSA/ECDH/EdDSA by 2030 and disallows by 2035.",
+      basis: "standards-mapping",
+      note: "Deprecates classical RSA/ECDSA/ECDH/EdDSA by 2030 and disallows by 2035; unknown algorithms fail.",
     },
     {
       framework: "CNSA_2_0",
@@ -248,21 +275,31 @@ export function evaluatePostQuantumReadiness(params: {
       passingAssets: cnsa2Pass,
       failingAssets: totalAssets - cnsa2Pass,
       deadlineYear: 2030,
-      note: "Requires ML-KEM-1024, ML-DSA-87, AES-256, and SHA-384/512 for NSS/regulated estates.",
+      basis: "standards-mapping",
+      note: "Approved per-algorithm set: ML-KEM-1024, ML-DSA-87, SLH-DSA-SHA2/SHAKE-256s, AES-256, SHA-384/512. Estate-level suite/timeline compliance must be assessed separately.",
     },
     {
       framework: "EU_DORA",
-      status: brokenClassicalAssets === 0 && readinessScore >= 70 ? "compliant" : brokenClassicalAssets > 0 ? "non_compliant" : "at_risk",
+      // DORA sets governance and ICT-risk obligations, NOT a numeric PQC
+      // threshold. This row is a heuristic gap analysis and can never report
+      // "compliant" — it maps to DORA expectations without being a legal
+      // compliance determination.
+      status: brokenClassicalAssets > 0 ? "non_compliant" : mkStatus(totalAssets - brokenClassicalAssets) === "no_data" ? "no_data" : "at_risk",
       passingAssets: totalAssets - brokenClassicalAssets,
       failingAssets: brokenClassicalAssets,
       deadlineYear: 2027,
-      note: "Requires cryptographic inventory, modern key lengths, and documented PQC transition governance.",
+      basis: "heuristic-gap-analysis",
+      note: "Heuristic gap analysis only (inventory + modern key lengths + documented transition governance); NOT a legal DORA compliance determination.",
     },
   ];
 
   return {
+    riskModelVersion: "readiness-heuristic/v1",
+    status,
     readinessScore,
-    grade: letterGrade(readinessScore),
+    grade: totalAssets === 0 ? "N/A" : letterGrade(readinessScore),
+    disclaimer:
+      "Compliance rows are a heuristic mapping of the scanned inventory to published standards (NIST IR 8547, CNSA 2.0, NIST SP 800-131A) and are not a legal compliance determination. Score weights and effort constants are heuristics, not standards-derived values.",
     crqcHorizonYears,
     hndlExposureIndex,
     totalAssets,

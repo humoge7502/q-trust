@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 
 /**
  * Stage 4 & 5 — Enterprise User Authentication & Token Service.
@@ -15,11 +15,41 @@ export interface AccessTokenClaims {
   email: string;
   orgId: string;
   role: EnterpriseRole;
+  /** Unique token id — enables per-token revocation (logout). */
+  jti: string;
   iat: number;
   exp: number;
 }
 
 const TOKEN_TTL_SECONDS = 8 * 3600; // 8 hours
+
+// Per-token revocation (in-memory; entries expire with the token). Logout and
+// incident response call revokeAccessToken(jti); verification rejects revoked
+// token ids.
+const revokedJtis = new Map<string, number>();
+
+export function revokeAccessToken(jti: string, expSeconds?: number): void {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiresAt = typeof expSeconds === "number" ? expSeconds : nowSec + TOKEN_TTL_SECONDS;
+  revokedJtis.set(jti, expiresAt);
+  for (const [id, exp] of revokedJtis) {
+    if (exp <= nowSec) revokedJtis.delete(id);
+  }
+}
+
+export function isAccessTokenRevoked(jti: string): boolean {
+  const exp = revokedJtis.get(jti);
+  if (exp === undefined) return false;
+  if (exp <= Math.floor(Date.now() / 1000)) {
+    revokedJtis.delete(jti);
+    return false;
+  }
+  return true;
+}
+
+export function resetRevokedAccessTokens(): void {
+  revokedJtis.clear();
+}
 
 function jwtSecret(): Buffer {
   const raw = process.env.QTRUST_JWT_SECRET?.trim();
@@ -67,6 +97,7 @@ export function signAccessToken(params: {
     email: params.email,
     orgId: params.orgId,
     role: params.role,
+    jti: randomUUID(),
     iat: now,
     exp: now + TOKEN_TTL_SECONDS,
   };
@@ -100,6 +131,8 @@ export function verifyAccessToken(token: string): AccessTokenClaims | null {
     const claims = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as AccessTokenClaims;
     if (claims.iss !== "qtrust-enterprise") return null;
     if (typeof claims.exp !== "number" || claims.exp <= Math.floor(Date.now() / 1000)) return null;
+    if (typeof claims.jti !== "string" || claims.jti.length === 0) return null;
+    if (isAccessTokenRevoked(claims.jti)) return null;
     return claims;
   } catch {
     return null;

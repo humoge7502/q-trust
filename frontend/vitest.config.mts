@@ -8,6 +8,10 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.{test,spec}.{ts,tsx}"],
+    // jsdom suites run 46 files in parallel; the 5s default flaked under load
+    // (command-palette.test.tsx passed in 292ms alone). 15s keeps it stable
+    // without hiding real hangs.
+    testTimeout: 15_000,
   },
   resolve: {
     alias: {

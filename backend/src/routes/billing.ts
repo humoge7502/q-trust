@@ -1,8 +1,9 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { Type } from "@sinclair/typebox";
 import { requireEnterpriseAuth, requirePermission } from "../middleware/rbac.js";
 import {
   PLAN_CATALOG,
+  consumeBillingWebhookReplayProtection,
   createBillingCheckout,
   generateEnterpriseReport,
   getSubscriptionSummary,
@@ -34,6 +35,9 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
   server.get("/v1/billing/plans", async (_request, reply) => {
     return reply.code(200).send({
       currency: "USD",
+      providerConfigured: Boolean(process.env.QTRUST_BILLING_PROVIDER_KEY),
+      billingNote:
+        "Paid tiers are not purchasable until an owner-approved payment provider and signed webhook are integrated; prices shown are indicative only.",
       plans: [PLAN_CATALOG.free, PLAN_CATALOG.pro, PLAN_CATALOG.enterprise],
     });
   });
@@ -41,6 +45,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
   server.post(
     "/v1/billing/onboard",
     {
+      config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
       schema: {
         body: Type.Object({
           organizationName: Type.String({ minLength: 2, maxLength: 120 }),
@@ -61,6 +66,12 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         planTier?: PlanTier;
         initialProjectName?: string;
       };
+      if (body.planTier && body.planTier !== "free") {
+        return reply.code(400).send({
+          error: "Paid plans require a verified billing checkout and webhook. Self-serve onboarding starts on the free tier.",
+          code: "paid_plan_requires_billing",
+        });
+      }
       if (!body.ownerEmail.includes("@")) {
         return reply.code(400).send({ error: "Valid email address is required" });
       }
@@ -91,7 +102,6 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         body: Type.Object({
           targetPlan: PlanTierSchema,
           billingCycle: Type.Optional(Type.Union([Type.Literal("monthly"), Type.Literal("annual")])),
-          activateImmediately: Type.Optional(Type.Boolean()),
         }),
       },
     },
@@ -100,7 +110,6 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
       const body = request.body as {
         targetPlan: PlanTier;
         billingCycle?: "monthly" | "annual";
-        activateImmediately?: boolean;
       };
       const checkout = createBillingCheckout({
         orgId: claims.orgId,
@@ -108,7 +117,6 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         billingCycle: body.billingCycle ?? "monthly",
         actorUserId: claims.sub,
         actorEmail: claims.email,
-        activateImmediately: body.activateImmediately,
       });
       return reply.code(200).send(checkout);
     },
@@ -133,9 +141,37 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
     },
     async (request, reply) => {
       const sig = request.headers["x-qtrust-billing-signature"];
-      const rawPayload = JSON.stringify(request.body);
+      // Verify the HMAC over the raw request bytes captured by the JSON parser
+      // (CTO-F) — re-serializing request.body would break against a real
+      // provider and depends on key order.
+      const rawPayload =
+        (request as FastifyRequest & { rawBody?: string }).rawBody ??
+        JSON.stringify(request.body);
       if (typeof sig !== "string" || !verifyBillingWebhookSignature(rawPayload, sig)) {
         return reply.code(401).send({ error: "Invalid billing webhook signature" });
+      }
+      // Optional timestamp guard when the provider sends one.
+      const tsHeader = request.headers["x-qtrust-billing-timestamp"];
+      if (typeof tsHeader === "string" && tsHeader.trim() !== "") {
+        const ts = Number(tsHeader);
+        if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) {
+          return reply.code(401).send({
+            error: "Billing webhook timestamp outside the allowed 5-minute window",
+            code: "billing_webhook_stale",
+          });
+        }
+      }
+      const eventId = request.headers["x-qtrust-billing-event-id"];
+      const signatureKey = sig.replace(/^sha256=/i, "").trim();
+      const replayKey =
+        typeof eventId === "string" && eventId.trim() !== ""
+          ? `id:${eventId.trim()}`
+          : `sig:${signatureKey}`;
+      if (!consumeBillingWebhookReplayProtection(replayKey)) {
+        return reply.code(409).send({
+          error: "Duplicate billing webhook (replay detected)",
+          code: "billing_webhook_replayed",
+        });
       }
       const updated = processBillingWebhookEvent(
         request.body as Parameters<typeof processBillingWebhookEvent>[0],

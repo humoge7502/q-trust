@@ -32,6 +32,11 @@
  *                      already allow anonymously. Every public-compute route
  *                      MUST stay backend-open; if a route gains
  *                      `requireApiKey`, it must move to `operator` here.
+ *  - `tenant`          Routes protected by the backend's own enterprise
+ *                      Bearer JWT + RBAC middleware (or self-serve billing
+ *                      onboarding/webhooks). The proxy forwards `Authorization`
+ *                      and NEVER attaches the server-side admin key, so the
+ *                      route enforces tenant auth itself.
  *  - `operator`        Routes the backend gates with `requireApiKey`. The
  *                      proxy NEVER attaches the server-side admin key to
  *                      these routes — doing so (the pre-2026-12-12 demo
@@ -46,7 +51,7 @@
  *                      `operator_key_required` and the UI prompts.
  */
 
-export type RouteClass = "public-read" | "public-compute" | "operator";
+export type RouteClass = "public-read" | "public-compute" | "tenant" | "operator";
 
 export interface RouteRule {
   /** Exact path or segment prefix (a rule ending in "/" is a segment prefix). */
@@ -141,13 +146,20 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/passport", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/pqc/verify", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/advise", methods: POST, routeClass: "public-compute" },
-  // Stage 1 Core Engine, Stage 2 AI Migration, Stage 4/5 Enterprise JWT & Stage 6 Billing.
-  // Enterprise & billing endpoints enforce their own Bearer JWT + RBAC middleware on the backend.
-  { prefix: "/v1/scan/dependencies", methods: GET_POST, routeClass: "public-compute" },
+  // Stage 1 Core Engine + backend-open Stage 2 AI helpers (no requireApiKey).
+  // NOTE: `/v1/scan/dependencies` POST and `/v1/ai/codebert/classify`,
+  // `/v1/ai/dependencies/analyze` ARE `requireApiKey`-gated on the backend, so
+  // they are `operator` (below). Only genuinely backend-open routes stay here —
+  // invariant #1 forbids a `public-*` class on any requireApiKey route.
+  { prefix: "/v1/scan/dependencies/ecosystems", methods: GET, routeClass: "public-read" },
   { prefix: "/v1/engine/", methods: GET_POST, routeClass: "public-compute" },
-  { prefix: "/v1/ai/", methods: GET_POST, routeClass: "public-compute" },
-  { prefix: "/v1/enterprise/", methods: ENTERPRISE_CRUD, routeClass: "public-compute" },
-  { prefix: "/v1/billing/", methods: GET_POST, routeClass: "public-compute" },
+  { prefix: "/v1/ai/recommendations", methods: POST, routeClass: "public-compute" },
+  { prefix: "/v1/ai/migrate/assist", methods: POST, routeClass: "public-compute" },
+  // Enterprise & billing endpoints enforce their own Bearer JWT + RBAC (or
+  // signed billing webhook) on the backend. They are `tenant` class so the
+  // proxy forwards Authorization and never lends the server admin key.
+  { prefix: "/v1/enterprise/", methods: ENTERPRISE_CRUD, routeClass: "tenant" },
+  { prefix: "/v1/billing/", methods: GET_POST, routeClass: "tenant" },
   // GET is deliberately allowed here: a read-only liveness probe that reports
   // which planner implementation is serving plans. `public-read` keeps it
   // observable from a browser and from the production canary, and it exposes
@@ -162,6 +174,12 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   // non-production) the proxy's dev-open path keeps the local demo working.
   { prefix: "/v1/stats", methods: GET, routeClass: "operator" },
   { prefix: "/v1/scan/", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/ai/codebert/classify", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/ai/dependencies/analyze", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/scan/dependencies", methods: POST, routeClass: "operator" },
+  // The two Stage-2 AI routes below run the CodeBERTa classifier / dependency
+  // blast-radius engine and are requireApiKey-gated at the backend.
+  { prefix: "/v1/ai/", methods: GET_POST, routeClass: "operator" },
   { prefix: "/v1/evidence/create", methods: POST, routeClass: "operator" },
   { prefix: "/v1/plans", methods: POST, routeClass: "operator" },
   { prefix: "/v1/plan/objective", methods: POST, routeClass: "operator" },
@@ -169,7 +187,7 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/assurance/report", methods: POST, routeClass: "operator" },
   { prefix: "/v1/relay/", methods: POST, routeClass: "operator" },
   { prefix: "/v1/write/", methods: POST, routeClass: "operator" },
-  { prefix: "/v1/webhooks/", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/webhooks/", methods: GET_POST, routeClass: "operator" },
   { prefix: "/v1/credentials/issue", methods: POST, routeClass: "operator" },
   // Issuance signs a platform-identity attestation, so anonymous visitors must
   // not mint bundles. Verification (`/v1/certify/verify`, above) stays public.

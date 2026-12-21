@@ -19,7 +19,7 @@ export interface CodeBertClassificationResult {
   probability: number | null;
   threshold: number;
   detector: {
-    engine: "codeberta-v4-onnx" | "deterministic-pattern-fallback";
+    engine: "codeberta-v4-onnx" | "codeberta-v4-pytorch" | "deterministic-pattern-fallback";
     modelId: string | null;
     inferenceRan: boolean;
     temperature: number | null;
@@ -98,17 +98,22 @@ export async function classifyWithCodeBert(params: {
           threshold: number;
           temperature: number;
           model_id: string;
+          runtime?: string;
         };
+        // Honesty: report the runtime actually used by the inference service
+        // rather than always claiming ONNX when it may be serving PyTorch.
+        const engine =
+          data.runtime === "pytorch" ? "codeberta-v4-pytorch" : "codeberta-v4-onnx";
         return {
           usesCrypto: data.uses_crypto || algorithmsDetected.length > 0,
           probability: data.probability,
           threshold: data.threshold ?? 0.5,
           detector: {
-            engine: "codeberta-v4-onnx",
+            engine,
             modelId: data.model_id || "KRISHNAPURI/q-trust-crypto-detector",
             inferenceRan: true,
-            temperature: data.temperature ?? 1.2142,
-            note: "Live temperature-calibrated CodeBERTa v4 inference fused with static rule layer.",
+            temperature: data.temperature ?? null,
+            note: "Live CodeBERTa v4 transformer inference (v4 temperature T=1.841566; ML-alone F1 ~0.9047, ensemble 0.9205) fused with static rule layer.",
           },
           staticFindingsCount: staticScan.findings.length,
           algorithmsDetected,

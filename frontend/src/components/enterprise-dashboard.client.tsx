@@ -138,7 +138,6 @@ export function EnterpriseDashboard() {
   const [fullName, setFullName] = useState("Alex Rivera");
   const [email, setEmail] = useState("alex@acmefin.example");
   const [password, setPassword] = useState("QuantumSafe2026!");
-  const [planTier, setPlanTier] = useState<"free" | "pro" | "enterprise">("pro");
 
   // Workspace state
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
@@ -250,7 +249,6 @@ export function EnterpriseDashboard() {
                 ownerEmail: email,
                 ownerName: fullName,
                 password,
-                planTier,
                 initialProjectName: "Core Payment & Auth Platform",
               }),
             })
@@ -356,12 +354,23 @@ export function EnterpriseDashboard() {
     if (!token) return;
     setBusy(true);
     try {
-      await apiFetch("/v1/billing/checkout", {
-        method: "POST",
-        body: JSON.stringify({ targetPlan, billingCycle: "monthly", activateImmediately: true }),
-      });
+      const checkout = await apiFetch<{ status: string; providerConfigured?: boolean }>(
+        "/v1/billing/checkout",
+        {
+          method: "POST",
+          body: JSON.stringify({ targetPlan, billingCycle: "monthly" }),
+        },
+      );
       await refreshWorkspace(token);
-      setStatusBanner(`Subscription updated to ${targetPlan.toUpperCase()} tier.`);
+      if (checkout.status === "pending_payment") {
+        setStatusBanner(
+          checkout.providerConfigured
+            ? `Checkout created for ${targetPlan.toUpperCase()} — plan activates after the payment webhook confirms payment.`
+            : `Checkout created for ${targetPlan.toUpperCase()} — payment provider is not configured yet; the plan stays unchanged until a verified billing webhook arrives.`,
+        );
+      } else {
+        setStatusBanner(`Subscription updated to ${targetPlan.toUpperCase()} tier.`);
+      }
     } catch (err) {
       setStatusBanner(err instanceof Error ? err.message : "Plan upgrade failed");
     } finally {
@@ -423,8 +432,11 @@ export function EnterpriseDashboard() {
             {authMode === "onboard" && (
               <>
                 <div>
-                  <label className="block text-xs font-medium text-slate-300">Organization Name</label>
+                  <label htmlFor="ent-org-name" className="block text-xs font-medium text-slate-300">
+                    Organization Name
+                  </label>
                   <input
+                    id="ent-org-name"
                     value={orgName}
                     onChange={(e) => setOrgName(e.target.value)}
                     required
@@ -433,33 +445,30 @@ export function EnterpriseDashboard() {
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-medium text-slate-300">Owner Full Name</label>
+                    <label htmlFor="ent-owner-name" className="block text-xs font-medium text-slate-300">
+                      Owner Full Name
+                    </label>
                     <input
+                      id="ent-owner-name"
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       required
                       className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300">Subscription Tier</label>
-                    <select
-                      value={planTier}
-                      onChange={(e) => setPlanTier(e.target.value as "free" | "pro" | "enterprise")}
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                    >
-                      <option value="free">Developer Free ($0/mo)</option>
-                      <option value="pro">Security Pro ($299/mo)</option>
-                      <option value="enterprise">Enterprise PQC ($1,499/mo)</option>
-                    </select>
-                  </div>
+                  <p className="mt-1 text-xs text-slate-400">
+                    New workspaces start on the Developer Free tier. Paid tiers activate only after a verified billing checkout and payment webhook.
+                  </p>
                 </div>
               </>
             )}
 
             <div>
-              <label className="block text-xs font-medium text-slate-300">Work Email</label>
+              <label htmlFor="ent-email" className="block text-xs font-medium text-slate-300">
+                Work Email
+              </label>
               <input
+                id="ent-email"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -469,8 +478,11 @@ export function EnterpriseDashboard() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300">Password</label>
+              <label htmlFor="ent-password" className="block text-xs font-medium text-slate-300">
+                Password
+              </label>
               <input
+                id="ent-password"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -481,7 +493,7 @@ export function EnterpriseDashboard() {
             </div>
 
             {authError && (
-              <p className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-sm text-rose-200">
+              <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-sm text-rose-200">
                 {authError}
               </p>
             )}
@@ -521,6 +533,7 @@ export function EnterpriseDashboard() {
         </div>
         <div className="flex items-center gap-3">
           <select
+            aria-label="Active project"
             value={selectedProjectId ?? ""}
             onChange={(e) => {
               const id = e.target.value;
@@ -546,7 +559,7 @@ export function EnterpriseDashboard() {
       </div>
 
       {statusBanner && (
-        <div className="mt-4 flex items-center justify-between rounded-xl border border-cyan-500/30 bg-cyan-950/40 px-4 py-2.5 text-sm text-cyan-100">
+        <div role="status" className="mt-4 flex items-center justify-between rounded-xl border border-cyan-500/30 bg-cyan-950/40 px-4 py-2.5 text-sm text-cyan-100">
           <span>{statusBanner}</span>
           <button type="button" onClick={() => setStatusBanner(null)} className="text-xs underline">
             Dismiss
@@ -555,7 +568,7 @@ export function EnterpriseDashboard() {
       )}
 
       {/* Navigation Tabs */}
-      <div className="mt-6 flex flex-wrap gap-2 border-b border-slate-800 pb-3">
+      <div role="tablist" aria-label="Enterprise workspace sections" className="mt-6 flex flex-wrap gap-2 border-b border-slate-800 pb-3">
         {(
           [
             ["overview", "Security Scorecard & Waves"],
@@ -568,6 +581,8 @@ export function EnterpriseDashboard() {
           <button
             key={id}
             type="button"
+            role="tab"
+            aria-selected={activeTab === id}
             onClick={() => setActiveTab(id)}
             className={`rounded-lg px-4 py-2 text-sm font-medium ${
               activeTab === id
@@ -702,6 +717,7 @@ export function EnterpriseDashboard() {
             >
               <h2 className="text-sm font-semibold text-white">Create Project</h2>
               <input
+                aria-label="New project name"
                 value={newProjectName}
                 onChange={(e) => setNewProjectName(e.target.value)}
                 placeholder="e.g. Payments API Gateway"
@@ -722,6 +738,7 @@ export function EnterpriseDashboard() {
             >
               <h2 className="text-sm font-semibold text-white">Register Cryptographic Asset</h2>
               <input
+                aria-label="Asset name"
                 value={newAssetName}
                 onChange={(e) => setNewAssetName(e.target.value)}
                 placeholder="Asset name (e.g. TLS Ingress Cert)"
@@ -730,6 +747,7 @@ export function EnterpriseDashboard() {
               />
               <div className="grid grid-cols-2 gap-2">
                 <select
+                  aria-label="Asset algorithm"
                   value={newAssetAlgo}
                   onChange={(e) => setNewAssetAlgo(e.target.value)}
                   className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-sm text-white"
@@ -744,6 +762,7 @@ export function EnterpriseDashboard() {
                   <option value="ML-DSA-65">ML-DSA-65</option>
                 </select>
                 <select
+                  aria-label="Asset criticality"
                   value={newAssetCrit}
                   onChange={(e) =>
                     setNewAssetCrit(e.target.value as "Critical" | "High" | "Medium" | "Low")
@@ -757,6 +776,7 @@ export function EnterpriseDashboard() {
                 </select>
               </div>
               <input
+                aria-label="Asset location"
                 value={newAssetLocation}
                 onChange={(e) => setNewAssetLocation(e.target.value)}
                 placeholder="File path or service endpoint"
@@ -784,12 +804,13 @@ export function EnterpriseDashboard() {
             ) : (
               <div className="mt-4 overflow-x-auto">
                 <table className="w-full text-left text-sm">
+                  <caption className="sr-only">Tracked cryptographic assets</caption>
                   <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
                     <tr>
-                      <th className="py-2 pr-3">Asset</th>
-                      <th className="py-2 pr-3">Algorithm</th>
-                      <th className="py-2 pr-3">Criticality</th>
-                      <th className="py-2">Migration Status</th>
+                      <th scope="col" className="py-2 pr-3">Asset</th>
+                      <th scope="col" className="py-2 pr-3">Algorithm</th>
+                      <th scope="col" className="py-2 pr-3">Criticality</th>
+                      <th scope="col" className="py-2">Migration Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
@@ -803,6 +824,7 @@ export function EnterpriseDashboard() {
                         <td className="py-3 pr-3 text-xs">{a.criticality}</td>
                         <td className="py-3">
                           <select
+                            aria-label={`Migration status for ${a.name}`}
                             value={a.migrationStatus}
                             onChange={(e) =>
                               handleUpdateMigrationStatus(
@@ -839,6 +861,7 @@ export function EnterpriseDashboard() {
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-white">Code-Level PQC Migration Assist</h2>
               <select
+                aria-label="Code language"
                 value={aiLang}
                 onChange={(e) =>
                   setAiLang(e.target.value as "typescript" | "python" | "go" | "java")
@@ -852,6 +875,7 @@ export function EnterpriseDashboard() {
               </select>
             </div>
             <textarea
+              aria-label="Source code to analyze"
               value={aiCode}
               onChange={(e) => setAiCode(e.target.value)}
               rows={9}
@@ -923,13 +947,14 @@ export function EnterpriseDashboard() {
           </div>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-xs">
+              <caption className="sr-only">Organization audit trail entries</caption>
               <thead className="border-b border-slate-800 uppercase text-slate-400">
                 <tr>
-                  <th className="py-2 pr-3">Timestamp</th>
-                  <th className="py-2 pr-3">Actor</th>
-                  <th className="py-2 pr-3">Action</th>
-                  <th className="py-2 pr-3">Resource</th>
-                  <th className="py-2">Entry Hash</th>
+                  <th scope="col" className="py-2 pr-3">Timestamp</th>
+                  <th scope="col" className="py-2 pr-3">Actor</th>
+                  <th scope="col" className="py-2 pr-3">Action</th>
+                  <th scope="col" className="py-2 pr-3">Resource</th>
+                  <th scope="col" className="py-2">Entry Hash</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
@@ -941,7 +966,7 @@ export function EnterpriseDashboard() {
                     <td className="py-2.5 pr-3 text-slate-200">{entry.actorEmail}</td>
                     <td className="py-2.5 pr-3 font-mono text-cyan-300">{entry.action}</td>
                     <td className="py-2.5 pr-3 text-slate-300">{entry.resourceType}</td>
-                    <td className="py-2.5 font-mono text-slate-500">
+                    <td className="py-2.5 font-mono text-slate-400">
                       {entry.entryHash.slice(0, 16)}…
                     </td>
                   </tr>
