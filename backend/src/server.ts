@@ -116,9 +116,10 @@ export async function buildServer(): Promise<FastifyInstance> {
   } catch (err) {
     server.log.warn({ err }, "TenantStore hydration failed; continuing in-memory");
   }
-  // codeql[js/missing-rate-limiting] False positive: @fastify/rate-limit is
-  // registered globally below for every route (120 req/min default); this hook
-  // persists internal tenant state and is not a user-facing route handler.
+  // False positive: @fastify/rate-limit is registered globally below for every
+  // route (120 req/min default); this hook persists internal tenant state and
+  // is not a user-facing route handler.
+  // codeql[js/missing-rate-limiting]
   server.addHook("onSend", async (_request, _reply, payload) => {
     try {
       await tenantStore.flush();
@@ -127,8 +128,9 @@ export async function buildServer(): Promise<FastifyInstance> {
     }
     return payload;
   });
-  // codeql[js/missing-rate-limiting] False positive: global rate limiting is
-  // registered below; onClose is a lifecycle hook, not a route handler.
+  // False positive: global rate limiting is registered below; onClose is a
+  // lifecycle hook, not a route handler.
+  // codeql[js/missing-rate-limiting]
   server.addHook("onClose", async () => {
     try {
       await tenantStore.flush();

@@ -186,8 +186,9 @@ function hashAuditEntry(entry: {
     prevHash: entry.prevHash,
     createdAt: entry.createdAt,
   });
-  // codeql[js/insufficient-password-hash] Integrity digest of the audit hash
-  // chain over public event fields — not a password hash.
+  // Integrity digest of the audit hash chain over public event fields — not
+  // a password hash.
+  // codeql[js/insufficient-password-hash]
   return createHash("sha256").update(canonical).digest("hex");
 }
 
@@ -339,9 +340,10 @@ export class TenantStore {
       }
     }
     const json = JSON.stringify(this.exportState());
-    // codeql[js/insufficient-password-hash] Change-detection digest of the
-    // persisted state snapshot — not a password hash (API key digests inside
-    // the snapshot are HMAC-SHA256 of 256-bit random secrets).
+    // Change-detection digest of the persisted state snapshot — not a password
+    // hash (API key digests inside the snapshot are HMAC-SHA256 of 256-bit
+    // random secrets).
+    // codeql[js/insufficient-password-hash]
     const hash = createHash("sha256").update(json).digest("hex");
     if (hash === this.lastPersistedHash) return;
     this.flushInFlight = (async () => {
@@ -501,9 +503,10 @@ export class TenantStore {
     const rawSecret = randomBytes(24).toString("base64url");
     const plaintextKey = `qt_ent_${rawSecret}`;
     const keyPrefix = plaintextKey.slice(0, 14);
-    // codeql[js/insufficient-password-hash] API keys are 256-bit random secrets,
-    // not user passwords; a keyed HMAC-SHA256 digest is appropriate (a slow
-    // password hash would be an unnecessary per-request DoS vector).
+    // API keys are 256-bit random secrets, not user passwords; a keyed
+    // HMAC-SHA256 digest is appropriate (a slow password hash would be an
+    // unnecessary per-request DoS vector).
+    // codeql[js/insufficient-password-hash]
     const keyHash = createHmac("sha256", tenantKeyPepper()).update(plaintextKey).digest("hex");
     const record: TenantApiKeyRecord = {
       id: randomUUID(),

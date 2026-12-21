@@ -689,11 +689,22 @@ function parseRequirementsTxt(content: string, manifestFile: string): Discovered
 
 function parsePyprojectToml(content: string, manifestFile: string): DiscoveredDependency[] {
   const deps: DiscoveredDependency[] = [];
-  // Extract PEP 621 dependencies = [ ... ]
-  const pep621 = /dependencies\s*=\s*\[([^\]]*)\]/g;
-  let m: RegExpExecArray | null;
-  while ((m = pep621.exec(content)) !== null) {
-    const items = m[1].match(/["']([^"']+)["']/g) ?? [];
+  // Extract PEP 621 dependencies = [ ... ] (manual scan — linear in input length)
+  let searchFrom = 0;
+  const depKeyword = "dependencies";
+  while (true) {
+    const depIdx = content.indexOf(depKeyword, searchFrom);
+    if (depIdx < 0) break;
+    searchFrom = depIdx + depKeyword.length;
+    const eqIdx = content.indexOf("=", searchFrom);
+    if (eqIdx < 0) break;
+    if (content.slice(searchFrom, eqIdx).trim() !== "") continue;
+    const bracketIdx = content.indexOf("[", eqIdx + 1);
+    if (bracketIdx < 0) break;
+    if (content.slice(eqIdx + 1, bracketIdx).trim() !== "") continue;
+    const closeIdx = content.indexOf("]", bracketIdx + 1);
+    if (closeIdx < 0) break;
+    const items = content.slice(bracketIdx + 1, closeIdx).match(/["']([^"']+)["']/g) ?? [];
     for (const quoted of items) {
       const spec = quoted.slice(1, -1).trim();
       const parsed = /^([A-Za-z0-9._-]+)(?:\[[^\]]+\])?\s*([=<>!~]=?.*)?$/.exec(spec);
@@ -707,6 +718,7 @@ function parsePyprojectToml(content: string, manifestFile: string): DiscoveredDe
         scope: "runtime",
       }));
     }
+    searchFrom = closeIdx + 1;
   }
   // Extract Poetry [tool.poetry.dependencies]
   const poetrySection = /\[tool\.poetry\.dependencies\]([^\[]*)/.exec(content);
