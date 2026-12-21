@@ -14,7 +14,7 @@ executed command.
 - **Working branch:** `feat/factory-saas-hardening`
 - **Baseline commit:** `f5cc56f` `feat(saas): preserve baseline enterprise SaaS implementation (stages 1-7)`
 - **Subsequent commits by concurrent independent-audit sessions:** `71f1e51` (CTO hardening — proxy invariant, taxonomy, ML, durability), `8e78ea1` (CI gates — planner lockfile, token ratchet, CodeQL, e2e), `d584cd3` (metric-gate phrasing fix). No push, no merge — owner-only.
-- **Current work (uncommitted):** D-01 test isolation, D-07 serverless fail-closed config, D-11 kms/verify auth, D-09 CI test/eval steps, factory evidence docs/benchmark
+- **Latest factory commit:** `9171bcd` — stage evidence docs, D-01 test isolation, D-07 serverless fail-closed config, D-11 kms/verify auth, D-09 CI test/eval steps, benchmark results (no push, no merge). Concurrent session has minor uncommitted CodeQL-comment / parser-tweak edits in `server.ts`, `tenant-store.ts`, `dependency-discovery.ts` — preserve, do not discard.
 - **Overall verdict:** **NOT READY FOR PUBLIC LAUNCH / MERGE PENDING OWNER GATES.**
   Critical authorization/billing/taxonomy defects fixed and locally tested;
   blockers remain for persistence/multi-instance, per-tenant KMS, real billing
