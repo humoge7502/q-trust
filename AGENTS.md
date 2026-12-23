@@ -34,13 +34,14 @@ Independent Verification → Revocation/Supersession → Updated Trust Passport`
 ## Build & test commands
 
 ```bash
-# Backend (633 passed, 2 skipped expected)
+# Backend (676 passed, 2 skipped expected)
 npm --prefix backend test
 # Frontend (347 passed expected)
 npm --prefix frontend test
-# Contracts (233/233 expected) — forge is NOT on PATH by default
+# Contracts (249/249 expected) — forge is NOT on PATH by default
 export PATH="$HOME/.foundry/bin:$PATH" && forge test --root contracts
-# Python (521 passed, 15 skipped expected)
+# Python (509 passed, 18 skipped on a torch-less host; 521/15 with the optional
+# deps installed. The delta is collection-time import guards, not a regression.
 python -m pytest qtrust_ai scanner-service inspector sdk -q
 # Zero-config demo stack (no .env needed)
 docker compose -f docker-compose.demo.yml up -d --build
