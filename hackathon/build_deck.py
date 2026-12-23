@@ -369,7 +369,7 @@ def s05_how(prs):
         Inches(5.95),
         CW,
         Inches(0.6),
-        "242 contract test functions  ·  15 languages  ·  10 scanner modules  ·  13 frameworks",
+        "246 contract test functions  ·  15 languages  ·  10 scanner modules  ·  13 frameworks",
         size=13,
         color=DIM,
         font=MONO,

@@ -50,7 +50,7 @@ What the script checks (from `qtrust_ai/artifacts/eval_dedup_v4.json` and
 
 Also executed: `python scripts/verify_metric_consistency.py` →
 `METRIC CONSISTENCY: PASS (legacy v1 F1=0.9395 ...; clean v4 F1=0.9205 at gate
-0.5; 242 contract test functions; no stale-F1 or planner-superiority claims)`.
+0.5; 246 contract test functions; no stale-F1 or planner-superiority claims)`.
 
 ## 3. Metrics table (model of record, v4)
 

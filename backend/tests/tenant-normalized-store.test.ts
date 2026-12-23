@@ -184,7 +184,7 @@ describe("F-06 normalized RLS persistence", () => {
     expect(projectIdx).toBeGreaterThan(gucIdx);
 
     const byTable = (name: string) =>
-      client.calls.filter((c) => new RegExp(`INSERT INTO ${name}\\b`, "i").test(c.sql));
+      client.calls.filter((c) => c.sql.toLowerCase().startsWith(`insert into ${name.toLowerCase()}`));
     expect(byTable("organizations")).toHaveLength(1);
     expect(byTable("users")[0].params[4]).toBe(true); // email_verified
     expect(byTable("memberships")).toHaveLength(1);

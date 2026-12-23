@@ -116,7 +116,7 @@ crypto-inspector scan-source . --sarif qtrust.sarif
 
 <br/>
 
-| ⛓ **8**<br>registries live on Base Sepolia (10 built, each behind a UUPS proxy, plus a timelocked governance contract) | 🔎 **10**<br>scanner modules | 🧠 **1.0000**<br>optimum ratio on simulator-labelled plans (42-estate LOO, p=1.7e-08; ties Smith's rule) | 🧪 **242**<br>contract test functions | 🛡 **13**<br>compliance frameworks |
+| ⛓ **8**<br>registries live on Base Sepolia (10 built, each behind a UUPS proxy, plus a timelocked governance contract) | 🔎 **10**<br>scanner modules | 🧠 **1.0000**<br>optimum ratio on simulator-labelled plans (42-estate LOO, p=1.7e-08; ties Smith's rule) | 🧪 **246**<br>contract test functions | 🛡 **13**<br>compliance frameworks |
 |:---:|:---:|:---:|:---:|:---:|
 | EIP-712 gasless · 7-day timelock | TLS · SSH · source · binary | PyTorch Geometric + RL agent | unit · invariant · fuzz · attack | NIST · CNSA 2.0 · FIPS · NIS2 · FISMA · FedRAMP · CMMC |
 
@@ -461,7 +461,7 @@ flowchart LR
 | Code discovery model | CodeBERTa v4 fine-tuned on **17,171 real code files / 58 sources** incl. SolidiFI/SmartBugs/EIPs/WebAuthn blockchain contracts (seed-pinned, deterministic) — clean repo-disjoint held-out (**0 % train overlap**): **F1 0.9205** on the de-duplicated digest eval (canonical result E-CANON-V4-DET-2026-10-26 — see [`reports/mission_3/metric-registry.json`](reports/mission_3/metric-registry.json); 1,779 files; P 0.9264 / R 0.9146, gate 0.50) and **0.9235** native at gate 0.50 (2,566 files; selection split, not the headline), beating the TF-IDF+LogReg baseline (0.6675) by +0.25 F1. The legacy v1 0.9395 row is retained as a record, but `audit_eval_leakage.py` shows 87.6 % of that eval set was paths v1 trained on (E-14/E-15/E-16) | [`training_report_v4.json`](qtrust_ai/artifacts/training_report_v4.json) · [`eval_dedup_v4.json`](qtrust_ai/artifacts/eval_dedup_v4.json) · [`ensemble_scores_v4_pinned.json`](qtrust_ai/artifacts/ensemble_scores_v4_pinned.json) |
 | Real-data corpus | **13,973** real code files (incl. SolidiFI/SmartBugs/EIPs/WebAuthn) · **277** live TLS hosts · **401** NVD CVEs · **54** real liboqs timing trace sets | [`scripts/build_real_datasets.py`](scripts/build_real_datasets.py) + [`scripts/expand_real_corpus.py`](scripts/expand_real_corpus.py) |
 | API throughput | **147.8 req/s** @ 100 VUs · p95 **11.3 ms** (anvil, 24-core / A100) | [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
-| Contract tests | **242** test functions in [`contracts/test`](contracts/test) — unit + invariant (1000 runs) + fuzz + attack; the count is recomputed by `scripts/verify_metric_consistency.py` | [`contracts/test`](contracts/test) |
+| Contract tests | **246** test functions in [`contracts/test`](contracts/test) — unit + invariant (1000 runs) + fuzz + attack; the count is recomputed by `scripts/verify_metric_consistency.py` | [`contracts/test`](contracts/test) |
 | Scanner coverage | **12+** source languages · **10+** manifest formats | [`inspector/`](inspector/) |
 | Side-channel detector | **54/54 clean traces → VERIFIED/LOW_RISK (0 false alarms)** · **51/54 leak-injected → HIGH_RISK** (3 misses, all low-sample keygen ops) — trained on 54 real liboqs trace sets (PQC + RSA/ECC baselines), loss 0.178→0.080, calibration anchors 0.000/1.000 | [`inspector/side_channel_model_real.pt`](inspector/) · `scripts/train_real_side_channel.py` |
 | Crypto discovery head-to-head | CryptoAPI-Bench: usage recall **164/187 = 0.877**, file-level misuse precision **0.932** · ApacheCryptoAPI-Bench (71/121 mapped): **R 0.971 / P 0.532 / F1 0.688** — usage discovery, not misuse detection; no superiority claim over misuse SOTA | [`benchmarks/external/HEAD-TO-HEAD.md`](benchmarks/external/HEAD-TO-HEAD.md) |
@@ -594,7 +594,7 @@ Ed25519 proof. Expiry, tampering and policy refusals are first-class outcomes.
 <br/>
 
 ```bash
-# Contracts (Foundry — 242 test functions incl. invariant + fuzz + attack)
+# Contracts (Foundry — 246 test functions incl. invariant + fuzz + attack)
 cd contracts && forge test
 
 # Planner (PyTorch Geometric)
