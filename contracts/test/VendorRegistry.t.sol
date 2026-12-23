@@ -373,4 +373,31 @@ contract VendorRegistryTest is Test {
         );
         registry.attestProduct("DigiCert-TLS", "5.2.1", "ML-DSA-441", true, longURI);
     }
+
+    // QT-27: support queries must be attributable to a vendor. Before this,
+    // checkProductSupport() answered "supported" from ANY registered vendor's
+    // attestation, so a caller could not tell whose claim it was trusting.
+    function test_CheckProductSupportByVendor_IgnoresOtherVendors() public {
+        address vendorA = address(0xA11CE);
+        address vendorB = address(0xB0B2);
+
+        registry.registerVendor(vendorA, "VendorA", "ipfs://QmA");
+        registry.registerVendor(vendorB, "VendorB", "ipfs://QmB");
+
+        vm.prank(vendorA);
+        registry.attestProduct("Prod", "1.0", "ML-KEM-512", true, "ipfs://QmE");
+
+        (bool supportedB, bytes32 idB) =
+            registry.checkProductSupportByVendor("Prod", "1.0", "ML-KEM-512", vendorB);
+        assertFalse(supportedB, "vendorB must not inherit vendorA's claim");
+        assertEq(idB, bytes32(0));
+
+        (bool supportedA, bytes32 idA) =
+            registry.checkProductSupportByVendor("Prod", "1.0", "ML-KEM-512", vendorA);
+        assertTrue(supportedA, "vendorA's own claim must be visible");
+        assertEq(
+            idA,
+            registry.computeAttestationId(vendorA, "Prod", "1.0", "ML-KEM-512")
+        );
+    }
 }

@@ -458,4 +458,24 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         }
         return (false, address(0), bytes32(0));
     }
+
+    /// @notice Check whether a SPECIFIC vendor attests support for a product triple.
+    /// @dev    QT-27: checkProductSupport() returns the first matching attestation
+    ///         from ANY registered vendor, so it cannot answer "does vendor V
+    ///         support this?". The attestation id is deterministic in the vendor
+    ///         and the product triple, so this is a direct lookup (O(1)).
+    function checkProductSupportByVendor(
+        string calldata productId,
+        string calldata version,
+        string calldata algorithm,
+        address vendorDid
+    ) external view returns (bool supported, bytes32 attestationId) {
+        bytes32 productIdHash = keccak256(abi.encode(productId, version, algorithm));
+        bytes32 id = keccak256(abi.encode(vendorDid, productIdHash));
+        ProductAttestation storage att = _attestations[id];
+        if (att.vendorDid == address(0) || att.revoked || !att.supported) {
+            return (false, bytes32(0));
+        }
+        return (true, id);
+    }
 }

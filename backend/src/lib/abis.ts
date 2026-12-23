@@ -1327,6 +1327,45 @@ export const VendorRegistryAbi = [
     },
     {
       type: "function",
+      name: "checkProductSupportByVendor",
+      inputs: [
+            {
+                  name: "productId",
+                  type: "string",
+                  internalType: "string",
+                },
+            {
+                  name: "version",
+                  type: "string",
+                  internalType: "string",
+                },
+            {
+                  name: "algorithm",
+                  type: "string",
+                  internalType: "string",
+                },
+            {
+                  name: "vendorDid",
+                  type: "address",
+                  internalType: "address",
+                },
+          ],
+      outputs: [
+            {
+                  name: "supported",
+                  type: "bool",
+                  internalType: "bool",
+                },
+            {
+                  name: "attestationId",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
       name: "computeAttestationId",
       inputs: [
             {
