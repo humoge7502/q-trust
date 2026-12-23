@@ -146,7 +146,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
         with:
-          node-version: "20"
+          # Node >= 22.15 is a toolchain requirement, not a preference:
+          # backend/package.json and frontend/package.json both declare
+          # engines.node ">=22.15.0", and undici 8.x binds
+          # zlib.createZstdDecompress at module load
+          # (lib/interceptor/decompress.js), a symbol absent on Node 20.
+          # On Node 20 every vitest fork worker dies during import.
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
@@ -194,7 +200,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
         with:
-          node-version: "20"
+          # Same Node >= 22.15 floor as the backend job: frontend/package.json
+          # declares engines.node ">=22.15.0", and undici 8.x binds
+          # zlib.createZstdDecompress at module load, a symbol Node 20 lacks —
+          # so the vitest fork workers below die during import, not on a test.
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
