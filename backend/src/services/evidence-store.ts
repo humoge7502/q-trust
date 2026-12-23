@@ -300,6 +300,40 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
                created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
              )`,
           );
+          // QT-20: append-only enforcement. The chain is tamper-EVIDENT (each
+          // row hashes its predecessor) but not tamper-PROOF: a DB-level
+          // principal could rewrite a row or delete the tail, and append()
+          // would accept the forged state as the new head because it derives
+          // the next index from the highest existing row.
+          //
+          // These live in the same advisory-locked critical section as the
+          // CREATE TABLE so concurrent cold starts cannot race them.
+          //
+          // TRUNCATE needs a statement-level trigger: row-level BEFORE DELETE
+          // does not fire for it, and TRUNCATE is the cheapest way to wipe
+          // history.
+          await client.query(
+            `CREATE OR REPLACE FUNCTION ${table}_append_only() RETURNS trigger AS $$
+             BEGIN
+               RAISE EXCEPTION '% is append-only (QT-20)', TG_TABLE_NAME;
+             END;
+             $$ LANGUAGE plpgsql`,
+          );
+          await client.query(`DROP TRIGGER IF EXISTS ${table}_no_update ON ${table}`);
+          await client.query(
+            `CREATE TRIGGER ${table}_no_update BEFORE UPDATE ON ${table}
+               FOR EACH ROW EXECUTE FUNCTION ${table}_append_only()`,
+          );
+          await client.query(`DROP TRIGGER IF EXISTS ${table}_no_delete ON ${table}`);
+          await client.query(
+            `CREATE TRIGGER ${table}_no_delete BEFORE DELETE ON ${table}
+               FOR EACH ROW EXECUTE FUNCTION ${table}_append_only()`,
+          );
+          await client.query(`DROP TRIGGER IF EXISTS ${table}_no_truncate ON ${table}`);
+          await client.query(
+            `CREATE TRIGGER ${table}_no_truncate BEFORE TRUNCATE ON ${table}
+               FOR EACH STATEMENT EXECUTE FUNCTION ${table}_append_only()`,
+          );
         } finally {
           // Unlock on every path; a dropped connection releases it anyway.
           await client
