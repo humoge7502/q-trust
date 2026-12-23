@@ -25,6 +25,7 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
     error IssuerAlreadyRegistered(address issuer);
     error EmptyRoot();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
     error InvalidSignature();
 
     event RevocationRootUpdated(
@@ -67,7 +68,7 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
     // ==================== EIP-712 (gasless root update) ====================
     bytes32 private constant _ROOT_UPDATE_TYPEHASH =
         keccak256(
-            "RevocationRootUpdate(address issuer,bytes32 newRoot,uint256 nonce)"
+            "RevocationRootUpdate(address issuer,bytes32 newRoot,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -135,7 +136,8 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
     function hashTypedRootUpdate(
         address issuer,
         bytes32 newRoot,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -146,7 +148,8 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
                         _ROOT_UPDATE_TYPEHASH,
                         issuer,
                         newRoot,
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -158,16 +161,22 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
         address issuer,
         bytes32 newRoot,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 previousRoot) {
         address signer = ECDSA.recover(
-            hashTypedRootUpdate(issuer, newRoot, nonce),
+            hashTypedRootUpdate(issuer, newRoot, nonce, deadline),
             signature
         );
         if (signer != issuer) revert InvalidSignature();
         if (nonces[issuer] != nonce) {
             revert InvalidNonce(issuer, nonce, nonces[issuer]);
         }
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[issuer] = nonce + 1;
 

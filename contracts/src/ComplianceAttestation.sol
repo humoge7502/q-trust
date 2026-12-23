@@ -29,6 +29,7 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
     error AlreadyRevoked(bytes32 attestationId);
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     event ComplianceAttested(
         bytes32 indexed attestationId,
@@ -74,7 +75,7 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
     // ==================== EIP-712 (gasless compliance attestation) ====================
     bytes32 private constant _ATTESTATION_TYPEHASH =
         keccak256(
-            "AttestCompliance(string framework,uint256 score,uint256 totalRules,uint256 compliantCount,uint256 nonCompliantCount,bytes32 evidenceHash,uint256 validityDays,uint256 nonce)"
+            "AttestCompliance(string framework,uint256 score,uint256 totalRules,uint256 compliantCount,uint256 nonCompliantCount,bytes32 evidenceHash,uint256 validityDays,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -190,7 +191,8 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
         uint256 nonCompliantCount,
         bytes32 evidenceHash,
         uint256 validityDays,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -206,7 +208,8 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
                         nonCompliantCount,
                         evidenceHash,
                         validityDays,
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -225,11 +228,12 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
         bytes32 evidenceHash,
         uint256 validityDays,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 attestationId) {
         address signer = _recoverAttestationSigner(
             framework, score, totalRules, compliantCount, nonCompliantCount,
-            evidenceHash, validityDays, nonce, signature
+            evidenceHash, validityDays, nonce, deadline, signature
         );
         // The signature proves intent, not authority: the signer must hold
         // ATTESTER_ROLE exactly like the direct path requires.
@@ -237,6 +241,11 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
         if (nonces[signer] != nonce) {
             revert InvalidNonce(signer, nonce, nonces[signer]);
         }
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[signer] = nonce + 1;
 
@@ -256,6 +265,7 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
         bytes32 evidenceHash,
         uint256 validityDays,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -273,7 +283,8 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
                         nonCompliantCount,
                         evidenceHash,
                         validityDays,
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )

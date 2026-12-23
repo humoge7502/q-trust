@@ -55,12 +55,12 @@ contract ComplianceAttestationTest is Test {
         // an EOA WITHOUT ATTESTER_ROLE must be rejected.
         uint256 outsiderSk = 0x0A6D3;
         address outsider = vm.addr(outsiderSk);
-        bytes memory sig = _signCompliance(outsiderSk, "CNSA_2_0", keccak256("evd"), 0);
+        bytes memory sig = _signCompliance(outsiderSk, "CNSA_2_0", keccak256("evd"), 0, block.timestamp + 365 days);
 
         vm.prank(address(0xAE1A73));
         vm.expectRevert(abi.encodeWithSelector(ComplianceAttestation.NotAttester.selector, outsider));
         registry.attestComplianceSigned(
-            "CNSA_2_0", 90, 10, 9, 1, keccak256("evd"), 30, 0, sig
+            "CNSA_2_0", 90, 10, 9, 1, keccak256("evd"), 30, 0, block.timestamp + 365 days,  sig
         );
     }
 
@@ -68,14 +68,15 @@ contract ComplianceAttestationTest is Test {
         uint256 sk,
         string memory framework,
         bytes32 evidenceHash,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
                     "AttestCompliance(string framework,uint256 score,uint256 totalRules,"
                     "uint256 compliantCount,uint256 nonCompliantCount,bytes32 evidenceHash,"
-                    "uint256 validityDays,uint256 nonce)"
+                    "uint256 validityDays,uint256 nonce,uint256 deadline)"
                 ),
                 keccak256(bytes(framework)),
                 uint256(90),
@@ -84,7 +85,8 @@ contract ComplianceAttestationTest is Test {
                 uint256(1),
                 evidenceHash,
                 uint256(30),
-                nonce
+                nonce,
+                deadline
             )
         );
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", registry.domainSeparator(), structHash));
@@ -104,11 +106,11 @@ contract ComplianceAttestationTest is Test {
         vm.chainId(999);
         assertFalse(registry.domainSeparator() == sepBefore, "separator must re-derive on new chainid");
 
-        bytes memory sig = _signCompliance(orgSk, "CNSA_2_0", keccak256("fork-evd"), 0);
+        bytes memory sig = _signCompliance(orgSk, "CNSA_2_0", keccak256("fork-evd"), 0, block.timestamp + 365 days);
 
         vm.prank(address(0xAE1A73));
         bytes32 id = registry.attestComplianceSigned(
-            "CNSA_2_0", 90, 10, 9, 1, keccak256("fork-evd"), 30, 0, sig
+            "CNSA_2_0", 90, 10, 9, 1, keccak256("fork-evd"), 30, 0, block.timestamp + 365 days,  sig
         );
 
         assertTrue(id != bytes32(0), "signed attestation must verify on the forked chain");

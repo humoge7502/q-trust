@@ -27,6 +27,7 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     error ZeroMigrationRegistry();
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     event AuditPosted(
         bytes32 indexed auditId,
@@ -73,7 +74,7 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     bytes32 private constant _AUDIT_TYPEHASH =
         keccak256(
             "Audit(address orgDid,uint8 result,uint256 assetsReviewed,uint256 assetsMigrated,"
-            "bytes32 reportHash,string reportURI,uint256 nonce)"
+            "bytes32 reportHash,string reportURI,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -146,7 +147,8 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         uint256 assetsMigrated,
         bytes32 reportHash,
         string calldata reportURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -161,7 +163,8 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
                         assetsMigrated,
                         reportHash,
                         keccak256(abi.encodePacked(reportURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -179,15 +182,21 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32 reportHash,
         string calldata reportURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 auditId) {
         address signer = _recoverAuditor(
-            orgDid, result, assetsReviewed, assetsMigrated, reportHash, reportURI, nonce, signature
+            orgDid, result, assetsReviewed, assetsMigrated, reportHash, reportURI, nonce, deadline, signature
         );
         if (nonces[signer] != nonce) {
             revert InvalidNonce(signer, nonce, nonces[signer]);
         }
         if (!hasRole(AUDITOR_ROLE, signer)) revert NotAuditor(signer);
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[signer] = nonce + 1;
 
@@ -203,6 +212,7 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32 reportHash,
         string calldata reportURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -219,7 +229,8 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
                         assetsMigrated,
                         reportHash,
                         keccak256(abi.encodePacked(reportURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )

@@ -30,6 +30,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     error AssetAlreadyRetired(bytes32 assetId);
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     event CBOMRegistered(
         bytes32 indexed assetId,
@@ -76,7 +77,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     // ==================== EIP-712 (gasless CBOM registration) ====================
     bytes32 private constant _CBOM_REGISTRATION_TYPEHASH =
         keccak256(
-            "CBOMRegistration(bytes32 cbomHash,string metadataURI,uint256 nonce)"
+            "CBOMRegistration(bytes32 cbomHash,string metadataURI,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -144,7 +145,8 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     function hashTypedCBOMRegistration(
         bytes32 cbomHash,
         string calldata metadataURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -155,7 +157,8 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
                         _CBOM_REGISTRATION_TYPEHASH,
                         cbomHash,
                         keccak256(abi.encodePacked(metadataURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -169,15 +172,21 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32 cbomHash,
         string calldata metadataURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 assetId) {
-        address signer = _recoverCBOMSigner(cbomHash, metadataURI, nonce, signature);
+        address signer = _recoverCBOMSigner(cbomHash, metadataURI, nonce, deadline, signature);
         // The signature proves intent, not authority: the signer must hold
         // REGISTRAR_ROLE exactly like the direct path requires.
         if (!hasRole(REGISTRAR_ROLE, signer)) revert NotRegistrar(signer);
         if (nonces[signer] != nonce) {
             revert InvalidNonce(signer, nonce, nonces[signer]);
         }
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[signer] = nonce + 1;
 
@@ -189,6 +198,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32 cbomHash,
         string calldata metadataURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -201,7 +211,8 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
                         _CBOM_REGISTRATION_TYPEHASH,
                         cbomHash,
                         keccak256(abi.encodePacked(metadataURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )

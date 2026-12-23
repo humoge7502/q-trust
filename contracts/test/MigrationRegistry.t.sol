@@ -25,7 +25,7 @@ contract MigrationRegistryTest is Test {
     bytes32 private constant _MIGRATION_RECORDING_TYPEHASH =
         keccak256(
             "MigrationRecording(bytes32 migrationId,bytes32 assetId,string fromAlgorithm,"
-            "string toAlgorithm,bytes32 evidenceHash,string evidenceURI,uint256 nonce)"
+            "string toAlgorithm,bytes32 evidenceHash,string evidenceURI,uint256 nonce,uint256 deadline)"
         );
 
     function _sign(
@@ -37,7 +37,8 @@ contract MigrationRegistryTest is Test {
         string memory toAlgorithm,
         bytes32 evidenceHash,
         string memory evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
@@ -48,7 +49,8 @@ contract MigrationRegistryTest is Test {
                 keccak256(abi.encodePacked(toAlgorithm)),
                 evidenceHash,
                 keccak256(abi.encodePacked(evidenceURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         bytes32 digest = keccak256(
@@ -264,10 +266,10 @@ contract MigrationRegistryTest is Test {
         bytes32 migrationId = keccak256("fork-migration");
         bytes memory sig = _sign(
             orgSigner, orgKey, migrationId, forkAssetId, "RSA-2048", "ML-DSA-441", EVIDENCE_HASH, "ipfs://QmEv", 0
-        );
+        , block.timestamp + 365 days);
         vm.prank(relayer);
         bytes32 recorded = registry.recordMigrationSigned(
-            migrationId, forkAssetId, "RSA-2048", "ML-DSA-441", EVIDENCE_HASH, "ipfs://QmEv", 0, sig
+            migrationId, forkAssetId, "RSA-2048", "ML-DSA-441", EVIDENCE_HASH, "ipfs://QmEv", 0, block.timestamp + 365 days,  sig
         );
 
         assertEq(recorded, migrationId, "signed migration must verify on the forked chain");
@@ -282,12 +284,12 @@ contract MigrationRegistryTest is Test {
         bytes32 migrationId = keccak256("unauthorized-migration");
         bytes memory sig = _sign(
             outsider, outsiderSk, migrationId, ASSET_ID, "RSA-2048", "ML-DSA-441", EVIDENCE_HASH, "ipfs://QmEv", 0
-        );
+        , block.timestamp + 365 days);
 
         vm.prank(relayer);
         vm.expectRevert(abi.encodeWithSelector(MigrationRegistry.NotMigrator.selector, outsider));
         registry.recordMigrationSigned(
-            migrationId, ASSET_ID, "RSA-2048", "ML-DSA-441", EVIDENCE_HASH, "ipfs://QmEv", 0, sig
+            migrationId, ASSET_ID, "RSA-2048", "ML-DSA-441", EVIDENCE_HASH, "ipfs://QmEv", 0, block.timestamp + 365 days,  sig
         );
     }
 

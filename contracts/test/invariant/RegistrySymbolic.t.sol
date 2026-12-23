@@ -88,8 +88,8 @@ contract RegistrySymbolicTest is Test {
     function check_AssetNonceAdvancesExactlyOne(uint256 salt) public {
         bytes32 cbomHash = keccak256(abi.encode("cbom", salt));
         uint256 nonce = assets.nonces(actor);
-        bytes memory sig = _sign(assets.hashTypedCBOMRegistration(cbomHash, "ipfs://QmP", nonce));
-        assets.registerCBOMSigned(cbomHash, "ipfs://QmP", nonce, sig);
+        bytes memory sig = _sign(assets.hashTypedCBOMRegistration(cbomHash, "ipfs://QmP", nonce, block.timestamp + 365 days));
+        assets.registerCBOMSigned(cbomHash, "ipfs://QmP", nonce, block.timestamp + 365 days,  sig);
         assertEq(assets.nonces(actor), nonce + 1, "asset nonce must advance by exactly one");
     }
 
@@ -110,11 +110,11 @@ contract RegistrySymbolicTest is Test {
         uint256 nonce = migrations.nonces(actor);
         bytes memory sig = _sign(
             migrations.hashTypedMigration(
-                migrationId, assetId, "RSA-2048", "ML-DSA-441", keccak256("evd"), "ipfs://QmEv", nonce
+                migrationId, assetId, "RSA-2048", "ML-DSA-441", keccak256("evd"), "ipfs://QmEv", nonce, block.timestamp + 365 days
             )
         );
         migrations.recordMigrationSigned(
-            migrationId, assetId, "RSA-2048", "ML-DSA-441", keccak256("evd"), "ipfs://QmEv", nonce, sig
+            migrationId, assetId, "RSA-2048", "ML-DSA-441", keccak256("evd"), "ipfs://QmEv", nonce, block.timestamp + 365 days,  sig
         );
         assertEq(migrations.nonces(actor), nonce + 1, "migration nonce must advance by exactly one");
     }
@@ -124,8 +124,8 @@ contract RegistrySymbolicTest is Test {
     function check_SignedAssetIsResolvable(uint256 salt) public {
         bytes32 cbomHash = keccak256(abi.encode("cbom", salt));
         uint256 nonce = assets.nonces(actor);
-        bytes memory sig = _sign(assets.hashTypedCBOMRegistration(cbomHash, "ipfs://QmP", nonce));
-        assets.registerCBOMSigned(cbomHash, "ipfs://QmP", nonce, sig);
+        bytes memory sig = _sign(assets.hashTypedCBOMRegistration(cbomHash, "ipfs://QmP", nonce, block.timestamp + 365 days));
+        assets.registerCBOMSigned(cbomHash, "ipfs://QmP", nonce, block.timestamp + 365 days,  sig);
         bytes32 assetId = keccak256(abi.encode(actor, cbomHash));
         (bool exists, bool active,) = assets.verifyAsset(assetId);
         assertTrue(exists, "signed asset must be resolvable");
@@ -157,8 +157,8 @@ contract RegistrySymbolicTest is Test {
     function test_signedPathAdvancesNonce() public {
         uint256 before_ = assets.nonces(actor);
         bytes32 cbomHash = keccak256("probe");
-        bytes memory sig = _sign(assets.hashTypedCBOMRegistration(cbomHash, "ipfs://QmP", before_));
-        assets.registerCBOMSigned(cbomHash, "ipfs://QmP", before_, sig);
+        bytes memory sig = _sign(assets.hashTypedCBOMRegistration(cbomHash, "ipfs://QmP", before_, block.timestamp + 365 days));
+        assets.registerCBOMSigned(cbomHash, "ipfs://QmP", before_, block.timestamp + 365 days,  sig);
         assertEq(assets.nonces(actor), before_ + 1, "nonce not advanced");
     }
 }

@@ -28,6 +28,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
     error ZeroAssetRegistry();
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     event MigrationRecorded(
         bytes32 indexed migrationId,
@@ -79,7 +80,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
     bytes32 private constant _MIGRATION_RECORDING_TYPEHASH =
         keccak256(
             "MigrationRecording(bytes32 migrationId,bytes32 assetId,string fromAlgorithm,"
-            "string toAlgorithm,bytes32 evidenceHash,string evidenceURI,uint256 nonce)"
+            "string toAlgorithm,bytes32 evidenceHash,string evidenceURI,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -154,7 +155,8 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         string calldata toAlgorithm,
         bytes32 evidenceHash,
         string calldata evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -169,7 +171,8 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
                         keccak256(abi.encodePacked(toAlgorithm)),
                         evidenceHash,
                         keccak256(abi.encodePacked(evidenceURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -187,11 +190,12 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         bytes32 evidenceHash,
         string calldata evidenceURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 recordedMigrationId) {
         address signer = _recoverMigrationSigner(
             migrationId, assetId, fromAlgorithm, toAlgorithm,
-            evidenceHash, evidenceURI, nonce, signature
+            evidenceHash, evidenceURI, nonce, deadline, signature
         );
         // The signature proves intent, not authority: the signer must hold
         // MIGRATOR_ROLE exactly like the direct path requires.
@@ -199,6 +203,11 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         if (nonces[signer] != nonce) {
             revert InvalidNonce(signer, nonce, nonces[signer]);
         }
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[signer] = nonce + 1;
 
@@ -214,6 +223,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         bytes32 evidenceHash,
         string calldata evidenceURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -230,7 +240,8 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
                         keccak256(abi.encodePacked(toAlgorithm)),
                         evidenceHash,
                         keccak256(abi.encodePacked(evidenceURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )

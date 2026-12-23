@@ -27,6 +27,7 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
     error AlreadyRevoked(bytes32 evidenceId);
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     event EvidenceRegistered(
         bytes32 indexed evidenceId,
@@ -70,7 +71,7 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
     // ==================== EIP-712 (gasless evidence registration) ====================
     bytes32 private constant _EVIDENCE_REGISTRATION_TYPEHASH =
         keccak256(
-            "EvidenceRegistration(bytes32 evidenceRoot,uint256 entryCount,string scanTarget,uint256 findingsCount,bytes32 riskSummaryHash,uint256 nonce)"
+            "EvidenceRegistration(bytes32 evidenceRoot,uint256 entryCount,string scanTarget,uint256 findingsCount,bytes32 riskSummaryHash,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -141,7 +142,8 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
         string calldata scanTarget,
         uint256 findingsCount,
         bytes32 riskSummaryHash,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -155,7 +157,8 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
                         keccak256(abi.encodePacked(scanTarget)),
                         findingsCount,
                         riskSummaryHash,
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -172,10 +175,11 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
         uint256 findingsCount,
         bytes32 riskSummaryHash,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 evidenceId) {
         address signer = _recoverEvidenceSigner(
-            evidenceRoot, entryCount, scanTarget, findingsCount, riskSummaryHash, nonce, signature
+            evidenceRoot, entryCount, scanTarget, findingsCount, riskSummaryHash, nonce, deadline, signature
         );
         // The signature proves intent, not authority: the signer must hold
         // REGISTRAR_ROLE exactly like the direct path requires.
@@ -183,6 +187,11 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
         if (nonces[signer] != nonce) {
             revert InvalidNonce(signer, nonce, nonces[signer]);
         }
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[signer] = nonce + 1;
 
@@ -197,6 +206,7 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
         uint256 findingsCount,
         bytes32 riskSummaryHash,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -212,7 +222,8 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
                         keccak256(abi.encodePacked(scanTarget)),
                         findingsCount,
                         riskSummaryHash,
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
