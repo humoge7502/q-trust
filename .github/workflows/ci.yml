@@ -513,10 +513,11 @@ jobs:
             -e QTRUST_STANDALONE=1 \
             -e QTRUST_API_KEYS=ci-smoke-key \
             qtrust-backend:ci
-          for i in $(seq 1 30); do
+          for attempt in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:3001/health >/tmp/health.json; then break; fi
             sleep 1
           done
+          echo "Health check completed on attempt ${attempt:-unknown}."
           cat /tmp/health.json
           # /ready is allowed to be 503 without Postgres/Redis; it must answer JSON.
           curl -sS http://127.0.0.1:3001/ready >/tmp/ready.json || true
