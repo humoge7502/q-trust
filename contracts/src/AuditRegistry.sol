@@ -9,6 +9,7 @@ import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "./MigrationRegistry.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title AuditRegistry — third-party audit attestations
@@ -97,14 +98,12 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
         _grantRole(PAUSER_ROLE, msg.sender);
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustAuditRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustAuditRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -117,14 +116,12 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustAuditRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustAuditRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 

@@ -8,6 +8,7 @@ import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title AssetRegistry — registers Cryptographic Bills of Materials (CBOMs)
@@ -99,14 +100,12 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(REGISTRAR_ROLE, msg.sender);
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustAssetRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustAssetRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -119,14 +118,12 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustAssetRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustAssetRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 

@@ -8,6 +8,7 @@ import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title RevocationAnchor — on-chain Merkle root for credential revocation
@@ -90,14 +91,12 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
         _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(ISSUER_ADMIN_ROLE, msg.sender);
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustRevocationAnchor"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustRevocationAnchor",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -110,14 +109,12 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustRevocationAnchor"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustRevocationAnchor",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 

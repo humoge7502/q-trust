@@ -9,6 +9,7 @@ import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "./AssetRegistry.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title MigrationRegistry — records each PQC migration step
@@ -105,14 +106,12 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         _grantRole(MIGRATOR_ROLE, msg.sender);
         _grantRole(AUDITOR_ROLE, msg.sender);
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustMigrationRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustMigrationRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -125,14 +124,12 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustMigrationRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustMigrationRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
