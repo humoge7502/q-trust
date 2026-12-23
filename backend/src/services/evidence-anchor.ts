@@ -118,14 +118,16 @@ export async function readLatestAnchor(): Promise<AnchorHead | null> {
   if (isZeroAddress(registry)) return null;
 
   const client = getPublicClient();
-  const ids = (await client
-    .readContract({
-      address: registry,
-      abi: EvidenceRegistryAbi,
-      functionName: "getEvidenceByOwner",
-      args: [relayerAddress()],
-    })
-    .catch(() => null)) as readonly `0x${string}`[] | null;
+  // No .catch here: getEvidenceByOwner is a view returning an array, so it has
+  // no legitimate revert for "not found". Swallowing a transport failure would
+  // report an RPC outage as chain_head_not_anchored, hiding the outage from the
+  // operator. Let it throw so the route answers evidence_anchor_unavailable.
+  const ids = (await client.readContract({
+    address: registry,
+    abi: EvidenceRegistryAbi,
+    functionName: "getEvidenceByOwner",
+    args: [relayerAddress()],
+  })) as readonly `0x${string}`[];
   if (!ids || ids.length === 0) return null;
 
   const evidenceId = ids[ids.length - 1];
