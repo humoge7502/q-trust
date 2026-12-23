@@ -66,6 +66,7 @@ function validPayload() {
     reportHash: "0x" + "ef".repeat(32),
     reportURI: "ipfs://bafyauditreport",
     nonce: 0,
+    deadline: Math.floor(Date.now() / 1000) + 3600,
     signature: "0x" + "be".repeat(65),
   };
 }
@@ -147,6 +148,7 @@ describe("relaySignedAudit (EIP-712 gasless audit posting)", () => {
           payload.reportHash,
           payload.reportURI,
           0n,
+          BigInt(payload.deadline),
           payload.signature,
         ],
       }),

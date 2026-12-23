@@ -317,6 +317,7 @@ export interface SignedAttestationPayload {
   supported: boolean;
   evidenceURI: string;
   nonce: RelayNonce;
+  deadline: RelayNonce;
   signature: string; // 0x-prefixed hex
 }
 
@@ -335,6 +336,7 @@ export const EIP712_TYPES = {
     { name: "supported", type: "bool" },
     { name: "evidenceURI", type: "string" },
     { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
   ],
 };
 
@@ -351,6 +353,9 @@ export interface RelayResult {
 export async function relaySignedAttestation(
   payload: SignedAttestationPayload,
 ): Promise<RelayResult> {
+  if (normalizeRelayNonce(payload.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new RelayValidationError("Signature expired: deadline has already passed");
+  }
   const message = {
     productId: payload.productId,
     version: payload.version,
@@ -358,6 +363,7 @@ export async function relaySignedAttestation(
     supported: payload.supported,
     evidenceURI: payload.evidenceURI ?? "",
     nonce: normalizeRelayNonce(payload.nonce),
+    deadline: normalizeRelayNonce(payload.deadline),
   };
 
   // Recover the signer from the typed-data signature. Throws on bad
@@ -405,6 +411,7 @@ export async function relaySignedAttestation(
           payload.supported,
           payload.evidenceURI ?? "",
           normalizeRelayNonce(payload.nonce),
+          normalizeRelayNonce(payload.deadline),
           payload.signature as `0x${string}`,
         ],
       }),
@@ -452,6 +459,7 @@ export const EIP712_CBOM_TYPES = {
     { name: "cbomHash", type: "bytes32" },
     { name: "metadataURI", type: "string" },
     { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
   ],
 };
 
@@ -461,6 +469,7 @@ export interface SignedCBOMRegistrationPayload {
   /** D-13 declared org for scope checks only; never part of the EIP-712 message. */
   orgDid?: string;
   nonce: RelayNonce;
+  deadline: RelayNonce;
   signature: string;
 }
 
@@ -477,10 +486,14 @@ export interface RelayCBOMResult {
 export async function relaySignedCBOMRegistration(
   payload: SignedCBOMRegistrationPayload,
 ): Promise<RelayCBOMResult> {
+  if (normalizeRelayNonce(payload.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new RelayValidationError("Signature expired: deadline has already passed");
+  }
   const message = {
     cbomHash: payload.cbomHash as `0x${string}`,
     metadataURI: payload.metadataURI ?? "",
     nonce: normalizeRelayNonce(payload.nonce),
+    deadline: normalizeRelayNonce(payload.deadline),
   };
 
   let signer: Address;
@@ -520,6 +533,7 @@ export async function relaySignedCBOMRegistration(
           payload.cbomHash as `0x${string}`,
           payload.metadataURI ?? "",
           normalizeRelayNonce(payload.nonce),
+          normalizeRelayNonce(payload.deadline),
           payload.signature as `0x${string}`,
         ],
       }),
@@ -570,6 +584,7 @@ export const EIP712_MIGRATION_TYPES = {
     { name: "evidenceHash", type: "bytes32" },
     { name: "evidenceURI", type: "string" },
     { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
   ],
 };
 
@@ -583,6 +598,7 @@ export interface SignedMigrationPayload {
   /** D-13 declared org for scope checks only; never part of the EIP-712 message. */
   orgDid?: string;
   nonce: RelayNonce;
+  deadline: RelayNonce;
   signature: string;
 }
 
@@ -599,6 +615,9 @@ export interface RelayMigrationResult {
 export async function relaySignedMigration(
   payload: SignedMigrationPayload,
 ): Promise<RelayMigrationResult> {
+  if (normalizeRelayNonce(payload.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new RelayValidationError("Signature expired: deadline has already passed");
+  }
   const message = {
     migrationId: payload.migrationId as `0x${string}`,
     assetId: payload.assetId as `0x${string}`,
@@ -607,6 +626,7 @@ export async function relaySignedMigration(
     evidenceHash: payload.evidenceHash as `0x${string}`,
     evidenceURI: payload.evidenceURI ?? "",
     nonce: normalizeRelayNonce(payload.nonce),
+    deadline: normalizeRelayNonce(payload.deadline),
   };
 
   let signer: Address;
@@ -650,6 +670,7 @@ export async function relaySignedMigration(
           payload.evidenceHash as `0x${string}`,
           payload.evidenceURI ?? "",
           normalizeRelayNonce(payload.nonce),
+          normalizeRelayNonce(payload.deadline),
           payload.signature as `0x${string}`,
         ],
       }),
@@ -689,6 +710,7 @@ export const EIP712_AUDIT_TYPES = {
     { name: "reportHash", type: "bytes32" },
     { name: "reportURI", type: "string" },
     { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
   ],
 };
 
@@ -700,6 +722,7 @@ export interface SignedAuditPayload {
   reportHash: string; // 0x-prefixed bytes32
   reportURI: string;
   nonce: RelayNonce;
+  deadline: RelayNonce;
   signature: string;
 }
 
@@ -724,6 +747,9 @@ export async function relaySignedAudit(
   if (!isValidAddress(payload.orgDid)) {
     throw new Error("orgDid must be a valid address");
   }
+  if (normalizeRelayNonce(payload.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new RelayValidationError("Signature expired: deadline has already passed");
+  }
   const message = {
     orgDid: payload.orgDid as Address,
     result: payload.result,
@@ -732,6 +758,7 @@ export async function relaySignedAudit(
     reportHash: payload.reportHash as `0x${string}`,
     reportURI: payload.reportURI,
     nonce: normalizeRelayNonce(payload.nonce),
+    deadline: normalizeRelayNonce(payload.deadline),
   };
 
   let signer: Address;
@@ -775,6 +802,7 @@ export async function relaySignedAudit(
           payload.reportHash as `0x${string}`,
           payload.reportURI,
           normalizeRelayNonce(payload.nonce),
+          normalizeRelayNonce(payload.deadline),
           payload.signature as `0x${string}`,
         ],
       }),

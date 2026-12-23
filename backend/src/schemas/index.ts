@@ -154,6 +154,7 @@ export const RelayAuditBodySchema = Type.Object({
   reportHash: HexBytes32,
   reportURI: Type.String({ minLength: 1, maxLength: CONTRACT_URI_MAX }),
   nonce: RelayNonce,
+  deadline: RelayNonce,
   signature: HexSignature,
 });
 
@@ -166,6 +167,7 @@ export const RelayAttestationBodySchema = Type.Object({
   supported: Type.Boolean(),
   evidenceURI: Type.Optional(Type.String({ maxLength: CONTRACT_URI_MAX })),
   nonce: RelayNonce,
+  deadline: RelayNonce,
   signature: HexSignature,
 });
 
@@ -176,6 +178,7 @@ export const RelayCBOMBodySchema = Type.Object({
   metadataURI: Type.Optional(Type.String({ maxLength: CONTRACT_URI_MAX })),
   orgDid: RelayOrgDid,
   nonce: RelayNonce,
+  deadline: RelayNonce,
   signature: HexSignature,
 });
 
@@ -189,6 +192,7 @@ export const RelayMigrationBodySchema = Type.Object({
   evidenceURI: Type.Optional(Type.String({ maxLength: CONTRACT_URI_MAX })),
   orgDid: RelayOrgDid,
   nonce: RelayNonce,
+  deadline: RelayNonce,
   signature: HexSignature,
 });
 

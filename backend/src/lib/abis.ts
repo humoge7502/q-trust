@@ -354,6 +354,11 @@ export const AssetRegistryAbi = [
                   type: "uint256",
                   internalType: "uint256",
                 },
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
           ],
       outputs: [
             {
@@ -463,6 +468,11 @@ export const AssetRegistryAbi = [
                 },
             {
                   name: "nonce",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "deadline",
                   type: "uint256",
                   internalType: "uint256",
                 },
@@ -1040,6 +1050,17 @@ export const AssetRegistryAbi = [
       type: "error",
       name: "ReentrancyGuardReentrantCall",
       inputs: [],
+    },
+    {
+      type: "error",
+      name: "SignatureExpired",
+      inputs: [
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
     },
     {
       type: "error",
@@ -2853,6 +2874,11 @@ export const MigrationRegistryAbi = [
                   type: "uint256",
                   internalType: "uint256",
                 },
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
           ],
       outputs: [
             {
@@ -3021,6 +3047,11 @@ export const MigrationRegistryAbi = [
                 },
             {
                   name: "nonce",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "deadline",
                   type: "uint256",
                   internalType: "uint256",
                 },
@@ -3559,6 +3590,17 @@ export const MigrationRegistryAbi = [
     },
     {
       type: "error",
+      name: "SignatureExpired",
+      inputs: [
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
+    },
+    {
+      type: "error",
       name: "StringTooLong",
       inputs: [
             {
@@ -4014,6 +4056,11 @@ export const AuditRegistryAbi = [
                   type: "uint256",
                   internalType: "uint256",
                 },
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
           ],
       outputs: [
             {
@@ -4169,6 +4216,11 @@ export const AuditRegistryAbi = [
                 },
             {
                   name: "nonce",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "deadline",
                   type: "uint256",
                   internalType: "uint256",
                 },
@@ -4668,6 +4720,17 @@ export const AuditRegistryAbi = [
       type: "error",
       name: "ReentrancyGuardReentrantCall",
       inputs: [],
+    },
+    {
+      type: "error",
+      name: "SignatureExpired",
+      inputs: [
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
     },
     {
       type: "error",
@@ -6809,6 +6872,11 @@ export const RevocationAnchorAbi = [
                   type: "uint256",
                   internalType: "uint256",
                 },
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
           ],
       outputs: [
             {
@@ -7030,6 +7098,11 @@ export const RevocationAnchorAbi = [
                 },
             {
                   name: "nonce",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "deadline",
                   type: "uint256",
                   internalType: "uint256",
                 },
@@ -7436,6 +7509,17 @@ export const RevocationAnchorAbi = [
       type: "error",
       name: "ReentrancyGuardReentrantCall",
       inputs: [],
+    },
+    {
+      type: "error",
+      name: "SignatureExpired",
+      inputs: [
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+          ],
     },
     {
       type: "error",
@@ -10236,6 +10320,11 @@ export const ComplianceAttestationAbi = [
                   internalType: "uint256",
                 },
             {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
                   name: "signature",
                   type: "bytes",
                   internalType: "bytes",
@@ -10679,6 +10768,11 @@ export const ComplianceAttestationAbi = [
                 },
             {
                   name: "nonce",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "deadline",
                   type: "uint256",
                   internalType: "uint256",
                 },
@@ -11368,6 +11462,17 @@ export const ComplianceAttestationAbi = [
                   name: "attestationId",
                   type: "bytes32",
                   internalType: "bytes32",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "SignatureExpired",
+      inputs: [
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
                 },
           ],
     },
