@@ -96,6 +96,8 @@ Counts drift legitimately when tests are added — update this file when they do
 ## Docs pointers
 
 - Setup & quick start: `README.md` · Judge demo: `docs/DEMO_RUNBOOK.md`
+- Contribution workflow (clone → PR → merge → release): `docs/GIT_WORKFLOW.md`
+- Branch protection, required checks, release gates: `docs/GITHUB_GOVERNANCE.md`
 - Deployment state: `deploy/STATUS.md` (dated banners supersede history)
 - Security: `SECURITY.md`, `.gitleaks.toml`
 - Mission evidence: `reports/mission_3/` (scientific integrity),

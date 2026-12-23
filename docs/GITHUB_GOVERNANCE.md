@@ -1,0 +1,204 @@
+# GitHub Governance
+
+This document records the repository governance model implemented for
+`humoge7502/q-trust`. It is intentionally specific to this repository's
+branches, workflows, release paths, and current GitHub access level.
+
+## Governance architecture
+
+```text
+feature/fix/security/docs branch
+        │
+        ▼
+Pull request to main
+  ├─ Conventional title check
+  ├─ PR template and linked issue
+  ├─ Required CI/security checks
+  ├─ Code-owner review (where available)
+  └─ Conversation resolution
+        │
+        ▼
+Protected main
+  ├─ No direct pushes
+  ├─ No force pushes or deletion
+  ├─ Linear history recommended
+  ├─ Required status checks
+  └─ Admin enforcement
+        │
+        ▼
+Controlled release
+  ├─ Semantic version tag
+  ├─ CHANGELOG.md + release notes
+  ├─ GitHub Release and build provenance
+  ├─ PyPI controlled environment
+  └─ GHCR images after pre-publish verification
+```
+
+### Branch model
+
+- `main` is the only long-lived production-ready branch. It is protected by
+  the native GitHub branch protection currently configured on the repository.
+- Feature, fix, hotfix, security, docs, refactor, test, and chore work uses
+  the prefixes documented in [`GIT_WORKFLOW.md`](GIT_WORKFLOW.md).
+- A separate `develop` branch is intentionally not required. The repository
+  is a pre-release, solo-maintained monorepo; a second integration branch
+  would duplicate `main` CI and add release drift without a current need.
+
+### Pull request policy
+
+Every PR targets `main` and should:
+
+- Use a Conventional Commits title. The `PR Title` workflow validates this.
+- Fill in [`.github/PULL_REQUEST_TEMPLATE.md`](https://github.com/humoge7502/q-trust/blob/main/.github/PULL_REQUEST_TEMPLATE.md).
+- Link relevant issues with `Closes #N` or `Refs #N`.
+- Include actual test evidence and security/breaking-change notes.
+- Include screenshots for meaningful UI changes and migration notes when
+  behavior or data compatibility changes.
+- Update documentation where user-visible behavior changes.
+
+### Required checks
+
+The required status-check names are the native GitHub branch-protection
+configuration, not a separate hand-maintained list. The authoritative check
+names are visible at:
+
+```bash
+gh api repos/humoge7502/q-trust/branches/main/protection \
+  --jq '.required_status_checks.contexts'
+```
+
+The workflows that provide those checks are:
+
+| Workflow | Primary purpose |
+| --- | --- |
+| `.github/workflows/ci.yml` | Contracts, SDK, inspector, backend, frontend, planner, lint, type checks, E2E, ABI drift |
+| `.github/workflows/security.yml` | Slither, Semgrep, CodeQL, pip audits, gitleaks, dev-key guard, model manifest |
+| `.github/workflows/pqc-scan.yml` | PQC source and endpoint scans |
+| `.github/workflows/actionlint.yml` | Workflow syntax validation |
+| `.github/workflows/dependency-review.yml` | Pull-request dependency and license review |
+| `.github/workflows/pr-title.yml` | Conventional PR title validation |
+| `.github/workflows/scorecard.yml` | OpenSSF Scorecard and SARIF upload |
+| `.github/workflows/invariant-fuzz.yml` | Scheduled deep Foundry invariant fuzzing |
+| `.github/workflows/halmos.yml` | Symbolic verification for contracts |
+| `.github/workflows/mutation.yml` | Certification mutation testing |
+| `.github/workflows/docs.yml` | Documentation build and GitHub Pages deployment |
+| `.github/workflows/release.yml` | Tag-triggered GitHub Release with attestation |
+| `.github/workflows/publish-pypi.yml` | Controlled PyPI publishing |
+| `.github/workflows/publish-docker.yml` | GHCR image publishing after verification |
+| `.github/workflows/prod-canary.yml` | Manual production canary |
+| `.github/workflows/vercel-promote.yml` | Manual promotion of `main` to Vercel production |
+
+All 28 required contexts were verified to actually report on `main`: each one
+appears in the check-run list for the current `main` HEAD. Two naming details
+matter when adding new required checks:
+
+- Matrix jobs use a bare `jobs.<id>.name`, and GitHub appends the matrix value,
+  producing names such as `CodeQL Analysis (python)`,
+  `Post-Quantum Cryptography Scan (rust)`, and
+  `Python Dependency Audit (inspector)`. Requiring the bare name would never
+  match.
+- Trigger-conditional jobs (`Basescan Contract Verification` on `main` pushes,
+  `Go-live Preflight (No Placeholders)` on release tags, `TLS/SSH Endpoint
+  Scan`) emit a check-run that reports as *skipped* when their condition is
+  not met. A skipped check-run is still reported and does not block the merge,
+  whereas a workflow that never triggers produces no check-run at all and
+  leaves the required check pending forever.
+
+Before adding a required context, confirm the exact name appears for a commit
+on the target branch:
+
+```bash
+gh api "repos/humoge7502/q-trust/commits/$(gh api repos/humoge7502/q-trust/commits/main --jq .sha)/check-runs?per_page=100" \
+  --jq '.check_runs[].name' | sort -u
+```
+
+## Security governance
+
+The following GitHub-native protections are configured on this repository:
+
+- Secret scanning: enabled.
+- Secret scanning push protection: enabled.
+- Dependabot security updates: enabled.
+- Dependabot version updates: configured in `.github/dependabot.yml`.
+- Private vulnerability reporting: enabled; see
+  [`SECURITY.md`](https://github.com/humoge7502/q-trust/blob/main/SECURITY.md).
+- Workflow token default: read-only (`default_workflow_permissions: read`).
+- Fork pull-request approval policy: `first_time_contributors` — workflows
+  triggered by a first-time contributor require maintainer approval before
+  they run. Separately, `can_approve_pull_request_reviews` is false, so the
+  workflow token cannot approve pull requests.
+- GitHub Actions are SHA-pinned in workflows; Dependabot keeps the trailing
+  version comments current.
+- Pull-request dependency review runs in `.github/workflows/dependency-review.yml`.
+
+GitHub plan/feature checks still need owner attention if the UI does not
+expose a setting on the current plan:
+
+- Secret scanning validity checks: disabled.
+- Secret scanning non-provider patterns: disabled.
+- Actions SHA-pinning policy: not enforced by the repository setting
+  (`sha_pinning_required=false`), even though workflows are pinned.
+- Rulesets: no native repository ruleset currently exists; classic branch
+  protection is active. Rulesets are preferred when available on the plan.
+- Signed commits: not required (`required_signatures.enabled=false`) because
+  current commits and contributors do not consistently sign commits.
+- `pypi` environment has no protection rules; add a required reviewer or
+  wait timer in Settings if the plan supports it.
+- The `github-pages` environment allows custom branch policies; keep
+  `main` as the deployment source.
+
+## Release governance
+
+Releases use semantic versioning and are tag-driven:
+
+1. Update `CHANGELOG.md` under a dated version section.
+2. Update `sdk/pyproject.toml` and `inspector/pyproject.toml` versions when
+   those packages are part of the release.
+3. Create and push a `vX.Y.Z` tag from `main`.
+4. `release.yml` extracts the matching `CHANGELOG.md` section, builds the
+   source distribution/wheel, creates provenance attestations, and publishes
+   the GitHub Release.
+5. Publishing a GitHub Release triggers `publish-pypi.yml`. Docker images are
+   published by `publish-docker.yml` only after its pre-publish verification
+   job passes.
+
+No feature-branch push deploys to production. `vercel-promote.yml` and
+`prod-canary.yml` are manual workflows, and production promotion is restricted
+to `main`.
+
+## AI-agent governance
+
+The repository-level instructions for AI coding agents live in
+[`AGENTS.md`](https://github.com/humoge7502/q-trust/blob/main/AGENTS.md), with
+[`CLAUDE.md`](https://github.com/humoge7502/q-trust/blob/main/CLAUDE.md) and
+[`GEMINI.md`](https://github.com/humoge7502/q-trust/blob/main/GEMINI.md) as
+pointers. Agents must:
+
+- Never commit directly to `main`, force-push, or bypass branch protections.
+- Never disable CI checks, remove tests, or weaken security gates to make a
+  PR pass.
+- Never expose secrets or read `.env` contents.
+- Run applicable tests before proposing changes and review their own diff.
+- Keep changes focused and avoid unrelated modifications.
+- Never claim tests or deployments passed unless they were actually run.
+- Never deploy to production or merge without satisfying repository policy.
+
+Agents should work on isolated feature branches and submit changes through
+pull requests.
+
+## Manual owner actions
+
+Some settings are repository-owner or GitHub-plan actions and cannot be
+changed by a workflow or by repository code. See the final implementation
+report for the exact current status and UI steps. At minimum, confirm:
+
+1. Repository ruleset for `main` (Settings → Rules → Rulesets).
+2. `pypi` environment protection and required reviewer (Settings →
+   Environments → pypi).
+3. Whether the GitHub plan supports required signed commits and whether the
+   contributor set can sign reliably before enabling them.
+4. Enable secret scanning validity checks and non-provider patterns if the
+   plan exposes them.
+5. Confirm branch protection's required checks are limited to jobs that
+   reliably run on pull requests, and adjust any conditional checks before
+   requiring them.

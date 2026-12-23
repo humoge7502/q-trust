@@ -1,0 +1,46 @@
+name: PR Title
+
+# Keep the default-branch history readable and aligned with Conventional
+# Commits and Release Drafter. This is a metadata check only; it never reads
+# or executes pull-request code and needs no secrets.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional-title:
+    name: Conventional PR Title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate pull request title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+
+          title = os.environ.get("PR_TITLE", "")
+          pattern = re.compile(
+              r"^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
+              r"(\([A-Za-z0-9_./-]+\))?(!)?: .+"
+          )
+          # GitHub's "Revert" button generates titles like
+          # `Revert "feat(backend): add tenant rate limiting"`. Those are
+          # legitimate history and must not be blocked by this check.
+          revert = re.compile(r'^Revert ".+"$')
+          if not (pattern.match(title) or revert.match(title)):
+              print(
+                  "::error::PR title must follow Conventional Commits, for example "
+                  "'feat(backend): add tenant rate limiting' or "
+                  "'fix(contracts)!: change attestation expiry'."
+              )
+              sys.exit(1)
+          print("Conventional PR title accepted.")
+          PY
