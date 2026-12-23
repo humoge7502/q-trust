@@ -19,11 +19,14 @@ process.env.QTRUST_EVIDENCE_REGISTRY_ADDRESS = "0x111111111111111111111111111111
 process.env.QTRUST_RELAYER_PRIVATE_KEY =
   "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
-const { readContract } = vi.hoisted(() => ({ readContract: vi.fn() }));
+const { readContract, writeContract } = vi.hoisted(() => ({
+  readContract: vi.fn(),
+  writeContract: vi.fn(),
+}));
 
 vi.mock("../src/services/rpc-pool.js", () => ({
   getPublicClient: () => ({ readContract }),
-  getWalletClient: () => ({ writeContract: vi.fn() }),
+  getWalletClient: () => ({ writeContract }),
   getPooledClient: () => ({ readContract }),
 }));
 
@@ -61,5 +64,29 @@ describe("readLatestAnchor (QT-20 anchor consultation)", () => {
     readContract.mockRejectedValueOnce(new Error("rpc down"));
     await expect(readLatestAnchor()).rejects.toThrow(/rpc down/);
     expect(readContract).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not re-anchor an existing head (DuplicateEvidence would revert)", async () => {
+    // The contract derives evidenceId = keccak256(owner, root, count) and
+    // REVERTS DuplicateEvidence on a repeat rather than ignoring it, so the
+    // pre-check is what keeps a background anchorer from spending gas on a
+    // revert every tick.
+    readContract.mockImplementation(async (call: { functionName: string }) => {
+      if (call.functionName === "getEvidence") {
+        return { evidenceRoot: `0x${"cc".repeat(32)}`, entryCount: 3n };
+      }
+      throw new Error(`unexpected: ${call.functionName}`);
+    });
+
+    const { anchorEvidenceHead } = await import("../src/services/evidence-anchor.js");
+    const store = {
+      head: async () => ({ chainIndex: 3, integrityHash: "cc".repeat(32) }),
+    } as never;
+
+    const out = await anchorEvidenceHead(store);
+    expect(out).toMatchObject({ submitted: false, chainIndex: 3 });
+    // The negative assertion is the actual content: a function that went on to
+    // write would still satisfy the return value.
+    expect(writeContract).not.toHaveBeenCalled();
   });
 });
