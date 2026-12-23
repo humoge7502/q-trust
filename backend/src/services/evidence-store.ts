@@ -61,6 +61,15 @@ export interface EvidenceStore {
   /** Total retained entries (QT-05: cache key / chain length without loading all rows). */
   count(): Promise<number>;
   find(chainIndex: number): Promise<LedgerEntry | null>;
+  /**
+   * Chain head as (chainIndex, integrityHash), or null when empty (QT-20).
+   *
+   * Returns the INDEX, not the retained-row count: the JSONL backend evicts
+   * its oldest entry past MAX_EVIDENCE_CHAIN_LENGTH while chainIndex keeps
+   * climbing, so a count-keyed anchor would drift after eviction and match a
+   * rewritten chain.
+   */
+  head(): Promise<{ chainIndex: number; integrityHash: string } | null>;
 }
 
 /**
@@ -421,6 +430,16 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
       );
       return rows[0] ? rowToEntry(rows[0]) : null;
     },
+
+    async head() {
+      await ensureSchema();
+      const { rows } = await pool.query<{ chain_index: string; integrity_hash: string }>(
+        `SELECT chain_index, integrity_hash FROM ${table} ORDER BY chain_index DESC LIMIT 1`,
+      );
+      const row = rows[0];
+      if (!row) return null;
+      return { chainIndex: Number(row.chain_index), integrityHash: row.integrity_hash };
+    },
   };
 }
 
@@ -529,6 +548,10 @@ function createJsonlStore(): EvidenceStore {
     },
     async find(chainIndex) {
       return chain.find((entry) => entry.chainIndex === chainIndex) ?? null;
+    },
+    async head() {
+      const last = chain.length ? chain[chain.length - 1] : null;
+      return last ? { chainIndex: last.chainIndex, integrityHash: last.integrityHash } : null;
     },
   };
 }

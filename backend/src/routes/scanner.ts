@@ -7,6 +7,11 @@ import { Type } from "@sinclair/typebox";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { PACKAGE_VERSION } from "../config.js";
 import { isUnboundOperatorKey, requireApiKey } from "../middleware/auth.js";
+import {
+  anchorConfigured,
+  readLatestAnchor,
+  type AnchorHead,
+} from "../services/evidence-anchor.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import { PythonSaturatedError, withPythonSlot } from "../services/python-limiter.js";
 import { RepoScanError, scanGithubRepo } from "../services/repo-scan.js";
@@ -843,6 +848,41 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
         reason: `chain_broken_at_index_${chainCheck.failedIndex}`,
         detail: chainCheck.reason,
       };
+    }
+
+    // QT-20: compare the local head against the newest anchor published to
+    // EvidenceRegistry. Only enforced when the registry is configured — the
+    // default deployment has the zero address and no anchor to compare — but
+    // once configured, a missing or mismatched anchor fails closed: a DB-level
+    // principal can rewrite the tail and recompute the chain, and only an
+    // externally witnessed head can tell that apart from an intact one.
+    if (anchorConfigured()) {
+      let anchor: AnchorHead | null = null;
+      try {
+        anchor = await readLatestAnchor();
+      } catch (err) {
+        request.log.error({ err }, "evidence anchor read failed");
+        return { valid: false, reason: "evidence_anchor_unavailable" };
+      }
+      if (!anchor) {
+        return {
+          valid: false,
+          reason: "chain_head_not_anchored",
+          detail: "No anchor has been published for the evidence chain head",
+        };
+      }
+      const localHead = entries[entries.length - 1];
+      if (
+        !localHead ||
+        anchor.chainIndex !== localHead.chainIndex ||
+        anchor.integrityHash !== localHead.integrityHash
+      ) {
+        return {
+          valid: false,
+          reason: "chain_head_mismatch",
+          detail: "The published anchor does not match the local chain head",
+        };
+      }
     }
 
     if (known && known.integrityHash !== ledger.integrityHash) {

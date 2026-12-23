@@ -230,6 +230,26 @@ export function relayerAddress(): Address {
   return getRelayerAccount().address;
 }
 
+/**
+ * QT-20: the single guarded relayer write, used by the evidence-head anchor.
+ *
+ * `getWalletClient`, `withFinancialGuard` and `getRelayerAccount` are
+ * module-private on purpose: every broadcast must pass the relayer key
+ * discipline and the spend guard. Reimplementing this path in another module
+ * would create an unguarded second sender, so the seam is exported instead.
+ */
+export async function withRelayerContractWrite(
+  address: Address,
+  abi: readonly unknown[],
+  functionName: string,
+  args: readonly unknown[],
+): Promise<`0x${string}`> {
+  return withFinancialGuard(() =>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    getWalletClient().writeContract({ address, abi, functionName, args } as any),
+  );
+}
+
 export interface RegisterCBOMPayload {
   cbomHash: string;
   metadataURI: string;

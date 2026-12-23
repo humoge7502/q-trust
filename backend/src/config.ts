@@ -91,6 +91,7 @@ export const CONTRACTS = {
   policyCommitment: (optionalEnv("QTRUST_POLICY_COMMITMENT_ADDRESS", "0x0")) as Address,
   schemaRegistry: (optionalEnv("QTRUST_SCHEMA_REGISTRY_ADDRESS", "0x0")) as Address,
   trustAnchorRegistry: (optionalEnv("QTRUST_TRUST_ANCHOR_REGISTRY_ADDRESS", "0x0")) as Address,
+  evidenceRegistry: (optionalEnv("QTRUST_EVIDENCE_REGISTRY_ADDRESS", "0x0")) as Address,
 } as const;
 
 /**
@@ -103,7 +104,6 @@ export const CONTRACTS = {
 export const PROTOCOL_CONTRACTS: readonly string[] = [
   ...Object.keys(CONTRACTS),
   "complianceAttestation",
-  "evidenceRegistry",
   "qTrustGovernance",
 ];
 export const PROTOCOL_CONTRACT_COUNT: number = PROTOCOL_CONTRACTS.length;
