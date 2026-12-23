@@ -317,4 +317,20 @@ contract AuditRegistryTest is Test {
         );
         registry.postAudit(org, AuditRegistry.AuditResult.Passed, 1, 0, keccak256("r"), longURI);
     }
+
+    // QT-25: expired signature reverts with SignatureExpired specifically
+    // (InvalidNonce is the adjacent revert) and leaves the nonce untouched.
+    function test_RevertWhen_SignatureExpired() public {
+        vm.warp(1_000_000);
+        bytes memory sig = _sign(
+            signerAuditor, auditorKey,
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, 999_000
+        );
+        vm.prank(relayer);
+        vm.expectRevert(abi.encodeWithSelector(AuditRegistry.SignatureExpired.selector, 999_000));
+        registry.postAuditSigned(
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, 999_000, sig
+        );
+        assertEq(registry.nonces(signerAuditor), 0, "expired signature must not consume the nonce");
+    }
 }

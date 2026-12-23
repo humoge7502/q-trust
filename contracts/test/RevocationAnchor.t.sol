@@ -241,4 +241,15 @@ contract RevocationAnchorTest is Test {
         assertEq(prev, bytes32(0));
         assertEq(anchor.getRevocationRoot(issuer1), root);
     }
+
+    // QT-25: expired root-update signature reverts with SignatureExpired and
+    // leaves the issuer's nonce at zero.
+    function test_RevertWhen_SignatureExpired() public {
+        bytes32 root = keccak256("expired-root");
+        vm.warp(1_000_000);
+        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 0, 999_000);
+        vm.expectRevert(abi.encodeWithSelector(RevocationAnchor.SignatureExpired.selector, 999_000));
+        anchor.updateRootSigned(issuer1, root, 0, 999_000, sig);
+        assertEq(anchor.nonces(issuer1), 0, "expired signature must not consume the nonce");
+    }
 }

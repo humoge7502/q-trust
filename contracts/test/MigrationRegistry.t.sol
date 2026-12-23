@@ -341,4 +341,24 @@ contract MigrationRegistryTest is Test {
         );
         vm.stopPrank();
     }
+
+    // QT-25: expired signature reverts with SignatureExpired and leaves the nonce at zero.
+    function test_RevertWhen_SignatureExpired() public {
+        registry.grantRole(registry.MIGRATOR_ROLE(), orgSigner);
+        vm.prank(orgSigner);
+        assets.grantRole(assets.REGISTRAR_ROLE(), orgSigner);
+        vm.prank(orgSigner);
+        bytes32 aid = assets.registerCBOM(keccak256("cbom-expired"), "ipfs://QmCBOM-exp");
+        bytes32 mid = keccak256("expired-migration");
+        vm.warp(1_000_000);
+        bytes memory sig = _sign(
+            orgSigner, orgKey, mid, aid, "RSA-2048", "ML-DSA-441", EVIDENCE_HASH, "ipfs://QmEv", 0, 999_000
+        );
+        vm.prank(relayer);
+        vm.expectRevert(abi.encodeWithSelector(MigrationRegistry.SignatureExpired.selector, 999_000));
+        registry.recordMigrationSigned(
+            mid, aid, "RSA-2048", "ML-DSA-441", EVIDENCE_HASH, "ipfs://QmEv", 0, 999_000, sig
+        );
+        assertEq(registry.nonces(orgSigner), 0, "expired signature must not consume the nonce");
+    }
 }

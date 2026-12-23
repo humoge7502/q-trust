@@ -232,4 +232,18 @@ contract AssetRegistryTest is Test {
         vm.expectRevert(abi.encodeWithSelector(AssetRegistry.NotRegistrar.selector, outsider));
         registry.registerCBOMSigned(CBOM_HASH, METADATA_URI, 0, block.timestamp + 365 days,  sig);
     }
+
+    // QT-25: a signature whose deadline has passed must be rejected, and must
+    // not burn the vendor's nonce slot.
+    function test_RevertWhen_SignatureExpired() public {
+        uint256 sk = 0x0A6C1;
+        address signer = vm.addr(sk);
+        registry.grantRole(registry.REGISTRAR_ROLE(), signer);
+        vm.warp(1_000_000);
+        bytes memory sig = _sign(signer, sk, CBOM_HASH, METADATA_URI, 0, 999_000);
+        vm.prank(relayer);
+        vm.expectRevert(abi.encodeWithSelector(AssetRegistry.SignatureExpired.selector, 999_000));
+        registry.registerCBOMSigned(CBOM_HASH, METADATA_URI, 0, 999_000, sig);
+        assertEq(registry.nonces(signer), 0, "expired signature must not consume the nonce");
+    }
 }

@@ -275,4 +275,19 @@ contract ComplianceAttestationTest is Test {
         assertEq(uint256(registry.getAssessmentStatus(id2)), uint256(ComplianceAttestation.AssessmentStatus.Revoked));
         assertEq(uint256(registry.getAssessmentStatus(bytes32(uint256(999)))), uint256(ComplianceAttestation.AssessmentStatus.Unknown));
     }
+
+    // QT-25: expired signature reverts with SignatureExpired and leaves the nonce at zero.
+    function test_RevertWhen_SignatureExpired() public {
+        uint256 sk = 0x0A6C4;
+        address signer = vm.addr(sk);
+        registry.grantRole(registry.ATTESTER_ROLE(), signer);
+        vm.warp(1_000_000);
+        bytes memory sig = _signCompliance(sk, "CNSA_2_0", keccak256("expired-evd"), 0, 999_000);
+        vm.prank(address(0xAE1A73));
+        vm.expectRevert(abi.encodeWithSelector(ComplianceAttestation.SignatureExpired.selector, 999_000));
+        registry.attestComplianceSigned(
+            "CNSA_2_0", 90, 10, 9, 1, keccak256("expired-evd"), 30, 0, 999_000, sig
+        );
+        assertEq(registry.nonces(signer), 0, "expired signature must not consume the nonce");
+    }
 }
