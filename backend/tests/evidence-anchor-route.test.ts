@@ -135,4 +135,29 @@ describe("evidence verify: anchor comparison (QT-20)", () => {
     expect(res.json()).toMatchObject({ valid: false, reason: "evidence_anchor_unavailable" });
     await app.close();
   });
+
+  it("returns chain_head_not_anchored when no anchor has been published", async () => {
+    const ledger = makeLedger();
+    stubStore.list.mockResolvedValue([ledger]);
+    stubStore.find.mockResolvedValue(ledger);
+
+    // Empty owner list: the registry is configured and reachable, but this
+    // relayer has never anchored. Distinct from an outage — different remedy,
+    // so it must not collapse into evidence_anchor_unavailable.
+    readContract.mockImplementation(async (call: { functionName: string }) => {
+      if (call.functionName === "getEvidenceByOwner") return [];
+      throw new Error(`unexpected: ${call.functionName}`);
+    });
+
+    const app = await makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/evidence/verify",
+      payload: { ledger },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ valid: false, reason: "chain_head_not_anchored" });
+    await app.close();
+  });
 });
