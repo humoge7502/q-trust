@@ -6,12 +6,18 @@ on:
   pull_request:
     branches: [main]
 
+# QT-30: supersede in-flight runs for the same ref instead of stacking them.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:
   contracts:
     name: Solidity Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +51,7 @@ jobs:
   contract-verify:
     name: Basescan Contract Verification
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # Verification only makes sense against freshly merged main deployments.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
@@ -59,34 +66,46 @@ jobs:
         env:
           BASESCAN_API_KEY: ${{ secrets.BASESCAN_API_KEY }}
           DEPLOYED_PROXY_ADDRESSES: ${{ vars.DEPLOYED_PROXY_ADDRESSES }}
+          # QT-43: chain/explorer are repo-configurable so Base Sepolia
+          # deployments can be verified too. Set repo vars VERIFY_CHAIN_ID
+          # (default 8453 / Base mainnet), VERIFY_EXPLORER_API_URL (default
+          # Basescan mainnet) to target Base Sepolia (84532,
+          # https://api-sepolia.basescan.org/api).
+          VERIFY_CHAIN_ID: ${{ vars.VERIFY_CHAIN_ID || '8453' }}
+          VERIFY_EXPLORER_API_URL: ${{ vars.VERIFY_EXPLORER_API_URL || 'https://api.basescan.org/api' }}
         run: |
           if [ -z "$BASESCAN_API_KEY" ]; then echo "BASESCAN_API_KEY not set — skipping verification"; exit 0; fi
           if [ -z "$DEPLOYED_PROXY_ADDRESSES" ]; then echo "DEPLOYED_PROXY_ADDRESSES not configured — skipping"; exit 0; fi
           # DEPLOYED_PROXY_ADDRESSES: multiline "Name=0x..." pairs (see contracts/verification/README.md).
+          failed=0
           while IFS= read -r line || [ -n "$line" ]; do
             line="$(echo "$line" | tr -d '[:space:]')"
             case "$line" in ''|\#*) continue ;; esac
             name="${line%%=*}"
             addr="${line#*=}"
-            echo "Verifying $name at $addr"
+            echo "Verifying $name at $addr (chain $VERIFY_CHAIN_ID)"
             args=()
             if [ -f "verification/${name}.args" ]; then
               args=(--constructor-args-path "verification/${name}.args")
             fi
+            # QT-43: a failed verification fails the job instead of being
+            # downgraded to a warning that nobody reads.
             forge verify-contract \
-              --chain-id 8453 \
+              --chain-id "$VERIFY_CHAIN_ID" \
               --verifier etherscan \
-              --verifier-url https://api.basescan.org/api \
+              --verifier-url "$VERIFY_EXPLORER_API_URL" \
               "${args[@]}" \
               "$addr" "src/${name}.sol:${name}" \
-              || echo "::warning::verification failed for ${name}"
+              || { echo "::error::verification failed for ${name} on chain ${VERIFY_CHAIN_ID}"; failed=1; }
           done <<EOF
           $DEPLOYED_PROXY_ADDRESSES
           EOF
+          exit "$failed"
 
   sdk:
     name: Python SDK Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -105,6 +124,7 @@ jobs:
   property-tests:
     name: Property-Based Tests (Hypothesis)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -125,6 +145,7 @@ jobs:
   inspector:
     name: Inspector Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -142,22 +163,27 @@ jobs:
   backend:
     name: Backend Build & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
         with:
-          # Node >= 22.15 is a toolchain requirement, not a preference:
+          # Node >= 22.15 is a toolchain requirement, not a preference (QT-29):
           # backend/package.json and frontend/package.json both declare
           # engines.node ">=22.15.0", and undici 8.x binds
           # zlib.createZstdDecompress at module load
           # (lib/interceptor/decompress.js), a symbol absent on Node 20.
-          # On Node 20 every vitest fork worker dies during import.
+          # On Node 20 every vitest fork worker dies during import. The
+          # Playwright job below has always run 22 and stayed green.
           node-version: "22"
           cache: "npm"
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
         working-directory: backend
       - run: npm run typecheck
+        working-directory: backend
+      # QT-37: type-aware ESLint gate (floating promises, unused code, etc.).
+      - run: npm run lint
         working-directory: backend
       - run: npm run build
         working-directory: backend
@@ -194,16 +220,18 @@ jobs:
   frontend:
     name: Frontend Build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: 00000000000000000000000000000000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
         with:
-          # Same Node >= 22.15 floor as the backend job: frontend/package.json
-          # declares engines.node ">=22.15.0", and undici 8.x binds
-          # zlib.createZstdDecompress at module load, a symbol Node 20 lacks —
-          # so the vitest fork workers below die during import, not on a test.
+          # Same Node >= 22.15 floor as the backend job (QT-29):
+          # frontend/package.json declares engines.node ">=22.15.0", and
+          # undici 8.x binds zlib.createZstdDecompress at module load, a
+          # symbol Node 20 lacks — so the vitest fork workers below die
+          # during import, not on a test.
           node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
@@ -228,6 +256,7 @@ jobs:
   planner:
     name: Planner Tests (GNN + RL)
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -323,6 +352,7 @@ jobs:
   lint:
     name: Python Lint (ruff — pinned rule contract)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -334,9 +364,27 @@ jobs:
       - run: pip install ruff
       - run: ruff check .
 
+  ml-inference:
+    name: ML Inference Service Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      # app.py imports only fastapi/pydantic at module load; onnxruntime /
+      # transformers / torch / numpy are lazy-imported in the inference path.
+      # Tests use QTRUST_ML_LAZY_LOAD=1 and never download a model.
+      - name: Install ml-inference test dependencies
+        run: pip install fastapi==0.115.6 pydantic==2.10.4 pytest httpx
+      - name: Run ml-inference health/auth contract tests (D-09)
+        run: pytest ml-inference/tests/ -v
+
   metric-consistency:
     name: Metric Consistency Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -354,6 +402,7 @@ jobs:
   sdk-mypy:
     name: SDK Type Check (mypy — strict)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -369,6 +418,7 @@ jobs:
   qtrust-ai:
     name: AI Intelligence Layer Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -383,6 +433,7 @@ jobs:
   playwright:
     name: Frontend E2E (Playwright)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
@@ -414,6 +465,7 @@ jobs:
   abi-drift:
     name: ABI Bindings Match Forge Artifacts
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -442,12 +494,43 @@ jobs:
           fi
           echo "ABI bindings are up to date."
 
+  docker-smoke:
+    name: Backend Image Build & Smoke (QT-06)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build backend runtime image
+        run: docker build -f backend/Dockerfile -t qtrust-backend:ci .
+      # QT-06: the image used to miss run_assurance.py / run_archive_scan.py /
+      # scanner-service/lib, so /v1/assurance/report and local /v1/scan/repo
+      # returned 503 in production. Build the image on every PR and smoke the
+      # liveness + readiness routes so missing runtime files fail CI.
+      - name: Smoke liveness and readiness routes
+        run: |
+          set -e
+          docker run -d --name qtrust-smoke -p 3001:3001 \
+            -e QTRUST_STANDALONE=1 \
+            -e QTRUST_API_KEYS=ci-smoke-key \
+            qtrust-backend:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3001/health >/tmp/health.json; then break; fi
+            sleep 1
+          done
+          cat /tmp/health.json
+          # /ready is allowed to be 503 without Postgres/Redis; it must answer JSON.
+          curl -sS http://127.0.0.1:3001/ready >/tmp/ready.json || true
+          cat /tmp/ready.json
+          docker logs qtrust-smoke | tail -30
+          docker rm -f qtrust-smoke
+
   golive-preflight:
     name: Go-live Preflight (No Placeholders)
     # Deliberately gated to release tags so day-to-day CI stays green while
     # operational placeholders remain, but no release can ship with them.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

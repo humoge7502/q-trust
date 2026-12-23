@@ -14,11 +14,39 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  # QT-31: tag publishing is gated on the same build/test gates CI runs, so a
+  # red build cannot ship an image.
+  verify:
+    name: Pre-publish Verification
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - run: npm run typecheck
+        working-directory: backend
+      - run: npm run lint
+        working-directory: backend
+      - run: npm run build
+        working-directory: backend
+      - run: npm run test
+        working-directory: backend
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write   # push to GHCR
+      id-token: write   # provenance / SBOM attestation signing
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -51,5 +79,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # QT-31: supply-chain attestations attached to the pushed image.
+          provenance: mode=max
+          sbom: true
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
