@@ -189,16 +189,16 @@ contract RegistryHandler is Test {
         if (_seenProductKey[dedupKey]) return;
 
         uint256 nonce = vendors.nonces(actor);
-        bytes memory sig = _signAttestation(actor, pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce);
+        bytes memory sig = _signAttestation(actor, pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, block.timestamp + 365 days);
 
         if (vendors.paused()) {
             vm.expectRevert();
-            vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, sig);
+            vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, block.timestamp + 365 days, sig);
             return;
         }
 
         bytes32 attestationId =
-            vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, sig);
+            vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, block.timestamp + 365 days, sig);
         _seenProductKey[dedupKey] = true;
         _lastNonceVendors[actor] = vendors.nonces(actor);
         if (!seenAttestationId[attestationId]) {
@@ -354,20 +354,22 @@ contract RegistryHandler is Test {
         string memory algorithm,
         bool supported,
         string memory evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
                     "ProductAttestation(string productId,string version,string algorithm,"
-                    "bool supported,string evidenceURI,uint256 nonce)"
+                    "bool supported,string evidenceURI,uint256 nonce,uint256 deadline)"
                 ),
                 keccak256(bytes(productId)),
                 keccak256(bytes(version)),
                 keccak256(bytes(algorithm)),
                 supported,
                 keccak256(bytes(evidenceURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         return _signRaw(signer, vendors.domainSeparator(), structHash);

@@ -19,7 +19,7 @@ contract VendorRegistryTest is Test {
     bytes32 private constant _PRODUCT_ATTESTATION_TYPEHASH =
         keccak256(
             "ProductAttestation(string productId,string version,string algorithm,"
-            "bool supported,string evidenceURI,uint256 nonce)"
+            "bool supported,string evidenceURI,uint256 nonce,uint256 deadline)"
         );
 
     function _sign(
@@ -30,7 +30,8 @@ contract VendorRegistryTest is Test {
         string memory algorithm,
         bool supported,
         string memory evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
@@ -40,7 +41,8 @@ contract VendorRegistryTest is Test {
                 keccak256(abi.encodePacked(algorithm)),
                 supported,
                 keccak256(abi.encodePacked(evidenceURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         bytes32 digest = keccak256(
@@ -237,12 +239,12 @@ contract VendorRegistryTest is Test {
 
         bytes memory sig = _sign(
             signer, vendorSk, "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0
-        );
+        , block.timestamp + 365 days);
 
         // A third-party relayer submits the signed attestation.
         vm.prank(relayer);
         bytes32 attId = registry.attestProductSigned(
-            "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, sig
+            "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, block.timestamp + 365 days,  sig
         );
 
         VendorRegistry.ProductAttestation memory att = registry.getAttestation(attId);
@@ -258,17 +260,17 @@ contract VendorRegistryTest is Test {
 
         bytes memory sig = _sign(
             signer, vendorSk, "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0
-        );
+        , block.timestamp + 365 days);
 
         vm.prank(relayer);
-        registry.attestProductSigned("Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, sig);
+        registry.attestProductSigned("Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, block.timestamp + 365 days,  sig);
 
         // Same signature + nonce must be rejected on replay.
         vm.prank(relayer);
         vm.expectRevert(
             abi.encodeWithSelector(VendorRegistry.InvalidNonce.selector, signer, 0, 1)
         );
-        registry.attestProductSigned("Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, sig);
+        registry.attestProductSigned("Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, block.timestamp + 365 days,  sig);
     }
 
     function test_RevertWhen_TamperedSignature() public {
@@ -278,7 +280,7 @@ contract VendorRegistryTest is Test {
 
         bytes memory sig = _sign(
             signer, vendorSk, "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0
-        );
+        , block.timestamp + 365 days);
         // Zero the r word: (r=0, y) is never a valid secp256k1 point, so
         // ecrecover fails deterministically for every digest. A single-bit
         // flip is NOT deterministic — a flipped r still lands on the curve
@@ -290,7 +292,7 @@ contract VendorRegistryTest is Test {
 
         vm.prank(relayer);
         vm.expectRevert(ECDSA.ECDSAInvalidSignature.selector);
-        registry.attestProductSigned("Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, sig);
+        registry.attestProductSigned("Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, block.timestamp + 365 days,  sig);
     }
 
     function test_RevertWhen_InactiveSigner() public {
@@ -301,13 +303,13 @@ contract VendorRegistryTest is Test {
 
         bytes memory sig = _sign(
             signer, vendorSk, "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0
-        );
+        , block.timestamp + 365 days);
 
         vm.prank(relayer);
         vm.expectRevert(
             abi.encodeWithSelector(VendorRegistry.VendorInactive.selector, signer)
         );
-        registry.attestProductSigned("Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, sig);
+        registry.attestProductSigned("Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, block.timestamp + 365 days,  sig);
     }
 
     function test_DomainSeparator_MatchEIP712() public {
@@ -335,9 +337,9 @@ contract VendorRegistryTest is Test {
         assertFalse(registry.domainSeparator() == sepBefore, "separator must re-derive on new chainid");
 
         // A signature produced against the forked-chain separator must verify.
-        bytes memory sig = _sign(signer, vendorSk, "Prod-Fork", "1.0", "ML-KEM-768", true, "ipfs://QmE", 0);
+        bytes memory sig = _sign(signer, vendorSk, "Prod-Fork", "1.0", "ML-KEM-768", true, "ipfs://QmE", 0, block.timestamp + 365 days);
         vm.prank(relayer);
-        bytes32 attId = registry.attestProductSigned("Prod-Fork", "1.0", "ML-KEM-768", true, "ipfs://QmE", 0, sig);
+        bytes32 attId = registry.attestProductSigned("Prod-Fork", "1.0", "ML-KEM-768", true, "ipfs://QmE", 0, block.timestamp + 365 days,  sig);
 
         assertTrue(attId != bytes32(0), "signed attestation must verify on the forked chain");
         assertEq(registry.nonces(signer), 1);
@@ -399,5 +401,64 @@ contract VendorRegistryTest is Test {
             idA,
             registry.computeAttestationId(vendorA, "Prod", "1.0", "ML-KEM-512")
         );
+    }
+
+    // QT-25: EIP-712 attestations now carry a deadline. Before this the
+    // signature authorized indefinitely until its nonce happened to be
+    // consumed by some other signed operation.
+    function test_RevertWhen_SignatureExpired() public {
+        uint256 vendorSk = 0xABCDEF01;
+        address signer = vm.addr(vendorSk);
+        registry.registerVendor(signer, "SignerCorp", "ipfs://QmS");
+
+        vm.warp(1_000_000);
+        bytes memory sig = _sign(
+            signer, vendorSk, "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, 999_000
+        );
+
+        // The revert must be SignatureExpired specifically: InvalidNonce is an
+        // adjacent revert at :209, so a loose expectRevert would pass on the
+        // wrong check and prove nothing about the deadline.
+        vm.prank(relayer);
+        vm.expectRevert(
+            abi.encodeWithSelector(VendorRegistry.SignatureExpired.selector, 999_000)
+        );
+        registry.attestProductSigned(
+            "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, 999_000, sig
+        );
+    }
+
+    function test_ExpiredSignature_DoesNotConsumeNonce() public {
+        uint256 vendorSk = 0xABCDEF01;
+        address signer = vm.addr(vendorSk);
+        registry.registerVendor(signer, "SignerCorp", "ipfs://QmS");
+
+        vm.warp(1_000_000);
+        bytes memory expired = _sign(
+            signer, vendorSk, "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, 999_000
+        );
+
+        vm.prank(relayer);
+        vm.expectRevert(
+            abi.encodeWithSelector(VendorRegistry.SignatureExpired.selector, 999_000)
+        );
+        registry.attestProductSigned(
+            "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, 999_000, expired
+        );
+
+        // The check sits before the increment, so a stale relay must not burn
+        // the vendor's nonce slot.
+        assertEq(registry.nonces(signer), 0, "expired signature must not consume the nonce");
+
+        // The same nonce still works under a valid deadline.
+        bytes memory valid = _sign(
+            signer, vendorSk, "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, 1_000_600
+        );
+        vm.prank(relayer);
+        bytes32 id = registry.attestProductSigned(
+            "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, 1_000_600, valid
+        );
+        assertEq(registry.getAttestation(id).vendorDid, signer);
+        assertEq(registry.nonces(signer), 1, "valid signature must consume the nonce");
     }
 }

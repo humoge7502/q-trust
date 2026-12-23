@@ -26,6 +26,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
     error InvalidAttestationLimit(uint256 provided);
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     /// @notice Default, minimum, and maximum bounds for the configurable
     ///         per-product attestation cap.
@@ -90,7 +91,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
     bytes32 private constant _PRODUCT_ATTESTATION_TYPEHASH =
         keccak256(
             "ProductAttestation(string productId,string version,string algorithm,"
-            "bool supported,string evidenceURI,uint256 nonce)"
+            "bool supported,string evidenceURI,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -162,7 +163,8 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         string calldata algorithm,
         bool supported,
         string calldata evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -176,7 +178,8 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
                         keccak256(abi.encodePacked(algorithm)),
                         supported,
                         keccak256(abi.encodePacked(evidenceURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -191,26 +194,35 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         bool supported,
         string calldata evidenceURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external whenNotPaused returns (bytes32 attestationId) {
         address signer = _recoverSigner(
-            productId, version, algorithm, supported, evidenceURI, nonce, signature
+            productId, version, algorithm, supported, evidenceURI, nonce, deadline, signature
         );
-        // Audit H-1: re-check VENDOR_ROLE on the signed path, mirroring every
-        // other registry's signed flow. Without this, a vendor whose role was
-        // revoked via revokeRole(VENDOR_ROLE, vendor) but who was not also
-        // deactivated could still post signed attestations through a relayer.
-        if (!hasRole(VENDOR_ROLE, signer)) revert NotVendor(signer);
-        if (nonces[signer] != nonce) {
-            revert InvalidNonce(signer, nonce, nonces[signer]);
-        }
-        if (!_vendors[signer].active) revert VendorInactive(signer);
-
-        nonces[signer] = nonce + 1;
-
+        _authorizeSigned(signer, nonce, deadline);
         return _storeAttestation(
             signer, productId, version, algorithm, supported, evidenceURI
         );
+    }
+
+    /// @dev QT-25: signed-path authorization in its own frame. Keeping these checks
+    ///      inline held too many values live across the storage write (stack too
+    ///      deep at eight calldata parameters).
+    function _authorizeSigned(address signer, uint256 nonce, uint256 deadline) internal {
+        // Audit H-1: re-check VENDOR_ROLE on the signed path, mirroring every other
+        // registry's signed flow. Without this, a vendor whose role was revoked via
+        // revokeRole(VENDOR_ROLE, vendor) but who was not also deactivated could
+        // still post signed attestations through a relayer.
+        if (!hasRole(VENDOR_ROLE, signer)) revert NotVendor(signer);
+        if (nonces[signer] != nonce) revert InvalidNonce(signer, nonce, nonces[signer]);
+        if (!_vendors[signer].active) revert VendorInactive(signer);
+        // QT-25: checked after the nonce comparison and before the increment. After
+        // the bump a stale relay would permanently burn a valid nonce slot, and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
+
+        nonces[signer] = nonce + 1;
     }
 
     /// @dev Recover the EIP-712 signer of a product attestation.
@@ -221,6 +233,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         bool supported,
         string calldata evidenceURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -236,7 +249,8 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
                         keccak256(abi.encodePacked(algorithm)),
                         supported,
                         keccak256(abi.encodePacked(evidenceURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )

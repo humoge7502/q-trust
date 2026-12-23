@@ -96,10 +96,11 @@ contract RegistrySymbolicTest is Test {
     function check_VendorNonceAdvancesExactlyOne(uint256 salt) public {
         string memory pid = string(abi.encodePacked("P", bytes32(salt)));
         uint256 nonce = vendors.nonces(actor);
+        uint256 deadline = block.timestamp + 365 days;
         bytes memory sig = _sign(
-            vendors.hashTypedAttestation(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce)
+            vendors.hashTypedAttestation(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, deadline)
         );
-        vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, sig);
+        vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, deadline, sig);
         assertEq(vendors.nonces(actor), nonce + 1, "vendor nonce must advance by exactly one");
     }
 

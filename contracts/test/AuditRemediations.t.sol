@@ -24,7 +24,7 @@ contract AuditRemediationsTest is Test {
     bytes32 internal constant _PRODUCT_ATTESTATION_TYPEHASH =
         keccak256(
             "ProductAttestation(string productId,string version,string algorithm,"
-            "bool supported,string evidenceURI,uint256 nonce)"
+            "bool supported,string evidenceURI,uint256 nonce,uint256 deadline)"
         );
 
     // ------------------------------------------------------------------
@@ -103,9 +103,9 @@ contract AuditRemediationsTest is Test {
 
         bytes memory sig = _signAttestation(
             registry, vendorSk, "prod-1", "1.0.0", "RSA-2048", false, "ipfs://evidence", 0
-        );
+        , block.timestamp + 365 days);
         // Sanity before revocation: signed path succeeds.
-        registry.attestProductSigned("prod-1", "1.0.0", "RSA-2048", false, "ipfs://evidence", 0, sig);
+        registry.attestProductSigned("prod-1", "1.0.0", "RSA-2048", false, "ipfs://evidence", 0, block.timestamp + 365 days,  sig);
 
         // Revoke ONLY the role (vendor stays active) — the exact asymmetry
         // from audit H-1.
@@ -113,9 +113,9 @@ contract AuditRemediationsTest is Test {
 
         bytes memory sig2 = _signAttestation(
             registry, vendorSk, "prod-2", "1.0.0", "ML-KEM-768", true, "ipfs://evidence2", 1
-        );
+        , block.timestamp + 365 days);
         vm.expectRevert(abi.encodeWithSelector(VendorRegistry.NotVendor.selector, vendor));
-        registry.attestProductSigned("prod-2", "1.0.0", "ML-KEM-768", true, "ipfs://evidence2", 1, sig2);
+        registry.attestProductSigned("prod-2", "1.0.0", "ML-KEM-768", true, "ipfs://evidence2", 1, block.timestamp + 365 days,  sig2);
     }
 
     // ------------------------------------------------------------------
@@ -278,7 +278,8 @@ contract AuditRemediationsTest is Test {
         string memory algorithm,
         bool supported,
         string memory evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
@@ -288,7 +289,8 @@ contract AuditRemediationsTest is Test {
                 keccak256(abi.encodePacked(algorithm)),
                 supported,
                 keccak256(abi.encodePacked(evidenceURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         bytes32 digest = keccak256(

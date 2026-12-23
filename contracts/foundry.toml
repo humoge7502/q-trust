@@ -5,7 +5,12 @@ libs = ["lib"]
 solc = "0.8.24"
 optimizer = true
 optimizer_runs = 200
-via_ir = false
+# QT-25: attestProductSigned carries eight calldata parameters (deadline added)
+# plus the recovered signer across _storeAttestation; legacy codegen cannot
+# address that frame ("Stack too deep"). via_ir is the compiler's own
+# recommended remedy and changes no ABI. optimizer/optimizer_runs above
+# satisfy its required pairing.
+via_ir = true
 
 # Foundry >= 1.8 rewrites `new C()` inside test contracts into
 # vm.deployCode("path:Name") cheatcode calls (dynamic test linking, new

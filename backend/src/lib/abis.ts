@@ -1272,6 +1272,11 @@ export const VendorRegistryAbi = [
                   internalType: "uint256",
                 },
             {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
                   name: "signature",
                   type: "bytes",
                   internalType: "bytes",
@@ -1719,6 +1724,11 @@ export const VendorRegistryAbi = [
                 },
             {
                   name: "nonce",
+                  type: "uint256",
+                  internalType: "uint256",
+                },
+            {
+                  name: "deadline",
                   type: "uint256",
                   internalType: "uint256",
                 },
@@ -2400,6 +2410,17 @@ export const VendorRegistryAbi = [
                   name: "caller",
                   type: "address",
                   internalType: "address",
+                },
+          ],
+    },
+    {
+      type: "error",
+      name: "SignatureExpired",
+      inputs: [
+            {
+                  name: "deadline",
+                  type: "uint256",
+                  internalType: "uint256",
                 },
           ],
     },
