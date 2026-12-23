@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { PythonSaturatedError, withPythonSlot } from "./python-limiter.js";
 import { fileURLToPath } from "node:url";
 import * as dotenv from "dotenv";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -74,7 +75,7 @@ interface BridgeResult {
 // P2-11: persistent daemon — warm models, single process, multiplexed JSON lines
 // Keeps one python3 gpu_bridge.py daemon alive and pipelines requests over its stdin/stdout
 let daemonProc: ChildProcess | null = null;
-let daemonPending = new Map<string, { resolve: (r: BridgeResult) => void; timer: NodeJS.Timeout }>();
+const daemonPending = new Map<string, { resolve: (r: BridgeResult) => void; timer: NodeJS.Timeout }>();
 let daemonNextId = 0;
 let daemonBuf = "";
 
@@ -167,7 +168,25 @@ async function runBridge(
     const viaDaemon = await runBridgeViaDaemon(subcommand, payload, timeoutMs);
     if (viaDaemon !== null) return viaDaemon;
   }
-  // Fallback: per-request spawn (original path, used for status or when daemon disabled)
+  // Fallback: per-request spawn (original path, used for status or when daemon disabled).
+  // QT-21: shares the global Python worker cap; saturation reports
+  // bridge_saturated (routes map to 503 + Retry-After via the thrown error).
+  try {
+    return await withPythonSlot(() => spawnBridgeOnce(subcommand, payload, timeoutMs));
+  } catch (err) {
+    if (err instanceof PythonSaturatedError) {
+      // QT-21: callers map code -2 to 503 + Retry-After.
+      return { code: -2, payload: { error: "bridge_saturated", retry_after: err.retryAfterSeconds } };
+    }
+    throw err;
+  }
+}
+
+function spawnBridgeOnce(
+  subcommand: string,
+  payload: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<BridgeResult> {
   return new Promise((resolve) => {
     const child = spawn(process.env.QTRUST_INSPECTOR_PYTHON || "python3", [GPU_BRIDGE, subcommand], {
       stdio: ["pipe", "pipe", "pipe"],
@@ -264,6 +283,10 @@ export async function registerGPURoutes(server: FastifyInstance): Promise<void> 
         b.simulated === false ? 300_000 : 120_000,
       );
       request.log.info({ op: "side_channel", ms: Date.now() - started }, "gpu analysis done");
+      if (code === -2) {
+        reply.header("retry-after", String(result.retry_after ?? 5));
+        return fail(reply, 503, { error: "gpu_worker_saturated", code: "gpu_saturated" });
+      }
       if (code === 3) {
         return fail(reply, 409, {
           error: "side_channel_detector_untrained",
@@ -287,6 +310,10 @@ export async function registerGPURoutes(server: FastifyInstance): Promise<void> 
     async handler(request: FastifyRequest<{ Body: { cbom: Record<string, unknown> } }>, reply: FastifyReply) {
       if (!gpuEnabled()) return fail(reply, 503, { error: "GPU features disabled" });
       const { code, payload: result } = await runBridge("anomaly", { cbom: request.body.cbom }, 60_000);
+      if (code === -2) {
+        reply.header("retry-after", String(result.retry_after ?? 5));
+        return fail(reply, 503, { error: "gpu_worker_saturated", code: "gpu_saturated" });
+      }
       if (code === 3) {
         return fail(reply, 409, {
           error: "anomaly_detector_untrained",
@@ -320,6 +347,10 @@ export async function registerGPURoutes(server: FastifyInstance): Promise<void> 
         return fail(reply, 400, { error: "bits must be an integer between 512 and 16384" });
       }
       const { code, payload: result } = await runBridge("quantum-estimate", { bits }, 15_000);
+      if (code === -2) {
+        reply.header("retry-after", String(result.retry_after ?? 5));
+        return fail(reply, 503, { error: "gpu_worker_saturated", code: "gpu_saturated" });
+      }
       if (code !== 0 || result.error) {
         return fail(reply, 502, { error: "quantum_estimation_failed" });
       }

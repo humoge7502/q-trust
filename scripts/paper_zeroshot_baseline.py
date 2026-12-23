@@ -21,7 +21,9 @@ from qtrust_planner.data_generator import cbom_to_dependency_graph  # noqa
 from qtrust_planner.model_v3 import MigrationGNNv3  # noqa
 from qtrust_planner.benchmark import heuristic_order, score_order  # noqa
 
-DATA = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets\planner\data")
+from _paths import planner_data_dir
+
+DATA = planner_data_dir()
 BASE = ROOT / "planner" / "model_gpu_v3.pt"
 OUT = ROOT / "paper" / "analysis" / "zeroshot_baseline.json"
 
@@ -49,7 +51,7 @@ def main():
         "cohort_42": DATA / "real_cboms",
         "cohort_38": DATA / "real_cboms_v2_2026_09_18",
     }
-    out = {"checkpoint": str(BASE), "prior_lineage": payload.get("prior_lineage"),
+    out = {"checkpoint": BASE.relative_to(ROOT).as_posix(), "prior_lineage": payload.get("prior_lineage"),
            "cohorts": {}}
     for cname, cdir in cohorts.items():
         rows = []

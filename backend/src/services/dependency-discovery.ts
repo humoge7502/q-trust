@@ -721,7 +721,7 @@ function parsePyprojectToml(content: string, manifestFile: string): DiscoveredDe
     searchFrom = closeIdx + 1;
   }
   // Extract Poetry [tool.poetry.dependencies]
-  const poetrySection = /\[tool\.poetry\.dependencies\]([^\[]*)/.exec(content);
+  const poetrySection = /\[tool\.poetry\.dependencies\]([^[]*)/.exec(content);
   if (poetrySection) {
     for (const line of poetrySection[1].split(/\r?\n/)) {
       const cleaned = line.split("#")[0].trim();

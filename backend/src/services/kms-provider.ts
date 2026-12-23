@@ -24,13 +24,20 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
  *    can be re-derived after a restart (envelopes never become unreadable) and
  *    no purpose can reuse another purpose's bytes.
  *
- * Scope note (documented boundary): keys are currently global to the
- * deployment (single-tenant KMS). Multi-tenant per-org keys are a follow-up
- * (see reports/independent_cto_audit_2026-12-21/04_SECURITY_THREAT_MODEL.md S-6).
+ * Scope: keys are per-tenant (F-11). Each organisation gets its own key
+ * versions (`qtrust-kms-org-<orgId>-v<n>`) derived from the deployment
+ * master secret with the full keyId in the HKDF info string, so org key
+ * material is domain-separated and re-derivable after restart. The legacy
+ * deployment-global ring (`qtrust-kms-v<n>`) remains for envelope
+ * compatibility; enterprise routes sign/verify/rotate only through the
+ * caller's org ring (see *ForOrg methods), and cross-org verification
+ * fails closed.
  */
 
 export interface ManagedKeyVersion {
   keyId: string;
+  /** Owning organisation for per-tenant keys; absent on legacy global keys. */
+  orgId?: string;
   createdAt: string;
   status: "active" | "decrypt-only";
   algorithm: "AES-256-GCM + Hybrid-Ed25519-MLDSA65";
@@ -66,12 +73,21 @@ export interface HybridSignatureEnvelope {
   signedAt: string;
 }
 
-const KEY_ID_PATTERN = /^qtrust-kms-v(\d+)$/;
+const KEY_ID_PATTERN = /^qtrust-kms-(?:org-([A-Za-z0-9-]+)-)?v(\d+)$/;
+const ORG_ID_PATTERN = /^[A-Za-z0-9-]+$/;
 const KDF_SALT = Buffer.from("qtrust-kms-salt-v1", "utf8");
+
+/** Organisation segment of a per-tenant keyId; null for legacy global keys. */
+function orgOfKeyId(keyId: string): string | null {
+  const m = KEY_ID_PATTERN.exec(keyId);
+  return m?.[1] ?? null;
+}
 
 class EnterpriseKmsManager {
   private keys = new Map<string, InternalKeyMaterial>();
   private activeKeyId = "";
+  /** Active key version per organisation (per-tenant rings, F-11). */
+  private orgActiveKeyIds = new Map<string, string>();
   private masterSeed: Buffer = Buffer.alloc(0);
   private statePath = "";
 
@@ -147,7 +163,59 @@ class EnterpriseKmsManager {
 
   private versionOf(keyId: string): number {
     const m = KEY_ID_PATTERN.exec(keyId);
-    return m ? Number(m[1]) : 0;
+    return m ? Number(m[2]) : 0;
+  }
+
+  private assertOrgId(orgId: string): void {
+    if (!ORG_ID_PATTERN.test(orgId)) {
+      throw new Error("Invalid organisation id for KMS key derivation");
+    }
+  }
+
+  /** Active (or newly derived v1) key material for one organisation's ring. */
+  private ensureOrgKey(orgId: string): InternalKeyMaterial {
+    this.assertOrgId(orgId);
+    const activeKeyId = this.orgActiveKeyIds.get(orgId);
+    if (activeKeyId) {
+      const existing = this.keys.get(activeKeyId);
+      if (existing) return existing;
+    }
+    const keyId = `qtrust-kms-org-${orgId}-v1`;
+    // First use of an org's ring: derive v1 as the active key (not the
+    // decrypt-only status used when lazily re-deriving an unknown version).
+    const mat = this.keys.get(keyId) ?? this.deriveKeyMaterial(keyId);
+    mat.status = "active";
+    this.keys.set(keyId, mat);
+    this.orgActiveKeyIds.set(orgId, keyId);
+    this.persistState();
+    return mat;
+  }
+
+  /** All key versions belonging to one organisation's ring, oldest first. */
+  listKeysForOrg(orgId: string): ManagedKeyVersion[] {
+    this.assertOrgId(orgId);
+    return Array.from(this.keys.values())
+      .filter((k) => orgOfKeyId(k.keyId) === orgId)
+      .sort((a, b) => this.versionOf(a.keyId) - this.versionOf(b.keyId))
+      .map((k) => this.toPublicInfo(k));
+  }
+
+  rotateKeyForOrg(orgId: string): ManagedKeyVersion {
+    this.assertOrgId(orgId);
+    const current = this.ensureOrgKey(orgId);
+    current.status = "decrypt-only";
+    const maxVersion = Math.max(
+      0,
+      ...Array.from(this.keys.keys())
+        .filter((id) => orgOfKeyId(id) === orgId)
+        .map((id) => this.versionOf(id)),
+    );
+    const keyId = `qtrust-kms-org-${orgId}-v${maxVersion + 1}`;
+    const mat = this.deriveKeyMaterial(keyId);
+    this.keys.set(keyId, mat);
+    this.orgActiveKeyIds.set(orgId, keyId);
+    this.persistState();
+    return this.toPublicInfo(mat);
   }
 
   private initializeMasterKey(): void {
@@ -179,9 +247,20 @@ class EnterpriseKmsManager {
     for (const v of persisted) {
       const mat = this.deriveKeyMaterial(v.keyId, v.createdAt, v.status);
       this.keys.set(v.keyId, mat);
+      const orgId = orgOfKeyId(v.keyId);
+      if (orgId && v.status === "active") this.orgActiveKeyIds.set(orgId, v.keyId);
     }
-    const active = persisted.find((v) => v.status === "active");
-    this.activeKeyId = active?.keyId ?? persisted[persisted.length - 1].keyId;
+    // The legacy global ring is separate from per-tenant rings: only global
+    // versions may become the global active key.
+    const globalPersisted = persisted.filter((v) => orgOfKeyId(v.keyId) === null);
+    const active = globalPersisted.find((v) => v.status === "active");
+    this.activeKeyId = active?.keyId ?? globalPersisted[globalPersisted.length - 1]?.keyId ?? "";
+    if (!this.activeKeyId) {
+      const v1 = this.deriveKeyMaterial("qtrust-kms-v1");
+      this.keys.set(v1.keyId, v1);
+      this.activeKeyId = v1.keyId;
+      this.persistState();
+    }
   }
 
   /**
@@ -201,7 +280,8 @@ class EnterpriseKmsManager {
   rotateKey(): ManagedKeyVersion {
     const prev = this.keys.get(this.activeKeyId);
     if (prev) prev.status = "decrypt-only";
-    const maxVersion = Math.max(0, ...Array.from(this.keys.keys()).map((k) => this.versionOf(k)));
+    const globalKeys = Array.from(this.keys.keys()).filter((k) => orgOfKeyId(k) === null);
+    const maxVersion = Math.max(0, ...globalKeys.map((k) => this.versionOf(k)));
     const keyId = `qtrust-kms-v${maxVersion + 1}`;
     const mat = this.deriveKeyMaterial(keyId);
     this.keys.set(keyId, mat);
@@ -212,13 +292,16 @@ class EnterpriseKmsManager {
 
   listKeys(): ManagedKeyVersion[] {
     return Array.from(this.keys.values())
+      .filter((k) => orgOfKeyId(k.keyId) === null)
       .sort((a, b) => this.versionOf(a.keyId) - this.versionOf(b.keyId))
       .map((k) => this.toPublicInfo(k));
   }
 
   private toPublicInfo(k: InternalKeyMaterial): ManagedKeyVersion {
+    const orgId = orgOfKeyId(k.keyId);
     return {
       keyId: k.keyId,
+      ...(orgId ? { orgId } : {}),
       createdAt: k.createdAt,
       status: k.status,
       algorithm: "AES-256-GCM + Hybrid-Ed25519-MLDSA65",
@@ -230,6 +313,24 @@ class EnterpriseKmsManager {
   /** Versioned AES-256-GCM envelope encryption. */
   encryptEnvelope(plaintext: string): string {
     const active = this.keys.get(this.activeKeyId)!;
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", active.kek, iv, { authTagLength: 16 });
+    const ct = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return [
+      "enc",
+      "v2",
+      active.keyId,
+      iv.toString("base64url"),
+      tag.toString("base64url"),
+      ct.toString("base64url"),
+    ].join(".");
+  }
+
+  /** F-11: envelope-encrypt under one organisation's ring. Decryption is
+   *  keyId-routed (decryptEnvelope), so org envelopes round-trip unchanged. */
+  encryptForOrg(orgId: string, plaintext: string): string {
+    const active = this.ensureOrgKey(orgId);
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", active.kek, iv, { authTagLength: 16 });
     const ct = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
@@ -266,7 +367,15 @@ class EnterpriseKmsManager {
 
   /** Sign payload with BOTH Ed25519 and NIST FIPS 204 ML-DSA-65. */
   signHybrid(payload: string): HybridSignatureEnvelope {
-    const active = this.keys.get(this.activeKeyId)!;
+    return this.signWith(this.keys.get(this.activeKeyId)!, payload);
+  }
+
+  /** F-11: sign with the caller's per-tenant ring, never the global ring. */
+  signHybridForOrg(orgId: string, payload: string): HybridSignatureEnvelope {
+    return this.signWith(this.ensureOrgKey(orgId), payload);
+  }
+
+  private signWith(active: InternalKeyMaterial, payload: string): HybridSignatureEnvelope {
     const msgBytes = Buffer.from(payload, "utf8");
     const payloadSha256 = createHash("sha256").update(msgBytes).digest("hex");
     const edSig = ed25519.sign(msgBytes, active.ed25519Secret);
@@ -341,6 +450,30 @@ class EnterpriseKmsManager {
         publicKeysMatch: false,
       };
     }
+  }
+
+  /**
+   * F-11: fail-closed per-tenant verification. The envelope's keyId must
+   * belong to the caller's org ring — a signature made by another tenant's
+   * key (or the legacy global ring) never validates here, even when the
+   * cryptography itself is sound.
+   */
+  verifyHybridForOrg(
+    orgId: string,
+    payload: string,
+    envelope: HybridSignatureEnvelope,
+  ): ReturnType<EnterpriseKmsManager["verifyHybrid"]> {
+    if (!ORG_ID_PATTERN.test(orgId) || orgOfKeyId(envelope.keyId) !== orgId) {
+      return {
+        valid: false,
+        ed25519Valid: false,
+        mlDsa65Valid: false,
+        digestMatches: false,
+        keyKnown: false,
+        publicKeysMatch: false,
+      };
+    }
+    return this.verifyHybrid(payload, envelope);
   }
 }
 

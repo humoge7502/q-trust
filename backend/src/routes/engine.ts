@@ -2,6 +2,7 @@ import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import { identifyAlgorithmsBatch } from "../services/crypto-identifier.js";
 import { evaluatePostQuantumReadiness, type AssetRiskInput } from "../services/pqc-readiness.js";
+import { trackAnalytics } from "../services/analytics.js";
 
 const IdentifyBodySchema = Type.Object(
   {
@@ -79,7 +80,13 @@ export async function registerEngineRoutes(app: FastifyInstance): Promise<void> 
       crqcHorizonYears?: number;
       defaultDataShelfLifeYears?: number;
     };
-    return evaluatePostQuantumReadiness(body);
+    const report = evaluatePostQuantumReadiness(body);
+    trackAnalytics(request.log, "readiness_report_generated", {
+      asset_count: body.assets.length,
+      readiness_bucket: report.grade,
+      horizon_years: body.crqcHorizonYears ?? null,
+    });
+    return report;
   });
 
   app.post("/v1/engine/risk-analysis", {

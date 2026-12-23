@@ -107,6 +107,11 @@ services:
       - ./backend/src/db/schema.sql:/docker-entrypoint-initdb.d/00_schema.sql:ro
       - ./backend/src/db/migrations/001_dependency_scans.sql:/docker-entrypoint-initdb.d/01_dependency_scans.sql:ro
       - ./backend/src/db/migrations/002_enterprise_saas.sql:/docker-entrypoint-initdb.d/02_enterprise_saas.sql:ro
+      # 003 adds users.email_verified(+_at) and enterprise_refresh_tokens, which
+      # services/refresh-tokens.ts writes to. It was never mounted, so a fresh
+      # compose stack came up without the refresh-token table and every
+      # login-refresh path failed.
+      - ./backend/src/db/migrations/003_enterprise_auth.sql:/docker-entrypoint-initdb.d/03_enterprise_auth.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qtrust} -d ${POSTGRES_DB:-qtrust}"]
       interval: 5s
@@ -154,7 +159,11 @@ services:
       - "127.0.0.1:8010:8010"
     environment:
       - QTRUST_CODEBERT_MODEL_ID=${QTRUST_CODEBERT_MODEL_ID:-KRISHNAPURI/q-trust-crypto-detector}
-      - QTRUST_CODEBERT_REVISION=${QTRUST_CODEBERT_REVISION:-main}
+      # CTO-B: fail-closed deployment. The served model must be pinned to a
+      # commit SHA (strict mode refuses `main`) and auth must be enforced.
+      - QTRUST_CODEBERT_REVISION=${QTRUST_CODEBERT_REVISION:?QTRUST_CODEBERT_REVISION must be a pinned commit SHA (main is refused in strict mode)}
+      - QTRUST_ML_ENV=production
+      - QTRUST_ML_STRICT=1
       - QTRUST_CODEBERT_TEMPERATURE=${QTRUST_CODEBERT_TEMPERATURE:-1.841566}
       - QTRUST_CODEBERT_THRESHOLD=${QTRUST_CODEBERT_THRESHOLD:-0.50}
       - QTRUST_HF_CACHE_DIR=/tmp/hf-cache

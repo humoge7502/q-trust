@@ -59,6 +59,13 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     bytes32 public constant REGISTRAR_ROLE = keccak256("REGISTRAR_ROLE");
 
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
     // ==================== EIP-712 (gasless evidence registration) ====================
     bytes32 private constant _EVIDENCE_REGISTRATION_TYPEHASH =
         keccak256(
@@ -83,6 +90,7 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(REGISTRAR_ROLE, msg.sender);
         _cachedChainId = block.chainid;
         _domainSeparator = keccak256(
@@ -172,7 +180,6 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
         address signer = _recoverEvidenceSigner(
             evidenceRoot, entryCount, scanTarget, findingsCount, riskSummaryHash, nonce, signature
         );
-        if (signer == address(0)) revert InvalidSignature();
         // The signature proves intent, not authority: the signer must hold
         // REGISTRAR_ROLE exactly like the direct path requires.
         if (!hasRole(REGISTRAR_ROLE, signer)) revert NotRegistrar(signer);
@@ -307,7 +314,7 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -349,8 +356,7 @@ contract EvidenceRegistry is AccessControl, ReentrancyGuard, Pausable, Initializ
     {
         total = _allEvidenceIds.length;
         if (offset >= total) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {

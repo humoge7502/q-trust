@@ -132,7 +132,8 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/pqc/benchmark", methods: GET, routeClass: "public-read" },
 
   // ---- Stateless compute (no writes, no filesystem, backend-open) ----
-  { prefix: "/v1/evaluate", methods: POST, routeClass: "public-compute" },
+  // NOTE: /v1/evaluate moved to `operator` (QT-14): the backend now gates
+  // it with requireApiKey, and invariant #1 forbids public-* on gated routes.
   { prefix: "/v1/risk/score", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/risk/summary", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/compliance/evaluate", methods: POST, routeClass: "public-compute" },
@@ -189,6 +190,7 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/write/", methods: POST, routeClass: "operator" },
   { prefix: "/v1/webhooks/", methods: GET_POST, routeClass: "operator" },
   { prefix: "/v1/credentials/issue", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/evaluate", methods: POST, routeClass: "operator" },
   // Issuance signs a platform-identity attestation, so anonymous visitors must
   // not mint bundles. Verification (`/v1/certify/verify`, above) stays public.
   { prefix: "/v1/certify", methods: POST, routeClass: "operator" },

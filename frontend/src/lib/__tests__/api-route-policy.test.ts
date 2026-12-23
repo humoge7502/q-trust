@@ -242,7 +242,7 @@ describe("API route policy", () => {
       for (let i = 0; i < hits.length; i++) {
         const chunk = code.slice(hits[i].end, i + 1 < hits.length ? hits[i + 1].start : hits[i].end + 2500);
         const head = chunk.slice(0, 1200);
-        if (/preHandler:\s*(requireApiKey\b|\[requireApiKey\b|operatorWrite\b)/.test(head)) {
+        if (/preHandler:\s*(requireApiKey\b|\[requireApiKey\b|requireApiKeyOrEnterprise\b|\[requireApiKeyOrEnterprise\b|operatorWrite\b)/.test(head)) {
           requireApiKeyRoutes.push([hits[i].path, hits[i].method, file]);
         }
       }

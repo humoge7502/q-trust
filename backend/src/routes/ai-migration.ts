@@ -1,6 +1,7 @@
 import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
+import { enforceUsageQuota } from "../middleware/metering.js";
 import {
   analyzeDependenciesForMigration,
   classifyWithCodeBert,
@@ -9,6 +10,7 @@ import {
 } from "../services/ai-migration.js";
 import { DependencyScanRequestSchema } from "../schemas/dependencies.js";
 import type { ManifestInput } from "../services/dependency-discovery.js";
+import { trackAnalytics } from "../services/analytics.js";
 
 const CodeBertClassifyBody = Type.Object(
   {
@@ -63,7 +65,7 @@ const CodeAssistBody = Type.Object(
  */
 export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/ai/codebert/classify", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],
@@ -76,7 +78,7 @@ export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<v
   });
 
   app.post("/v1/ai/dependencies/analyze", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],
@@ -119,11 +121,19 @@ export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<v
       body: CodeAssistBody,
     },
   }, async (request) => {
+    const startedAt = Date.now();
     const body = request.body as {
       code: string;
       language: string;
       targetStandard?: "FIPS-203" | "FIPS-204" | "CNSA-2.0";
     };
-    return generateCodeMigrationAssist(body);
+    const result = generateCodeMigrationAssist(body);
+    trackAnalytics(request.log, "ai_assist_requested", {
+      language: result.language,
+      detector_engine: "deterministic-pattern-ast",
+      inference_ran: false,
+      duration_ms: Date.now() - startedAt,
+    });
+    return result;
   });
 }

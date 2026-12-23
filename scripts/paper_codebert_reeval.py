@@ -16,10 +16,11 @@ import numpy as np
 from sklearn.metrics import (roc_auc_score, average_precision_score, brier_score_loss,
                              precision_recall_fscore_support, confusion_matrix)
 
-ROOT = Path(r"C:\Users\Devesh tiwari\q-trust-projects")
-CORPUS = ROOT/"q-trust-datasets"/"code_corpus.json"
-MODEL = ROOT/"q-trust-codebert"
-OUT = ROOT/"q-trust"/"paper"/"analysis"
+from _paths import codebert_checkpoint, dataset_path, paper_analysis_dir
+
+CORPUS = dataset_path("code_corpus.json")
+MODEL = codebert_checkpoint()
+OUT = paper_analysis_dir()
 OUT.mkdir(parents=True, exist_ok=True)
 
 def split(corpus, seed=42):
@@ -123,7 +124,7 @@ def main():
         P3,R3,F3,_=precision_recall_fscore_support(yy,pp_,average="binary",zero_division=0)
         return {"n":len(idx),"precision":float(P3),"recall":float(R3),"f1":float(F3),
                 "excluded":len(recs)-len(idx),"excluded_pos":int(sum(r["label"] for r in recs if key(r) in ex))}
-    out={"checkpoint":str(MODEL),"split":{"train":len(train),"eval":len(ev),"repos_eval":len(set(c.get('source') for c in ev))},
+    out={"checkpoint":"q-trust-codebert","split":{"train":len(train),"eval":len(ev),"repos_eval":len(set(c.get('source') for c in ev))},
          "base_rate_eval":float(y.mean()),"base_rate_corpus":float(np.mean([1 if c.get("is_crypto") else 0 for c in corpus])),
          "confusion":{"tp":int(tp),"fp":int(fp),"fn":int(fn),"tn":int(tn)},
          "precision":float(P),"recall":float(R),"f1":float(F1),"accuracy":acc,

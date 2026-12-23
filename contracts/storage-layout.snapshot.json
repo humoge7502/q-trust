@@ -1,0 +1,2934 @@
+### AssetRegistry
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/AssetRegistry.sol:AssetRegistry",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 1757,
+      "contract": "src/AssetRegistry.sol:AssetRegistry",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 2695,
+      "contract": "src/AssetRegistry.sol:AssetRegistry",
+      "label": "_assets",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_bytes32,t_struct(Asset)2690_storage)"
+    },
+    {
+      "astId": 2698,
+      "contract": "src/AssetRegistry.sol:AssetRegistry",
+      "label": "_allAssetIds",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_array(t_bytes32)dyn_storage"
+    },
+    {
+      "astId": 2703,
+      "contract": "src/AssetRegistry.sol:AssetRegistry",
+      "label": "_assetsByOrg",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_mapping(t_address,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 2726,
+      "contract": "src/AssetRegistry.sol:AssetRegistry",
+      "label": "_domainSeparator",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_bytes32"
+    },
+    {
+      "astId": 2735,
+      "contract": "src/AssetRegistry.sol:AssetRegistry",
+      "label": "nonces",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_mapping(t_address,t_uint256)"
+    },
+    {
+      "astId": 2737,
+      "contract": "src/AssetRegistry.sol:AssetRegistry",
+      "label": "_cachedChainId",
+      "offset": 0,
+      "slot": "7",
+      "type": "t_uint256"
+    },
+    {
+      "astId": 202,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 203,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_bytes32)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "bytes32[]",
+      "numberOfBytes": "32",
+      "base": "t_bytes32"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_address,t_array(t_bytes32)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bytes32[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_bytes32)dyn_storage"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_uint256)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => uint256)",
+      "numberOfBytes": "32",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_bytes32,t_struct(Asset)2690_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AssetRegistry.Asset)",
+      "numberOfBytes": "32",
+      "value": "t_struct(Asset)2690_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(Asset)2690_storage": {
+      "encoding": "inplace",
+      "label": "struct AssetRegistry.Asset",
+      "numberOfBytes": "192",
+      "members": [
+        {
+          "astId": 2679,
+          "contract": "src/AssetRegistry.sol:AssetRegistry",
+          "label": "orgDid",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_address"
+        },
+        {
+          "astId": 2681,
+          "contract": "src/AssetRegistry.sol:AssetRegistry",
+          "label": "cbomHash",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2683,
+          "contract": "src/AssetRegistry.sol:AssetRegistry",
+          "label": "metadataURI",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2685,
+          "contract": "src/AssetRegistry.sol:AssetRegistry",
+          "label": "timestamp",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2687,
+          "contract": "src/AssetRegistry.sol:AssetRegistry",
+          "label": "lastUpdated",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2689,
+          "contract": "src/AssetRegistry.sol:AssetRegistry",
+          "label": "active",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/AssetRegistry.sol:AssetRegistry",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/AssetRegistry.sol:AssetRegistry",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### VendorRegistry
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 1757,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 2551,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "maxAttestationsPerProduct",
+      "offset": 1,
+      "slot": "1",
+      "type": "t_uint16"
+    },
+    {
+      "astId": 2639,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "_vendors",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_address,t_struct(VendorInfo)2617_storage)"
+    },
+    {
+      "astId": 2644,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "_attestations",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_mapping(t_bytes32,t_struct(ProductAttestation)2634_storage)"
+    },
+    {
+      "astId": 2649,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "_attestationsByVendor",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_mapping(t_address,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 2654,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "_attestationsByProduct",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_mapping(t_bytes32,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 2671,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "_domainSeparator",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_bytes32"
+    },
+    {
+      "astId": 2680,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "nonces",
+      "offset": 0,
+      "slot": "7",
+      "type": "t_mapping(t_address,t_uint256)"
+    },
+    {
+      "astId": 2682,
+      "contract": "src/VendorRegistry.sol:VendorRegistry",
+      "label": "_cachedChainId",
+      "offset": 0,
+      "slot": "8",
+      "type": "t_uint256"
+    },
+    {
+      "astId": 204,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 205,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_bytes32)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "bytes32[]",
+      "numberOfBytes": "32",
+      "base": "t_bytes32"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_address,t_array(t_bytes32)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bytes32[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_bytes32)dyn_storage"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_struct(VendorInfo)2617_storage)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => struct VendorRegistry.VendorInfo)",
+      "numberOfBytes": "32",
+      "value": "t_struct(VendorInfo)2617_storage"
+    },
+    "t_mapping(t_address,t_uint256)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => uint256)",
+      "numberOfBytes": "32",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_bytes32,t_array(t_bytes32)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => bytes32[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_bytes32)dyn_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(ProductAttestation)2634_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct VendorRegistry.ProductAttestation)",
+      "numberOfBytes": "32",
+      "value": "t_struct(ProductAttestation)2634_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(ProductAttestation)2634_storage": {
+      "encoding": "inplace",
+      "label": "struct VendorRegistry.ProductAttestation",
+      "numberOfBytes": "256",
+      "members": [
+        {
+          "astId": 2619,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "vendorDid",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_address"
+        },
+        {
+          "astId": 2621,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "productId",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2623,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "version",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2625,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "algorithm",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2627,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "supported",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_bool"
+        },
+        {
+          "astId": 2629,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "evidenceURI",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2631,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "timestamp",
+          "offset": 0,
+          "slot": "6",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2633,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "revoked",
+          "offset": 0,
+          "slot": "7",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_struct(VendorInfo)2617_storage": {
+      "encoding": "inplace",
+      "label": "struct VendorRegistry.VendorInfo",
+      "numberOfBytes": "128",
+      "members": [
+        {
+          "astId": 2610,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "name",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2612,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "metadataURI",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2614,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "registeredAt",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2616,
+          "contract": "src/VendorRegistry.sol:VendorRegistry",
+          "label": "active",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_uint16": {
+      "encoding": "inplace",
+      "label": "uint16",
+      "numberOfBytes": "2"
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### MigrationRegistry
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 1757,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 3786,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "_migrations",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_bytes32,t_struct(Migration)3781_storage)"
+    },
+    {
+      "astId": 3791,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "_migrationsByAsset",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_mapping(t_bytes32,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 3796,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "_migrationsByOrg",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_mapping(t_address,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 3799,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "_allMigrationIds",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_array(t_bytes32)dyn_storage"
+    },
+    {
+      "astId": 3819,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "assetRegistry",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_contract(AssetRegistry)3669"
+    },
+    {
+      "astId": 3831,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "_domainSeparator",
+      "offset": 0,
+      "slot": "7",
+      "type": "t_bytes32"
+    },
+    {
+      "astId": 3840,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "nonces",
+      "offset": 0,
+      "slot": "8",
+      "type": "t_mapping(t_address,t_uint256)"
+    },
+    {
+      "astId": 3842,
+      "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+      "label": "_cachedChainId",
+      "offset": 0,
+      "slot": "9",
+      "type": "t_uint256"
+    },
+    {
+      "astId": 244,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 245,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_bytes32)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "bytes32[]",
+      "numberOfBytes": "32",
+      "base": "t_bytes32"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_contract(AssetRegistry)3669": {
+      "encoding": "inplace",
+      "label": "contract AssetRegistry",
+      "numberOfBytes": "20"
+    },
+    "t_mapping(t_address,t_array(t_bytes32)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bytes32[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_bytes32)dyn_storage"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_uint256)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => uint256)",
+      "numberOfBytes": "32",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_bytes32,t_array(t_bytes32)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => bytes32[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_bytes32)dyn_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(Migration)3781_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct MigrationRegistry.Migration)",
+      "numberOfBytes": "32",
+      "value": "t_struct(Migration)3781_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(Migration)3781_storage": {
+      "encoding": "inplace",
+      "label": "struct MigrationRegistry.Migration",
+      "numberOfBytes": "256",
+      "members": [
+        {
+          "astId": 3766,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "assetId",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 3768,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "orgDid",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_address"
+        },
+        {
+          "astId": 3770,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "fromAlgorithm",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 3772,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "toAlgorithm",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 3774,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "evidenceHash",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 3776,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "evidenceURI",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 3778,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "timestamp",
+          "offset": 0,
+          "slot": "6",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 3780,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "verified",
+          "offset": 0,
+          "slot": "7",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/MigrationRegistry.sol:MigrationRegistry",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### AuditRegistry
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/AuditRegistry.sol:AuditRegistry",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 1757,
+      "contract": "src/AuditRegistry.sol:AuditRegistry",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 3781,
+      "contract": "src/AuditRegistry.sol:AuditRegistry",
+      "label": "_audits",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_bytes32,t_struct(AuditAttestation)3776_storage)"
+    },
+    {
+      "astId": 3786,
+      "contract": "src/AuditRegistry.sol:AuditRegistry",
+      "label": "_auditsByOrg",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_mapping(t_address,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 3791,
+      "contract": "src/AuditRegistry.sol:AuditRegistry",
+      "label": "_auditsByAuditor",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_mapping(t_address,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 3806,
+      "contract": "src/AuditRegistry.sol:AuditRegistry",
+      "label": "migrationRegistry",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_contract(MigrationRegistry)5623"
+    },
+    {
+      "astId": 3818,
+      "contract": "src/AuditRegistry.sol:AuditRegistry",
+      "label": "_domainSeparator",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_bytes32"
+    },
+    {
+      "astId": 3827,
+      "contract": "src/AuditRegistry.sol:AuditRegistry",
+      "label": "nonces",
+      "offset": 0,
+      "slot": "7",
+      "type": "t_mapping(t_address,t_uint256)"
+    },
+    {
+      "astId": 3829,
+      "contract": "src/AuditRegistry.sol:AuditRegistry",
+      "label": "_cachedChainId",
+      "offset": 0,
+      "slot": "8",
+      "type": "t_uint256"
+    },
+    {
+      "astId": 289,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 290,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_bytes32)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "bytes32[]",
+      "numberOfBytes": "32",
+      "base": "t_bytes32"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_contract(MigrationRegistry)5623": {
+      "encoding": "inplace",
+      "label": "contract MigrationRegistry",
+      "numberOfBytes": "20"
+    },
+    "t_enum(AuditResult)3758": {
+      "encoding": "inplace",
+      "label": "enum AuditRegistry.AuditResult",
+      "numberOfBytes": "1"
+    },
+    "t_mapping(t_address,t_array(t_bytes32)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bytes32[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_bytes32)dyn_storage"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_uint256)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => uint256)",
+      "numberOfBytes": "32",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_bytes32,t_struct(AuditAttestation)3776_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AuditRegistry.AuditAttestation)",
+      "numberOfBytes": "32",
+      "value": "t_struct(AuditAttestation)3776_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(AuditAttestation)3776_storage": {
+      "encoding": "inplace",
+      "label": "struct AuditRegistry.AuditAttestation",
+      "numberOfBytes": "224",
+      "members": [
+        {
+          "astId": 3760,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "orgDid",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_address"
+        },
+        {
+          "astId": 3762,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "auditorDid",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_address"
+        },
+        {
+          "astId": 3765,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "result",
+          "offset": 20,
+          "slot": "1",
+          "type": "t_enum(AuditResult)3758"
+        },
+        {
+          "astId": 3767,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "assetsReviewed",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 3769,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "assetsMigrated",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 3771,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "reportHash",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 3773,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "reportURI",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 3775,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "timestamp",
+          "offset": 0,
+          "slot": "6",
+          "type": "t_uint256"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/AuditRegistry.sol:AuditRegistry",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### ComplianceAttestation
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 1757,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 2708,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_attestations",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_bytes32,t_struct(Attestation)2703_storage)"
+    },
+    {
+      "astId": 2713,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_attestationsByOrg",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_mapping(t_address,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 2718,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_attestationsByFramework",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_mapping(t_string_memory_ptr,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 2741,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_domainSeparator",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_bytes32"
+    },
+    {
+      "astId": 2750,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "nonces",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_mapping(t_address,t_uint256)"
+    },
+    {
+      "astId": 2752,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_cachedChainId",
+      "offset": 0,
+      "slot": "7",
+      "type": "t_uint256"
+    },
+    {
+      "astId": 2758,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_latestAttestation",
+      "offset": 0,
+      "slot": "8",
+      "type": "t_mapping(t_address,t_mapping(t_bytes32,t_bytes32))"
+    },
+    {
+      "astId": 2778,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_manifestBindings",
+      "offset": 0,
+      "slot": "9",
+      "type": "t_mapping(t_bytes32,t_struct(ManifestBinding)2773_storage)"
+    },
+    {
+      "astId": 2782,
+      "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+      "label": "_supersededBy",
+      "offset": 0,
+      "slot": "10",
+      "type": "t_mapping(t_bytes32,t_bytes32)"
+    },
+    {
+      "astId": 214,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 215,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_bytes32)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "bytes32[]",
+      "numberOfBytes": "32",
+      "base": "t_bytes32"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_address,t_array(t_bytes32)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bytes32[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_bytes32)dyn_storage"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_mapping(t_bytes32,t_bytes32))": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => mapping(bytes32 => bytes32))",
+      "numberOfBytes": "32",
+      "value": "t_mapping(t_bytes32,t_bytes32)"
+    },
+    "t_mapping(t_address,t_uint256)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => uint256)",
+      "numberOfBytes": "32",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_bytes32,t_bytes32)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => bytes32)",
+      "numberOfBytes": "32",
+      "value": "t_bytes32"
+    },
+    "t_mapping(t_bytes32,t_struct(Attestation)2703_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct ComplianceAttestation.Attestation)",
+      "numberOfBytes": "32",
+      "value": "t_struct(Attestation)2703_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(ManifestBinding)2773_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct ComplianceAttestation.ManifestBinding)",
+      "numberOfBytes": "32",
+      "value": "t_struct(ManifestBinding)2773_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_mapping(t_string_memory_ptr,t_array(t_bytes32)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_string_memory_ptr",
+      "label": "mapping(string => bytes32[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_bytes32)dyn_storage"
+    },
+    "t_string_memory_ptr": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(Attestation)2703_storage": {
+      "encoding": "inplace",
+      "label": "struct ComplianceAttestation.Attestation",
+      "numberOfBytes": "352",
+      "members": [
+        {
+          "astId": 2682,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "attestationId",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2684,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "orgDid",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_address"
+        },
+        {
+          "astId": 2686,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "framework",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2688,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "score",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2690,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "totalRules",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2692,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "compliantCount",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2694,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "nonCompliantCount",
+          "offset": 0,
+          "slot": "6",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2696,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "evidenceHash",
+          "offset": 0,
+          "slot": "7",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2698,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "timestamp",
+          "offset": 0,
+          "slot": "8",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2700,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "validUntil",
+          "offset": 0,
+          "slot": "9",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2702,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "revoked",
+          "offset": 0,
+          "slot": "10",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(ManifestBinding)2773_storage": {
+      "encoding": "inplace",
+      "label": "struct ComplianceAttestation.ManifestBinding",
+      "numberOfBytes": "224",
+      "members": [
+        {
+          "astId": 2760,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "repository",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2762,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "commitSha",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2764,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "manifestDigest",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2766,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "engineId",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2768,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "engineVersion",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2770,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "supersedes",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2772,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "bound",
+          "offset": 0,
+          "slot": "6",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/ComplianceAttestation.sol:ComplianceAttestation",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### EvidenceRegistry
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 2610,
+      "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 8618,
+      "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+      "label": "_evidence",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_bytes32,t_struct(EvidenceRecord)8613_storage)"
+    },
+    {
+      "astId": 8621,
+      "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+      "label": "_allEvidenceIds",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_array(t_bytes32)dyn_storage"
+    },
+    {
+      "astId": 8626,
+      "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+      "label": "_evidenceByOwner",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_mapping(t_address,t_array(t_bytes32)dyn_storage)"
+    },
+    {
+      "astId": 8649,
+      "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+      "label": "_domainSeparator",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_bytes32"
+    },
+    {
+      "astId": 8658,
+      "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+      "label": "nonces",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_mapping(t_address,t_uint256)"
+    },
+    {
+      "astId": 8660,
+      "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+      "label": "_cachedChainId",
+      "offset": 0,
+      "slot": "7",
+      "type": "t_uint256"
+    },
+    {
+      "astId": 381,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 382,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_bytes32)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "bytes32[]",
+      "numberOfBytes": "32",
+      "base": "t_bytes32"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_address,t_array(t_bytes32)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bytes32[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_bytes32)dyn_storage"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_uint256)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => uint256)",
+      "numberOfBytes": "32",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_bytes32,t_struct(EvidenceRecord)8613_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct EvidenceRegistry.EvidenceRecord)",
+      "numberOfBytes": "32",
+      "value": "t_struct(EvidenceRecord)8613_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(EvidenceRecord)8613_storage": {
+      "encoding": "inplace",
+      "label": "struct EvidenceRegistry.EvidenceRecord",
+      "numberOfBytes": "256",
+      "members": [
+        {
+          "astId": 8596,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "batchId",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 8598,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "evidenceRoot",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 8600,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "entryCount",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 8602,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "scanTarget",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 8604,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "findingsCount",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 8606,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "riskSummaryHash",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 8608,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "timestamp",
+          "offset": 0,
+          "slot": "6",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 8610,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "owner",
+          "offset": 0,
+          "slot": "7",
+          "type": "t_address"
+        },
+        {
+          "astId": 8612,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "active",
+          "offset": 20,
+          "slot": "7",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/EvidenceRegistry.sol:EvidenceRegistry",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### RevocationAnchor
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 1757,
+      "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 2678,
+      "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+      "label": "_issuers",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_address,t_struct(IssuerInfo)2673_storage)"
+    },
+    {
+      "astId": 2681,
+      "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+      "label": "_allIssuers",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_array(t_address)dyn_storage"
+    },
+    {
+      "astId": 2704,
+      "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+      "label": "_domainSeparator",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_bytes32"
+    },
+    {
+      "astId": 2713,
+      "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+      "label": "nonces",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_mapping(t_address,t_uint256)"
+    },
+    {
+      "astId": 2715,
+      "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+      "label": "_cachedChainId",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_uint256"
+    },
+    {
+      "astId": 198,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 199,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_address)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "address[]",
+      "numberOfBytes": "32",
+      "base": "t_address"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_struct(IssuerInfo)2673_storage)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => struct RevocationAnchor.IssuerInfo)",
+      "numberOfBytes": "32",
+      "value": "t_struct(IssuerInfo)2673_storage"
+    },
+    "t_mapping(t_address,t_uint256)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => uint256)",
+      "numberOfBytes": "32",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(IssuerInfo)2673_storage": {
+      "encoding": "inplace",
+      "label": "struct RevocationAnchor.IssuerInfo",
+      "numberOfBytes": "160",
+      "members": [
+        {
+          "astId": 2664,
+          "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+          "label": "issuerDid",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2666,
+          "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+          "label": "currentRoot",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2668,
+          "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+          "label": "previousRoot",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2670,
+          "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+          "label": "lastUpdated",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2672,
+          "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+          "label": "active",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/RevocationAnchor.sol:RevocationAnchor",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### PolicyCommitment
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 1757,
+      "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 2223,
+      "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+      "label": "_policyInfos",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_string_memory_ptr,t_struct(PolicyInfo)2218_storage)"
+    },
+    {
+      "astId": 2230,
+      "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+      "label": "_policyVersions",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_mapping(t_string_memory_ptr,t_mapping(t_uint256,t_struct(PolicyVersion)2211_storage))"
+    },
+    {
+      "astId": 2235,
+      "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+      "label": "_versionsByPolicyId",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_mapping(t_string_memory_ptr,t_array(t_uint256)dyn_storage)"
+    },
+    {
+      "astId": 2238,
+      "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+      "label": "_allPolicyIds",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_array(t_string_storage)dyn_storage"
+    },
+    {
+      "astId": 168,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 169,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_string_storage)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "string[]",
+      "numberOfBytes": "32",
+      "base": "t_string_storage"
+    },
+    "t_array(t_uint256)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "uint256[]",
+      "numberOfBytes": "32",
+      "base": "t_uint256"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_mapping(t_string_memory_ptr,t_array(t_uint256)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_string_memory_ptr",
+      "label": "mapping(string => uint256[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_uint256)dyn_storage"
+    },
+    "t_mapping(t_string_memory_ptr,t_mapping(t_uint256,t_struct(PolicyVersion)2211_storage))": {
+      "encoding": "mapping",
+      "key": "t_string_memory_ptr",
+      "label": "mapping(string => mapping(uint256 => struct PolicyCommitment.PolicyVersion))",
+      "numberOfBytes": "32",
+      "value": "t_mapping(t_uint256,t_struct(PolicyVersion)2211_storage)"
+    },
+    "t_mapping(t_string_memory_ptr,t_struct(PolicyInfo)2218_storage)": {
+      "encoding": "mapping",
+      "key": "t_string_memory_ptr",
+      "label": "mapping(string => struct PolicyCommitment.PolicyInfo)",
+      "numberOfBytes": "32",
+      "value": "t_struct(PolicyInfo)2218_storage"
+    },
+    "t_mapping(t_uint256,t_struct(PolicyVersion)2211_storage)": {
+      "encoding": "mapping",
+      "key": "t_uint256",
+      "label": "mapping(uint256 => struct PolicyCommitment.PolicyVersion)",
+      "numberOfBytes": "32",
+      "value": "t_struct(PolicyVersion)2211_storage"
+    },
+    "t_string_memory_ptr": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(PolicyInfo)2218_storage": {
+      "encoding": "inplace",
+      "label": "struct PolicyCommitment.PolicyInfo",
+      "numberOfBytes": "96",
+      "members": [
+        {
+          "astId": 2213,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "latestVersion",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2215,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "totalVersions",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2217,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "exists",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(PolicyVersion)2211_storage": {
+      "encoding": "inplace",
+      "label": "struct PolicyCommitment.PolicyVersion",
+      "numberOfBytes": "224",
+      "members": [
+        {
+          "astId": 2198,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "policyId",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2200,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "version",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2202,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "policyHash",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2204,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "policyURI",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2206,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "committedBy",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_address"
+        },
+        {
+          "astId": 2208,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "timestamp",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2210,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "active",
+          "offset": 0,
+          "slot": "6",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/PolicyCommitment.sol:PolicyCommitment",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### SchemaRegistry
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 1757,
+      "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 2236,
+      "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+      "label": "_schemas",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_string_memory_ptr,t_struct(SchemaEntry)2224_storage)"
+    },
+    {
+      "astId": 2243,
+      "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+      "label": "_schemaVersions",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_mapping(t_string_memory_ptr,t_mapping(t_uint256,t_struct(SchemaInfo)2217_storage))"
+    },
+    {
+      "astId": 2248,
+      "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+      "label": "_versionsBySchemaId",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_mapping(t_string_memory_ptr,t_array(t_uint256)dyn_storage)"
+    },
+    {
+      "astId": 2251,
+      "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+      "label": "_allSchemaIds",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_array(t_string_storage)dyn_storage"
+    },
+    {
+      "astId": 2257,
+      "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+      "label": "_equivalences",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_mapping(t_string_memory_ptr,t_array(t_struct(EquivalenceMapping)2231_storage)dyn_storage)"
+    },
+    {
+      "astId": 171,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 172,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_string_storage)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "string[]",
+      "numberOfBytes": "32",
+      "base": "t_string_storage"
+    },
+    "t_array(t_struct(EquivalenceMapping)2231_storage)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "struct SchemaRegistry.EquivalenceMapping[]",
+      "numberOfBytes": "32",
+      "base": "t_struct(EquivalenceMapping)2231_storage"
+    },
+    "t_array(t_uint256)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "uint256[]",
+      "numberOfBytes": "32",
+      "base": "t_uint256"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_mapping(t_string_memory_ptr,t_array(t_struct(EquivalenceMapping)2231_storage)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_string_memory_ptr",
+      "label": "mapping(string => struct SchemaRegistry.EquivalenceMapping[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_struct(EquivalenceMapping)2231_storage)dyn_storage"
+    },
+    "t_mapping(t_string_memory_ptr,t_array(t_uint256)dyn_storage)": {
+      "encoding": "mapping",
+      "key": "t_string_memory_ptr",
+      "label": "mapping(string => uint256[])",
+      "numberOfBytes": "32",
+      "value": "t_array(t_uint256)dyn_storage"
+    },
+    "t_mapping(t_string_memory_ptr,t_mapping(t_uint256,t_struct(SchemaInfo)2217_storage))": {
+      "encoding": "mapping",
+      "key": "t_string_memory_ptr",
+      "label": "mapping(string => mapping(uint256 => struct SchemaRegistry.SchemaInfo))",
+      "numberOfBytes": "32",
+      "value": "t_mapping(t_uint256,t_struct(SchemaInfo)2217_storage)"
+    },
+    "t_mapping(t_string_memory_ptr,t_struct(SchemaEntry)2224_storage)": {
+      "encoding": "mapping",
+      "key": "t_string_memory_ptr",
+      "label": "mapping(string => struct SchemaRegistry.SchemaEntry)",
+      "numberOfBytes": "32",
+      "value": "t_struct(SchemaEntry)2224_storage"
+    },
+    "t_mapping(t_uint256,t_struct(SchemaInfo)2217_storage)": {
+      "encoding": "mapping",
+      "key": "t_uint256",
+      "label": "mapping(uint256 => struct SchemaRegistry.SchemaInfo)",
+      "numberOfBytes": "32",
+      "value": "t_struct(SchemaInfo)2217_storage"
+    },
+    "t_string_memory_ptr": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(EquivalenceMapping)2231_storage": {
+      "encoding": "inplace",
+      "label": "struct SchemaRegistry.EquivalenceMapping",
+      "numberOfBytes": "96",
+      "members": [
+        {
+          "astId": 2226,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "fromSchemaId",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2228,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "toSchemaId",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2230,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "equivalenceType",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_string_storage"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_struct(SchemaEntry)2224_storage": {
+      "encoding": "inplace",
+      "label": "struct SchemaRegistry.SchemaEntry",
+      "numberOfBytes": "96",
+      "members": [
+        {
+          "astId": 2219,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "latestVersion",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2221,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "totalVersions",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2223,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "exists",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_struct(SchemaInfo)2217_storage": {
+      "encoding": "inplace",
+      "label": "struct SchemaRegistry.SchemaInfo",
+      "numberOfBytes": "256",
+      "members": [
+        {
+          "astId": 2202,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "schemaId",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2204,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "version",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2206,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "schemaHash",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_bytes32"
+        },
+        {
+          "astId": 2208,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "schemaURI",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2210,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "schemaType",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2212,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "registeredBy",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_address"
+        },
+        {
+          "astId": 2214,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "timestamp",
+          "offset": 0,
+          "slot": "6",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2216,
+          "contract": "src/SchemaRegistry.sol:SchemaRegistry",
+          "label": "active",
+          "offset": 0,
+          "slot": "7",
+          "type": "t_bool"
+        }
+      ]
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### TrustAnchorRegistry
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    },
+    {
+      "astId": 1757,
+      "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+      "label": "_paused",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_bool"
+    },
+    {
+      "astId": 2222,
+      "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+      "label": "_accreditations",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_address,t_struct(IssuerAccreditation)2217_storage)"
+    },
+    {
+      "astId": 2225,
+      "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+      "label": "_allAccreditedIssuers",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_array(t_address)dyn_storage"
+    },
+    {
+      "astId": 2229,
+      "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+      "label": "_isAccredited",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_mapping(t_address,t_bool)"
+    },
+    {
+      "astId": 168,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initialized",
+      "offset": 0,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_uint64"
+    },
+    {
+      "astId": 169,
+      "contract": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol:Initializable",
+      "label": "openzeppelin.storage.Initializable._initializing",
+      "offset": 8,
+      "slot": "108904022758810753673719992590105913556127789646572562039383141376366747609600",
+      "type": "erc7201(openzeppelin.storage.Initializable)::t_bool"
+    }
+  ],
+  "types": {
+    "erc7201(openzeppelin.storage.Initializable)::t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "erc7201(openzeppelin.storage.Initializable)::t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_address)dyn_storage": {
+      "encoding": "dynamic_array",
+      "label": "address[]",
+      "numberOfBytes": "32",
+      "base": "t_address"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_struct(IssuerAccreditation)2217_storage)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => struct TrustAnchorRegistry.IssuerAccreditation)",
+      "numberOfBytes": "32",
+      "value": "t_struct(IssuerAccreditation)2217_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": "32"
+    },
+    "t_struct(IssuerAccreditation)2217_storage": {
+      "encoding": "inplace",
+      "label": "struct TrustAnchorRegistry.IssuerAccreditation",
+      "numberOfBytes": "288",
+      "members": [
+        {
+          "astId": 2200,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "issuer",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_address"
+        },
+        {
+          "astId": 2202,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "issuerDid",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2204,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "scope",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_string_storage"
+        },
+        {
+          "astId": 2206,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "validFrom",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2208,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "validUntil",
+          "offset": 0,
+          "slot": "4",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2210,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "accreditedBy",
+          "offset": 0,
+          "slot": "5",
+          "type": "t_address"
+        },
+        {
+          "astId": 2212,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "timestamp",
+          "offset": 0,
+          "slot": "6",
+          "type": "t_uint256"
+        },
+        {
+          "astId": 2214,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "active",
+          "offset": 0,
+          "slot": "7",
+          "type": "t_bool"
+        },
+        {
+          "astId": 2216,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "revocationReason",
+          "offset": 0,
+          "slot": "8",
+          "type": "t_string_storage"
+        }
+      ]
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/TrustAnchorRegistry.sol:TrustAnchorRegistry",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": "32"
+    }
+  }
+}
+### QTrustGovernance
+{
+  "storage": [
+    {
+      "astId": 26,
+      "contract": "src/QTrustGovernance.sol:QTrustGovernance",
+      "label": "_roles",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(RoleData)21_storage)"
+    }
+  ],
+  "types": {
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_bytes32,t_struct(RoleData)21_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct AccessControl.RoleData)",
+      "numberOfBytes": "32",
+      "value": "t_struct(RoleData)21_storage"
+    },
+    "t_struct(RoleData)21_storage": {
+      "encoding": "inplace",
+      "label": "struct AccessControl.RoleData",
+      "numberOfBytes": "64",
+      "members": [
+        {
+          "astId": 18,
+          "contract": "src/QTrustGovernance.sol:QTrustGovernance",
+          "label": "hasRole",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_mapping(t_address,t_bool)"
+        },
+        {
+          "astId": 20,
+          "contract": "src/QTrustGovernance.sol:QTrustGovernance",
+          "label": "adminRole",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        }
+      ]
+    }
+  }
+}

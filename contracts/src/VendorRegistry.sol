@@ -38,6 +38,13 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
 
     bytes32 public constant VENDOR_ADMIN_ROLE = keccak256("VENDOR_ADMIN_ROLE");
 
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
     event VendorRegistered(address indexed vendorDid, string name, string metadataURI, uint256 timestamp);
     event VendorDeactivated(address indexed vendorDid, uint256 timestamp);
     event ProductAttested(
@@ -103,6 +110,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(VENDOR_ADMIN_ROLE, msg.sender);
         maxAttestationsPerProduct = DEFAULT_MAX_ATTESTATIONS_PER_PRODUCT;
         _cachedChainId = block.chainid;
@@ -191,7 +199,6 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         address signer = _recoverSigner(
             productId, version, algorithm, supported, evidenceURI, nonce, signature
         );
-        if (signer == address(0)) revert InvalidSignature();
         // Audit H-1: re-check VENDOR_ROLE on the signed path, mirroring every
         // other registry's signed flow. Without this, a vendor whose role was
         // revoked via revokeRole(VENDOR_ROLE, vendor) but who was not also
@@ -376,7 +383,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -416,8 +423,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         bytes32[] storage ids = _attestationsByVendor[vendorDid];
         total = ids.length;
         if (offset >= total || limit == 0) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {

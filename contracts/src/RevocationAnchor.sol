@@ -56,6 +56,13 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     bytes32 public constant ISSUER_ADMIN_ROLE = keccak256("ISSUER_ADMIN_ROLE");
 
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
     // ==================== EIP-712 (gasless root update) ====================
     bytes32 private constant _ROOT_UPDATE_TYPEHASH =
         keccak256(
@@ -80,6 +87,7 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(ISSUER_ADMIN_ROLE, msg.sender);
         _cachedChainId = block.chainid;
         _domainSeparator = keccak256(
@@ -193,10 +201,9 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
             lastUpdated: block.timestamp,
             active: true
         });
-        // REG-21: dedupe _allIssuers (was duplicated on reactivate)
-        bool already = false;
-        for (uint256 i = 0; i < _allIssuers.length; i++) if (_allIssuers[i] == issuer) { already = true; break; }
-        if (!already) _allIssuers.push(issuer);
+        // QT-26: re-registration is rejected above (IssuerAlreadyRegistered),
+        // so the old O(n) dedupe scan was dead code — push directly.
+        _allIssuers.push(issuer);
 
         emit IssuerRegistered(issuer, issuerDid, block.timestamp);
     }
@@ -239,7 +246,7 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -279,8 +286,7 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
     {
         total = _allIssuers.length;
         if (offset >= total || limit == 0) return (new address[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new address[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {

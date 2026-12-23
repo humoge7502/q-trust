@@ -230,10 +230,11 @@ export async function getAssetsByOrg(
   }
 
   const ids = (await assetRegistry.read.getAssetsByOrg([orgAddress])) as readonly `0x${string}`[];
+  // QT-39: bounded-concurrency reads (was sequential per asset ID).
+  const fetched = await Promise.allSettled(ids.slice(offset, offset + limit).map((id) => getAsset(id)));
   const items: AssetInfo[] = [];
-  for (const id of ids.slice(offset, offset + limit)) {
-    const asset = await getAsset(id);
-    if (asset) items.push(asset);
+  for (const settled of fetched) {
+    if (settled.status === "fulfilled" && settled.value) items.push(settled.value);
   }
   return { items, total: ids.length, offset, limit };
 }
@@ -271,26 +272,28 @@ export async function getVendorAttestations(
     vendorAddress,
   ])) as readonly `0x${string}`[];
 
+  // QT-39: parallel bounded reads instead of one RPC round trip per ID.
+  const page = attestationIds.slice(offset, offset + limit);
+  const settled = await Promise.allSettled(
+    page.map((attId) => vendorRegistry.read.getAttestation([attId])),
+  );
   const results: VendorAttestationInfo[] = [];
-  for (const attId of attestationIds.slice(offset, offset + limit)) {
-    try {
-      const att = await vendorRegistry.read.getAttestation([attId]);
-      results.push({
-        attestation_id: attId,
-        vendor_did: att.vendorDid,
-        product_id: att.productId,
-        version: att.version,
-        algorithm: att.algorithm,
-        supported: att.supported,
-        evidence_uri: att.evidenceURI,
-        timestamp: Number(att.timestamp),
-        revoked: att.revoked,
-      });
-    } catch {
-      // Skip attestations that cannot be fetched (shouldn't happen)
-      continue;
-    }
-  }
+  settled.forEach((outcome, idx) => {
+    if (outcome.status !== "fulfilled") return; // skip unfetchable attestation
+    const att = outcome.value;
+    const attId = page[idx];
+    results.push({
+      attestation_id: attId,
+      vendor_did: att.vendorDid,
+      product_id: att.productId,
+      version: att.version,
+      algorithm: att.algorithm,
+      supported: att.supported,
+      evidence_uri: att.evidenceURI,
+      timestamp: Number(att.timestamp),
+      revoked: att.revoked,
+    });
+  });
   return { items: results, total: attestationIds.length, offset, limit };
 }
 

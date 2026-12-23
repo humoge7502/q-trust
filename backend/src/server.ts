@@ -32,9 +32,9 @@ import { gracefulShutdown, presentedKeyBucket, requireApiKey } from "./middlewar
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
-import { CORS_ORIGINS, CONTRACTS, allContractsConfigured } from "./config.js";
+import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
-import { tenantStore } from "./services/tenant-store.js";
+import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
 
 dotenv.config({ quiet: true });
 initSentry();
@@ -50,6 +50,64 @@ function readPackageVersion(): string {
 }
 
 const PACKAGE_VERSION: string = readPackageVersion();
+
+/**
+ * QT-04: resolve how much of the proxy chain Fastify may trust.
+ *
+ * Without this the TCP peer is `request.ip`, so when the API sits behind a
+ * tunnel or an edge proxy (Cloudflare, Vercel, nginx) every caller in the
+ * world collapses into one address: unrelated customers share a rate-limit
+ * bucket and one noisy client earns a 429 for everybody else.
+ *
+ * The default is `false`. Trusting a forwarded header on a directly
+ * reachable socket lets any client spoof `X-Forwarded-For` and mint itself a
+ * fresh bucket per request, so operators opt in and say how far to trust:
+ *   QTRUST_TRUST_PROXY=1           the whole chain (only when the port itself
+ *                                  is not directly reachable)
+ *   QTRUST_TRUST_PROXY=2           that many hops from the socket
+ *   QTRUST_TRUST_PROXY=10.0.0.0/8  proxy-addr source list (CIDRs/addresses)
+ */
+export function resolveTrustProxy(): boolean | number | string {
+  // Vercel terminates TLS itself and the lambda port is not publicly
+  // reachable, so the forwarded chain is the only usable client address there.
+  if (process.env.VERCEL) return true;
+  const raw = (process.env.QTRUST_TRUST_PROXY ?? "").trim();
+  if (!raw || raw === "0" || raw.toLowerCase() === "false") return false;
+  if (raw === "1" || raw.toLowerCase() === "true") return true;
+  const hops = Number(raw);
+  if (Number.isInteger(hops) && hops > 0) return hops;
+  // Anything else is a proxy-addr source list (CIDRs / bare addresses).
+  return raw;
+}
+
+/**
+ * QT-04: the rate-limit bucket key.
+ *
+ * Three components, all required:
+ *   address  — the caller, once trust-proxy is configured correctly above
+ *   route    — the REGISTERED ROUTE PATTERN, never the literal path
+ *   bucket   — the presented credential's stable bucket (presentedKeyBucket)
+ *
+ * The route component is the security fix. Keying on the literal path gave
+ * every value of a path parameter its own bucket, so `/v1/assets/0xaaa…` and
+ * `/v1/assets/0xbbb…` never shared a counter and a per-route limit could be
+ * walked around indefinitely, one parameter value at a time.
+ * `request.routeOptions.url` is the pattern Fastify matched
+ * (`/v1/assets/:id`), so every value collapses into the limit the route
+ * actually declares.
+ *
+ * Unmatched requests (404s) have no pattern; they fall back to the path so a
+ * probe of random URLs is still counted somewhere rather than sharing one
+ * global bucket with legitimate traffic.
+ */
+export function rateLimitKey(request: FastifyRequest): string {
+  const pattern = request.routeOptions?.url;
+  const route =
+    typeof pattern === "string" && pattern.length > 0
+      ? pattern
+      : (request.url.split("?")[0] ?? request.url);
+  return `${request.ip}:${route}:${presentedKeyBucket(request)}`;
+}
 
 /**
  * Serverless hosts (Vercel) set VERCEL=1. In that mode the module only builds
@@ -77,9 +135,38 @@ export async function buildServer(): Promise<FastifyInstance> {
   // so mistyped JSON is scanned instead of rejected. Strict types at the
   // boundary; full suite verifies no route depended on coercion.
   const server = fastify({
-    logger: true,
+    // QT-36: structured logger redacts credential-bearing headers/paths
+    // before they reach stdout/log aggregation (pino redact).
+    logger: {
+      redact: {
+        paths: [
+          "req.headers.authorization",
+          "req.headers['x-api-key']",
+          "req.headers['x-qtrust-api-key']",
+          "req.headers['x-qtrust-session']",
+          "req.headers.cookie",
+          "res.headers['set-cookie']",
+          "headers.authorization",
+          "headers['x-api-key']",
+        ],
+        censor: "[redacted]",
+      },
+    },
     bodyLimit: 1 * 1024 * 1024,
     ajv: { customOptions: { coerceTypes: false } },
+    // QT-04: behind a tunnel/edge proxy the socket peer is the proxy, so
+    // request.ip is identical for every caller unless the forwarded chain is
+    // trusted. Off by default — see resolveTrustProxy().
+    //
+    // The cast covers a gap in Fastify's published typings: fastify.d.ts:152
+    // declares trustProxy as boolean | string | string[], but the runtime
+    // hands the value to proxy-addr, whose compileTrust() handles
+    // `typeof val === "number"` as "trust this many hops" (Fastify documents
+    // the integer form). Without the cast the options object stops matching
+    // the plain-HTTP overload and TypeScript resolves the call to the
+    // Http2SecureServer overload, which poisons the instance type for every
+    // register*Routes() call below.
+    trustProxy: resolveTrustProxy() as boolean | string | string[],
   }).withTypeProvider<TypeBoxTypeProvider>();
 
   // Preserve the exact raw JSON bytes for HMAC verification (the billing
@@ -124,7 +211,14 @@ export async function buildServer(): Promise<FastifyInstance> {
     try {
       await tenantStore.flush();
     } catch (err) {
-      server.log.warn({ err }, "TenantStore flush failed (state not yet durable)");
+      if (err instanceof TenantPersistenceConflictError) {
+        server.log.error(
+          { err, expectedVersion: err.expectedVersion, actualVersion: err.actualVersion },
+          "TenantStore snapshot conflict — refusing to overwrite newer state; rehydrate required",
+        );
+      } else {
+        server.log.warn({ err }, "TenantStore flush failed (state not yet durable)");
+      }
     }
     return payload;
   });
@@ -142,11 +236,16 @@ export async function buildServer(): Promise<FastifyInstance> {
   if (!processHandlersInstalled) {
     processHandlersInstalled = true;
     process.on("unhandledRejection", (reason) => {
+      // QT-33: a swallowed rejection hides corrupt state. Standalone exits
+      // fail-fast (same as uncaughtException below) so the supervisor can
+      // restart cleanly; a serverless instance only logs — exiting would
+      // turn one handler-scoped rejection into a cold-start outage.
+      if (!IS_SERVERLESS) {
+        server.log.error({ err: reason }, "Unhandled promise rejection — exiting");
+        process.exit(1);
+      }
       server.log.error({ err: reason }, "Unhandled promise rejection — keeping process alive");
     });
-    // A serverless instance must survive handler-scoped rejections; exiting
-    // would turn a transient error into a cold-start outage. Standalone keeps
-    // the original fail-fast behaviour.
     if (!IS_SERVERLESS) {
       process.on("uncaughtException", (err) => {
         server.log.error({ err }, "Uncaught exception — exiting");
@@ -180,6 +279,11 @@ export async function buildServer(): Promise<FastifyInstance> {
     }
   }
   redisClient = redis;
+  if (!redis && process.env.NODE_ENV === "production") {
+    server.log.warn(
+      "Redis is not configured (QTRUST_REDIS_URL): rate limiting, billing webhook replay protection and JWT revocation use process-local state — single-instance deployments only",
+    );
+  }
 
   // REG-14: API returns JSON, not HTML — CSP false is intentional for /docs Swagger UI.
   // Frontend (Next.js) enforces strict CSP via next.config.js (QTRUST-014).
@@ -196,8 +300,15 @@ export async function buildServer(): Promise<FastifyInstance> {
     // The credential is the third component, so a caller presenting a key is
     // counted on its own and never starved by (or pooled with) anonymous
     // traffic from the same address.
-    keyGenerator: (request: FastifyRequest) =>
-      `${request.ip}:${request.url.split("?")[0] ?? request.url}:${presentedKeyBucket(request)}`,
+    //
+    // QT-04: the middle component is the REGISTERED ROUTE PATTERN, not the
+    // literal request path. Keying on the path let a caller mint a fresh
+    // bucket for every value of a path parameter — /v1/assets/0xaaa… and
+    // /v1/assets/0xbbb… were unrelated buckets, so a per-route limit could be
+    // bypassed indefinitely by walking the parameter. The plugin passes only
+    // the request to this generator and inherits it into every per-route
+    // limit, so this one definition covers the whole surface.
+    keyGenerator: (request: FastifyRequest) => rateLimitKey(request),
     // Redis is shared across API replicas when explicitly configured. In
     // production a Redis storage error rejects the request rather than silently
     // disabling abuse protection; local development remains available during a
@@ -372,13 +483,16 @@ if (isStandalone) {
           "Contract addresses are NOT configured (0x0). On-chain read/write and the indexer are DISABLED — scans/plans still work against local data. Run deploy-contracts.ps1 or set the QTRUST_*_ADDRESS env vars to enable on-chain features."
         );
       }
-      await server.listen({ port: Number(process.env.PORT) || 3001, host: "0.0.0.0" });
-      console.log(`Server listening on ${JSON.stringify(server.server.address())}`);
+      // QT-33: register shutdown handlers BEFORE listen()/startIndexer() so
+      // a signal arriving during startup also closes cleanly instead of
+      // leaving a half-bound listener.
       gracefulShutdown(server, "SIGTERM", async () => {
         stopIndexer();
         if (redisClient) { try { await redisClient.quit(); } catch {} }
         if (pgPool) { await pgPool.end(); }
       });
+      await server.listen({ port: Number(process.env.PORT) || 3001, host: "0.0.0.0" });
+      server.log.info({ address: server.server.address() }, "Server listening");
     } catch (err) { server.log.error(err); process.exit(1); }
   };
   await start();

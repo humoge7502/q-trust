@@ -35,6 +35,19 @@ export const AssetRegistryAbi = [
     },
     {
       type: "function",
+      name: "PAUSER_ROLE",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
       name: "REGISTRAR_ROLE",
       inputs: [],
       outputs: [
@@ -1129,6 +1142,19 @@ export const VendorRegistryAbi = [
                   name: "",
                   type: "uint16",
                   internalType: "uint16",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "PAUSER_ROLE",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
                 },
           ],
       stateMutability: "view",
@@ -2465,6 +2491,19 @@ export const MigrationRegistryAbi = [
     },
     {
       type: "function",
+      name: "PAUSER_ROLE",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
       name: "UPGRADE_INTERFACE_VERSION",
       inputs: [],
       outputs: [
@@ -3532,6 +3571,19 @@ export const AuditRegistryAbi = [
     {
       type: "function",
       name: "EIP712_VERSION_HASH",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "PAUSER_ROLE",
       inputs: [],
       outputs: [
             {
@@ -6460,6 +6512,19 @@ export const RevocationAnchorAbi = [
     },
     {
       type: "function",
+      name: "PAUSER_ROLE",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
       name: "UPGRADE_INTERFACE_VERSION",
       inputs: [],
       outputs: [
@@ -7367,6 +7432,19 @@ export const PolicyCommitmentAbi = [
     },
     {
       type: "function",
+      name: "PAUSER_ROLE",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
       name: "POLICY_AUTHORITY_ROLE",
       inputs: [],
       outputs: [
@@ -8164,6 +8242,19 @@ export const SchemaRegistryAbi = [
     {
       type: "function",
       name: "DEFAULT_ADMIN_ROLE",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "PAUSER_ROLE",
       inputs: [],
       outputs: [
             {
@@ -9083,6 +9174,19 @@ export const TrustAnchorRegistryAbi = [
     },
     {
       type: "function",
+      name: "PAUSER_ROLE",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
       name: "UPGRADE_INTERFACE_VERSION",
       inputs: [],
       outputs: [
@@ -9924,6 +10028,19 @@ export const ComplianceAttestationAbi = [
     {
       type: "function",
       name: "EIP712_VERSION_HASH",
+      inputs: [],
+      outputs: [
+            {
+                  name: "",
+                  type: "bytes32",
+                  internalType: "bytes32",
+                },
+          ],
+      stateMutability: "view",
+    },
+    {
+      type: "function",
+      name: "PAUSER_ROLE",
       inputs: [],
       outputs: [
             {

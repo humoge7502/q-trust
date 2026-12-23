@@ -54,24 +54,26 @@ Existing telemetry: Fastify structured logs + audit plugin, Prometheus
 
 Define these product events (privacy-safe: no code content, no secrets):
 
-| Event | Trigger | Properties (allowlist) | Why |
-|---|---|---|---|
-| `signup_started` | `/enterprise` onboarding form focus/first submit | `source` | funnel top |
-| `workspace_created` | 201 from `/v1/billing/onboard` | `plan_tier=free`, `has_initial_project` | activation |
-| `login_succeeded` / `login_failed` | auth route result | `role`, no email in analytics | auth health |
-| `dependency_scan_completed` | `/v1/scan/dependencies` 200 | `ecosystems_count`, `crypto_dep_count`, `quantum_vulnerable_count`, `duration_ms` | core value event |
-| `readiness_report_generated` | `/v1/engine/readiness` or scorecard | `asset_count`, `readiness_bucket`, `horizon_years` | value moment |
-| `migration_plan_exported` | plan/roadmap/report export | `format`, `asset_count` | activation/retention |
-| `ai_assist_requested` | `/v1/ai/migrate/assist` 200 | `language`, `detector_engine`, `inference_ran`, `duration_ms` | ML cost + honesty |
-| `checkout_started` / `checkout_pending` | `/v1/billing/checkout` | `target_plan`, `billing_cycle`, `provider_configured` | pricing validation |
-| `subscription_activated` | verified webhook | `plan_tier`, `billing_cycle` | revenue |
-| `audit_chain_verified` | `/v1/enterprise/audit-logs` | `verified`, `entry_count` | trust |
-| `kms_sign_verified` | `/v1/enterprise/kms/verify` | `valid`, `key_known` | PQC usage |
-| `quota_exceeded` | 402 responses | `resource`, `plan_tier` | upgrade triggers |
+| Event | Trigger | Properties (allowlist) | Why | Status |
+|---|---|---|---|---|
+| `signup_started` | `/enterprise` onboarding form focus/first submit | `source` | funnel top | **TODO** (client-side; no frontend analytics sink) |
+| `workspace_created` | 201 from `/v1/billing/onboard` or `/auth/register` | `plan_tier=free`, `has_initial_project` | activation | **Implemented** |
+| `login_succeeded` / `login_failed` | auth route result | `role`, no email in analytics | auth health | **Implemented** |
+| `dependency_scan_completed` | `/v1/scan/dependencies` 200 | `ecosystems_count`, `crypto_dep_count`, `quantum_vulnerable_count`, `duration_ms` | core value event | **Implemented** |
+| `readiness_report_generated` | `/v1/engine/readiness` or scorecard | `asset_count`, `readiness_bucket`, `horizon_years` | value moment | **Implemented** |
+| `migration_plan_exported` | plan/roadmap/report export | `format`, `asset_count` | activation/retention | **TODO** (no server export endpoint yet) |
+| `ai_assist_requested` | `/v1/ai/migrate/assist` 200 | `language`, `detector_engine`, `inference_ran`, `duration_ms` | ML cost + honesty | **Implemented** (honest deterministic engine / `inference_ran:false`) |
+| `checkout_started` / `checkout_pending` | `/v1/billing/checkout` | `target_plan`, `billing_cycle`, `provider_configured` | pricing validation | **Implemented** |
+| `subscription_activated` | verified webhook (internal or Stripe) | `plan_tier`, `billing_cycle` | revenue | **Implemented** |
+| `audit_chain_verified` | `/v1/enterprise/audit-logs` | `verified`, `entry_count` | trust | **Implemented** |
+| `kms_sign_verified` | `/v1/enterprise/kms/verify` | `valid`, `key_known` | PQC usage | **Implemented** |
+| `quota_exceeded` | 402 responses | `resource`, `plan_tier` | upgrade triggers | **Implemented** |
 
 **Acceptance:** each event above is either implemented with a test or clearly
 marked TODO in the launch tracker; they must not include source code, tokens,
-passwords, or full emails.
+passwords, or full emails. Implemented server events are allowlisted and
+privacy-tested in `backend/tests/analytics-events.test.ts` (structured log
+line `analytics.event`; no third-party SDK or network call).
 
 ## 4. Launch-day runbook (only after owner approval)
 

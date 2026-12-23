@@ -526,12 +526,6 @@ export function issueCredential(options: IssueOptions): VerifiableCredential {
 // Verification (fail-closed)
 // ---------------------------------------------------------------------------
 
-function isExpired(vc: VerifiableCredential): boolean {
-  if (typeof vc.expirationDate !== "string") return false;
-  const exp = new Date(vc.expirationDate);
-  return Number.isNaN(exp.getTime()) || exp < new Date();
-}
-
 /**
  * Verify a verifiable credential cryptographically.
  * FAIL-CLOSED: valid only when the proof verifies against the issuer DID's

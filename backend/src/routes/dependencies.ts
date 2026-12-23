@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
+import { enforceUsageQuota } from "../middleware/metering.js";
 import { appendScanHistory, hashScanTarget } from "../services/scan-history-store.js";
 import {
   discoverDependencies,
@@ -15,6 +16,7 @@ import {
   SupportedEcosystemsResponseSchema,
 } from "../schemas/dependencies.js";
 import { ErrorResponseSchema } from "../schemas/index.js";
+import { trackAnalytics } from "../services/analytics.js";
 
 /**
  * Dependency discovery routes (Stage 1 — Core Cybersecurity Engine).
@@ -45,7 +47,7 @@ export async function registerDependencyRoutes(app: FastifyInstance): Promise<vo
   }));
 
   app.post("/v1/scan/dependencies", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       tags: ["scanner"],
@@ -77,6 +79,7 @@ export async function registerDependencyRoutes(app: FastifyInstance): Promise<vo
       return { error: `Total manifest payload exceeds ${MAX_DEPENDENCY_BUNDLE_BYTES} byte limit` };
     }
 
+    const startedAt = Date.now();
     let result;
     try {
       result = discoverDependencies({ files, projectName });
@@ -84,6 +87,13 @@ export async function registerDependencyRoutes(app: FastifyInstance): Promise<vo
       reply.code(400);
       return { error: (err as Error).message };
     }
+
+    trackAnalytics(request.log, "dependency_scan_completed", {
+      ecosystems_count: Object.keys(result.summary.byEcosystem ?? {}).length,
+      crypto_dep_count: result.summary.cryptographicDependencies,
+      quantum_vulnerable_count: result.summary.quantumVulnerableCount,
+      duration_ms: Date.now() - startedAt,
+    });
 
     try {
       await appendScanHistory({

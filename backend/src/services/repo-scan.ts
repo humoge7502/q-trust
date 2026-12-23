@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { FastifyBaseLogger } from "fastify";
 import { SCANNER_SERVICE_API_KEY, SCANNER_SERVICE_URL } from "../config.js";
+import { withPythonSlot } from "./python-limiter.js";
 import {
   buildManifest,
   computeFindingsDigest,
@@ -37,6 +38,27 @@ const FETCH_TIMEOUT_MS = 30_000;
 const RESOLVE_TIMEOUT_MS = 15_000;
 const SCAN_TIMEOUT_MS = 60_000;
 const SHA40_RE = /^[0-9a-f]{40}$/;
+
+// QT-12: commit resolution goes through the unauthenticated GitHub API
+// (60 req/h per egress IP) unless GITHUB_TOKEN is configured, and repeated
+// scans of the same ref re-resolve every time. Authenticate when a token is
+// present and cache (owner, repo, ref) -> SHA briefly. A mutable ref cached
+// for <=60 s can only name the commit that was HEAD at resolution time; the
+// archive is still fetched BY that SHA, so the R-1 invariant (never scan a
+// mutable ref) is preserved — the cache only skips a redundant lookup.
+const COMMIT_RESOLVE_CACHE_TTL_MS = 60_000;
+const COMMIT_RESOLVE_CACHE_MAX = 512;
+const commitResolveCache = new Map<string, { sha: string; expiresAt: number }>();
+
+/** Test seam: drop all cached commit resolutions. */
+export function clearGithubCommitResolveCacheForTests(): void {
+  commitResolveCache.clear();
+}
+
+function githubToken(): string | undefined {
+  const token = process.env.GITHUB_TOKEN?.trim() || process.env.QTRUST_GITHUB_TOKEN?.trim();
+  return token ? token : undefined;
+}
 
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
@@ -197,10 +219,13 @@ async function scanArchiveLocally(payload: object): Promise<Record<string, unkno
   try {
     await fsp.writeFile(payloadPath, JSON.stringify(payload), "utf8");
     const pythonBin = process.env.QTRUST_INSPECTOR_PYTHON || "python3";
-    const { stdout } = await execFileAsync(pythonBin, [ARCHIVE_SCAN_SCRIPT, "--payload", payloadPath], {
-      timeout: SCAN_TIMEOUT_MS,
-      maxBuffer: 32 * 1024 * 1024,
-    });
+    // QT-21: share the global Python worker cap with scans/assurance/GPU.
+    const { stdout } = await withPythonSlot(() =>
+      execFileAsync(pythonBin, [ARCHIVE_SCAN_SCRIPT, "--payload", payloadPath], {
+        timeout: SCAN_TIMEOUT_MS,
+        maxBuffer: 32 * 1024 * 1024,
+      }),
+    );
     return JSON.parse(stdout) as Record<string, unknown>;
   } catch (err) {
     throw scanFailureFrom(err) ?? new RepoScanError("local archive scanner unavailable", 503);
@@ -269,13 +294,21 @@ export async function resolveGithubCommit(
   fetchFn: typeof fetch = fetch,
 ): Promise<string> {
   const wanted = ref ?? "HEAD";
+  const cacheKey = `${owner}/${repo}@${wanted}`;
+  const cached = commitResolveCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.sha;
   let response: Response;
   try {
+    const token = githubToken();
     response = await fetchFn(
       `https://${GITHUB_API_HOST}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${wanted.split("/").map(encodeURIComponent).join("/")}`,
       {
         signal: AbortSignal.timeout(RESOLVE_TIMEOUT_MS),
-        headers: { accept: "application/vnd.github+json", "user-agent": "qtrust-repo-scan/1.0" },
+        headers: {
+          accept: "application/vnd.github+json",
+          "user-agent": "qtrust-repo-scan/1.0",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
       },
     );
   } catch {
@@ -296,6 +329,11 @@ export async function resolveGithubCommit(
   if (SHA40_RE.test(wanted) && body.sha !== wanted) {
     throw new RepoScanError("resolved commit does not match the requested SHA", 502);
   }
+  if (commitResolveCache.size >= COMMIT_RESOLVE_CACHE_MAX) {
+    const oldest = commitResolveCache.keys().next().value;
+    if (oldest !== undefined) commitResolveCache.delete(oldest);
+  }
+  commitResolveCache.set(cacheKey, { sha: body.sha, expiresAt: Date.now() + COMMIT_RESOLVE_CACHE_TTL_MS });
   return body.sha;
 }
 

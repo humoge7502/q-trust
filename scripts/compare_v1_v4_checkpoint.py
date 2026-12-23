@@ -26,14 +26,14 @@ from __future__ import annotations
 import json
 import sys
 import time
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from _paths import REPO_ROOT, codebert_checkpoint, dataset_path
+
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-CORPUS_V3 = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets\code_corpus_v3.json")
-V1_CKPT = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-codebert")  # canonical GPU checkpoint
+CORPUS_V3 = dataset_path("code_corpus_v3.json")
+V1_CKPT = codebert_checkpoint()  # canonical GPU checkpoint
 V3_CKPT = REPO_ROOT / "qtrust_ai" / "artifacts" / "crypto_codebert_v3"
 V4_CKPT = REPO_ROOT / "qtrust_ai" / "artifacts" / "crypto_codebert_v4"
 OUT = REPO_ROOT / "qtrust_ai" / "artifacts" / "v1_v3_v4_same_eval.json"

@@ -104,7 +104,23 @@ interface SubscriptionSummary {
     name: string;
     monthlyPriceUsd: number;
     features: string[];
+    purchasable: boolean;
+    purchaseNote: string;
   };
+  catalog: Record<
+    "free" | "pro" | "enterprise",
+    {
+      tier: "free" | "pro" | "enterprise";
+      name: string;
+      monthlyPriceUsd: number;
+      annualPriceUsd: number;
+      features: string[];
+      purchasable: boolean;
+      purchaseNote: string;
+    }
+  >;
+  providerConfigured: boolean;
+  pricingApproved: boolean;
   usage: Record<string, { used: number; limit: number; remaining: number }>;
 }
 
@@ -990,29 +1006,48 @@ export function EnterpriseDashboard() {
       {activeTab === "billing" && billing && (
         <div className="mt-6 space-y-6">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            {(["free", "pro", "enterprise"] as const).map((tier) => (
-              <div
-                key={tier}
-                className={`rounded-xl border p-5 ${
-                  billing.subscription.planTier === tier
-                    ? "border-quantum bg-night-primary-surface/20"
-                    : "border-night-edge bg-night/80"
-                }`}
-              >
-                <p className="text-xs font-semibold uppercase text-quantum-soft">{tier}</p>
-                <p className="mt-1 text-2xl font-bold text-white">
-                  {tier === "free" ? "$0/mo" : tier === "pro" ? "$299/mo" : "$1,499/mo"}
-                </p>
-                <button
-                  type="button"
-                  disabled={busy || billing.subscription.planTier === tier}
-                  onClick={() => handleUpgradePlan(tier)}
-                  className="mt-4 w-full rounded-lg bg-quantum py-2 text-xs font-semibold text-night disabled:bg-night-edge disabled:text-night-ink-soft"
+            {(["free", "pro", "enterprise"] as const).map((tier) => {
+              const entry = billing.catalog?.[tier];
+              const price = entry?.monthlyPriceUsd ?? 0;
+              const canBuy = billing.subscription.planTier === tier || Boolean(entry?.purchasable);
+              return (
+                <div
+                  key={tier}
+                  className={`rounded-xl border p-5 ${
+                    billing.subscription.planTier === tier
+                      ? "border-quantum bg-night-primary-surface/20"
+                      : "border-night-edge bg-night/80"
+                  }`}
                 >
-                  {billing.subscription.planTier === tier ? "Current Plan" : `Switch to ${tier}`}
-                </button>
-              </div>
-            ))}
+                  <p className="text-xs font-semibold uppercase text-quantum-soft">
+                    {entry?.name ?? tier}
+                  </p>
+                  <p className="mt-1 text-2xl font-bold text-white">
+                    {price === 0 ? "$0/mo" : `$${price.toLocaleString("en-US")}/mo`}
+                  </p>
+                  {entry && !entry.purchasable && (
+                    <p className="mt-1 text-[11px] font-medium uppercase tracking-wide text-night-ink-soft">
+                      Indicative only — not purchasable
+                    </p>
+                  )}
+                  {entry?.purchaseNote && (
+                    <p className="mt-2 text-xs text-night-ink-soft">{entry.purchaseNote}</p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy || billing.subscription.planTier === tier || !canBuy}
+                    onClick={() => handleUpgradePlan(tier)}
+                    className="mt-4 w-full rounded-lg bg-quantum py-2 text-xs font-semibold text-night disabled:bg-night-edge disabled:text-night-ink-soft"
+                  >
+                    {billing.subscription.planTier === tier
+                      ? "Current Plan"
+                      : entry?.purchasable
+                        ? `Switch to ${tier}`
+                        : "Unavailable"}
+                  </button>
+                </div>
+              );
+            })}
           </div>
 
           <div className="rounded-xl border border-night-edge bg-night/80 p-5">

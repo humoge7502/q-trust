@@ -21,7 +21,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-DATASETS = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets")
+from _paths import datasets_dir
+
+DATASETS = datasets_dir()
 CORPUS_V4 = DATASETS / "code_corpus_v4.json"
 CORPUS_V5 = DATASETS / "code_corpus_v5.json"
 

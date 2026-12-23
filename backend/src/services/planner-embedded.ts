@@ -446,7 +446,7 @@ function isoDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-export function estimateMigrateDays(algorithm: string, keySize: number): number {
+export function estimateMigrateDays(algorithm: string, _keySize: number): number {
   const fam = algorithm.includes("-") ? algorithm.split("-")[0]! : algorithm;
   for (const [name, profile] of Object.entries(ALGORITHM_PROFILES)) {
     if (

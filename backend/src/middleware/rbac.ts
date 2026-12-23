@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import {
-  verifyAccessToken,
+  verifyAccessTokenShared,
   type AccessTokenClaims,
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
@@ -83,7 +83,7 @@ export async function requireEnterpriseAuth(
     return reply.code(401).send({ error: "Missing or invalid Authorization Bearer token" });
   }
   const token = auth.slice("Bearer ".length).trim();
-  const claims = verifyAccessToken(token);
+  const claims = await verifyAccessTokenShared(token);
   if (!claims) {
     return reply.code(401).send({ error: "Invalid or expired access token" });
   }

@@ -1,7 +1,11 @@
-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool as pgPool } from "./indexer.js";
 import type { EnterpriseRole } from "./enterprise-auth.js";
+import {
+  hydrateNormalizedState,
+  syncNormalizedState,
+} from "./tenant-normalized-store.js";
 
 /**
  * Stage 4, 5 & 6 — Multi-Tenant Enterprise Data Store.
@@ -32,6 +36,23 @@ export interface UserRecord {
   email: string;
   fullName: string;
   passwordHash: string;
+  /** CTO-J: false until the emailed verification token is redeemed. */
+  emailVerified?: boolean;
+  emailVerifiedAt?: string | null;
+  createdAt: string;
+}
+
+export interface RefreshTokenRecord {
+  id: string;
+  userId: string;
+  orgId: string;
+  /** SHA-256 hex of the opaque refresh token; the raw token is never stored. */
+  tokenHash: string;
+  /** Rotation family: reuse of a rotated token revokes the whole family. */
+  familyId: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  replacedBy: string | null;
   createdAt: string;
 }
 
@@ -121,6 +142,48 @@ export interface UsageRecord {
   recordedAt: string;
 }
 
+/**
+ * Minimal pool/client contract the snapshot persistence code needs. The real
+ * `pg.Pool` satisfies it; tests inject an in-memory fake to exercise the
+ * optimistic-lock and advisory-lock paths without a live database.
+ */
+export interface TenantPersistenceResult {
+  rows: Array<Record<string, unknown>>;
+  rowCount: number | null;
+}
+
+export interface TenantPersistenceClient {
+  query(text: string, params?: unknown[]): Promise<TenantPersistenceResult>;
+  release(): void;
+}
+
+export interface TenantPersistencePool {
+  query(text: string, params?: unknown[]): Promise<TenantPersistenceResult>;
+  connect(): Promise<TenantPersistenceClient>;
+}
+
+/**
+ * Raised when a flush would overwrite a snapshot written by another process
+ * (or another instance of this process). The in-memory state is stale; the
+ * writer must rehydrate before retrying instead of clobbering newer state.
+ */
+export class TenantPersistenceConflictError extends Error {
+  readonly code = "TENANT_PERSISTENCE_CONFLICT";
+  constructor(
+    readonly expectedVersion: number,
+    readonly actualVersion: number,
+  ) {
+    super(
+      `Tenant snapshot conflict: expected version ${expectedVersion}, found ${actualVersion}. ` +
+        "Another writer persisted newer state; rehydrate before retrying.",
+    );
+    this.name = "TenantPersistenceConflictError";
+  }
+}
+
+/** Fixed bigint key for the snapshot advisory lock ("QTRUSTTS" in ASCII-ish form). */
+const TENANT_SNAPSHOT_LOCK_KEY = "72727074737473";
+
 /** Execute a PostgreSQL transaction scoped to a single tenant via RLS. */
 export async function withTenantTransaction<T>(
   orgId: string,
@@ -203,6 +266,8 @@ export interface TenantStoreSnapshot {
   auditLogsByOrg: Record<string, EnterpriseAuditLogRecord[]>;
   subscriptionsByOrg: Record<string, SubscriptionRecord>;
   usageRecords: UsageRecord[];
+  /** CTO-J: optional so snapshots written before refresh tokens still load. */
+  refreshTokens?: RefreshTokenRecord[];
   securityEvents: Array<{
     id: string;
     orgId: string;
@@ -224,6 +289,7 @@ export class TenantStore {
   private auditLogsByOrg = new Map<string, EnterpriseAuditLogRecord[]>();
   private subscriptionsByOrg = new Map<string, SubscriptionRecord>();
   private usageRecords: UsageRecord[] = [];
+  private refreshTokens = new Map<string, RefreshTokenRecord>();
   private securityEvents: Array<{
     id: string;
     orgId: string;
@@ -244,12 +310,26 @@ export class TenantStore {
     this.auditLogsByOrg.clear();
     this.subscriptionsByOrg.clear();
     this.usageRecords = [];
+    this.refreshTokens.clear();
     this.securityEvents = [];
     this.lastPersistedHash = "";
+    this.persistedVersion = 0;
   }
 
   private lastPersistedHash = "";
   private flushInFlight: Promise<void> | null = null;
+  /** Snapshot row version last observed from (or written to) PostgreSQL. */
+  private persistedVersion = 0;
+  private readonly injectedPool: TenantPersistencePool | null | undefined;
+
+  /**
+   * @param options.pool Explicit pool injection for deterministic tests. When
+   *   set, the ambient-DB guards are bypassed because the caller supplied the
+   *   pool; `undefined` keeps the production/ambient resolution path.
+   */
+  constructor(options: { pool?: TenantPersistencePool | null } = {}) {
+    this.injectedPool = options.pool;
+  }
 
   /** Serialize the full store state (for durable snapshots / round-trip tests). */
   exportState(): TenantStoreSnapshot {
@@ -264,6 +344,7 @@ export class TenantStore {
       auditLogsByOrg: Object.fromEntries(this.auditLogsByOrg),
       subscriptionsByOrg: Object.fromEntries(this.subscriptionsByOrg),
       usageRecords: [...this.usageRecords],
+      refreshTokens: Array.from(this.refreshTokens.values()),
       securityEvents: [...this.securityEvents],
     };
   }
@@ -288,6 +369,7 @@ export class TenantStore {
       this.subscriptionsByOrg.set(orgId, sub);
     }
     this.usageRecords = [...(state.usageRecords ?? [])];
+    for (const t of state.refreshTokens ?? []) this.refreshTokens.set(t.id, t);
     this.securityEvents = [...(state.securityEvents ?? [])];
   }
 
@@ -295,31 +377,82 @@ export class TenantStore {
    * Load the persisted singleton snapshot when PostgreSQL is configured.
    * Returns true when state was hydrated. No-op without a database.
    */
-  private persistenceEnabled(): boolean {
+  private persistencePool(): TenantPersistencePool | null {
+    // Explicit injection (tests) never touches the ambient Postgres pool.
+    if (this.injectedPool !== undefined) return this.injectedPool;
     // D-01: unit tests run with NODE_ENV=test/VITEST and must never hydrate
     // from or flush to an ambient Postgres instance (test fixtures previously
     // leaked into tenant_state_snapshots and made the suite non-deterministic).
-    if (process.env.NODE_ENV === "test" || process.env.VITEST) return false;
-    if (process.env.QTRUST_TENANT_PERSISTENCE === "0") return false;
-    if (!pgPool) return false;
-    if (process.env.QTRUST_TENANT_PERSISTENCE === "1") return true;
-    return process.env.NODE_ENV === "production";
+    if (process.env.NODE_ENV === "test" || process.env.VITEST) return null;
+    if (process.env.QTRUST_TENANT_PERSISTENCE === "0") return null;
+    if (!pgPool) return null;
+    if (process.env.QTRUST_TENANT_PERSISTENCE === "1") {
+      return pgPool as unknown as TenantPersistencePool;
+    }
+    return process.env.NODE_ENV === "production"
+      ? (pgPool as unknown as TenantPersistencePool)
+      : null;
+  }
+
+  /** Whether durable Postgres snapshot persistence is active (test seam). */
+  persistenceEnabled(): boolean {
+    return this.persistencePool() !== null;
   }
 
   async hydrateFromPostgres(): Promise<boolean> {
-    if (!this.persistenceEnabled()) return false;
-    const pool = pgPool;
+    const pool = this.persistencePool();
     if (!pool) return false;
     await pool.query(
       "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
     );
-    const res = await pool.query(
-      "SELECT state FROM tenant_state_snapshots WHERE scope = 'singleton'",
+    // D-02: snapshot rows carry a monotonically increasing version so a
+    // writer that started from an older snapshot fails loudly instead of
+    // overwriting newer state. Existing deployments get the column in place.
+    await pool.query(
+      "ALTER TABLE tenant_state_snapshots ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0",
     );
-    if (!res.rowCount) return false;
-    const state = res.rows[0].state as TenantStoreSnapshot;
-    this.importState(state);
-    this.lastPersistedHash = createHash("sha256").update(JSON.stringify(state)).digest("hex");
+    const res = await pool.query(
+      "SELECT state, version FROM tenant_state_snapshots WHERE scope = 'singleton'",
+    );
+    const snapshotState = res.rowCount
+      ? (res.rows[0].state as TenantStoreSnapshot)
+      : null;
+    const version = res.rowCount ? Number(res.rows[0].version ?? 0) : 0;
+
+    // F-06: prefer the normalized per-table RLS state when it holds data.
+    // The snapshot row stays authoritative for legacy/back-compat and extra
+    // stores not yet normalized (security events), and holds the row version
+    // used for D-02 conflict detection.
+    let normalized: TenantStoreSnapshot | null = null;
+    try {
+      normalized = await hydrateNormalizedState(pool);
+    } catch {
+      normalized = null;
+    }
+    if (normalized) {
+      if (snapshotState) {
+        normalized.securityEvents = [...(snapshotState.securityEvents ?? [])];
+        if (!normalized.refreshTokens?.length && snapshotState.refreshTokens?.length) {
+          normalized.refreshTokens = [...snapshotState.refreshTokens];
+        }
+      }
+      this.importState(normalized);
+      this.persistedVersion = Number.isFinite(version) ? version : 0;
+      this.lastPersistedHash = createHash("sha256")
+        .update(JSON.stringify(normalized))
+        .digest("hex");
+      return true;
+    }
+
+    if (!snapshotState) {
+      this.persistedVersion = 0;
+      return false;
+    }
+    this.importState(snapshotState);
+    this.persistedVersion = Number.isFinite(version) ? version : 0;
+    this.lastPersistedHash = createHash("sha256")
+      .update(JSON.stringify(snapshotState))
+      .digest("hex");
     return true;
   }
 
@@ -327,10 +460,15 @@ export class TenantStore {
    * Persist the current state to PostgreSQL when it changed. No-op without a
    * database. Called from the server's onSend/onClose hooks so a response is
    * only sent after the state change is durable.
+   *
+   * D-02 concurrency control: each flush runs in one transaction holding a
+   * transaction-scoped advisory lock, checks that the row version still
+   * matches the version this store last hydrated/wrote, and only then bumps
+   * the version. A stale writer gets TenantPersistenceConflictError and the
+   * newer snapshot is left untouched.
    */
   async flush(): Promise<void> {
-    if (!this.persistenceEnabled()) return;
-    const pool = pgPool;
+    const pool = this.persistencePool();
     if (!pool) return;
     if (this.flushInFlight) {
       try {
@@ -347,15 +485,54 @@ export class TenantStore {
     const hash = createHash("sha256").update(json).digest("hex");
     if (hash === this.lastPersistedHash) return;
     this.flushInFlight = (async () => {
-      await pool.query(
-        "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-      );
-      await pool.query(
-        "INSERT INTO tenant_state_snapshots (scope, state, updated_at) VALUES ('singleton', $1::jsonb, now()) " +
-          "ON CONFLICT (scope) DO UPDATE SET state = EXCLUDED.state, updated_at = now()",
-        [json],
-      );
-      this.lastPersistedHash = hash;
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+          TENANT_SNAPSHOT_LOCK_KEY,
+        ]);
+        await client.query(
+          "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+        );
+        await client.query(
+          "ALTER TABLE tenant_state_snapshots ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0",
+        );
+        const existing = await client.query(
+          "SELECT version FROM tenant_state_snapshots WHERE scope = 'singleton' FOR UPDATE",
+        );
+        const actualVersion = existing.rowCount ? Number(existing.rows[0].version ?? 0) : 0;
+        if (actualVersion !== this.persistedVersion) {
+          throw new TenantPersistenceConflictError(this.persistedVersion, actualVersion);
+        }
+        const next = existing.rowCount
+          ? await client.query(
+              "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1, updated_at = now() " +
+                "WHERE scope = 'singleton' RETURNING version",
+              [json],
+            )
+          : await client.query(
+              "INSERT INTO tenant_state_snapshots (scope, state, version, updated_at) " +
+                "VALUES ('singleton', $1::jsonb, 1, now()) RETURNING version",
+              [json],
+            );
+        // F-06: keep normalized RLS tables consistent in the same transaction.
+        await syncNormalizedState(
+          client as unknown as TenantPersistenceClient,
+          this.exportState(),
+        );
+        await client.query("COMMIT");
+        this.persistedVersion = Number(next.rows[0]?.version ?? this.persistedVersion + 1);
+        this.lastPersistedHash = hash;
+      } catch (err) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // connection may already be gone; surface the original error
+        }
+        throw err;
+      } finally {
+        client.release();
+      }
     })();
     try {
       await this.flushInFlight;
@@ -521,6 +698,29 @@ export class TenantStore {
     };
     this.apiKeys.set(record.id, record);
     return { record, plaintextKey };
+  }
+
+  /**
+   * Find the tenant API-key record whose stored digest matches the presented
+   * plaintext key. The lookup hashes with the same server-side pepper used at
+   * creation and compares every stored digest in constant time, so a probe
+   * cannot learn a matching prefix/index from timing. Returns revoked records
+   * too; callers decide how to refuse them (and must refuse them).
+   */
+  lookupTenantApiKey(plaintextKey: string): TenantApiKeyRecord | null {
+    if (!plaintextKey) return null;
+    // API keys are 256-bit random secrets, not user passwords; the keyed
+    // digest here is the same lookup digest created in createTenantApiKey.
+    // codeql[js/insufficient-password-hash]
+    const presented = createHmac("sha256", tenantKeyPepper()).update(plaintextKey).digest();
+    let found: TenantApiKeyRecord | null = null;
+    for (const record of this.apiKeys.values()) {
+      const stored = Buffer.from(record.keyHash, "hex");
+      if (stored.length === presented.length && timingSafeEqual(stored, presented)) {
+        found = record;
+      }
+    }
+    return found;
   }
 
   listTenantApiKeys(orgId: string): TenantApiKeyRecord[] {
@@ -777,6 +977,15 @@ export class TenantStore {
     return this.subscriptionsByOrg.get(orgId) ?? null;
   }
 
+  /** F-12: map a payment-provider customer id back to its organisation. */
+  getOrgIdByProviderCustomerId(providerCustomerId: string): string | null {
+    if (!providerCustomerId) return null;
+    for (const sub of this.subscriptionsByOrg.values()) {
+      if (sub.providerCustomerId === providerCustomerId) return sub.orgId;
+    }
+    return null;
+  }
+
   upsertSubscription(
     orgId: string,
     patch: Partial<
@@ -841,6 +1050,90 @@ export class TenantStore {
       }
     }
     return totals;
+  }
+
+  // ---- CTO-J: Refresh tokens & email verification ----
+
+  createRefreshToken(params: {
+    userId: string;
+    orgId: string;
+    tokenHash: string;
+    familyId?: string;
+    expiresAt: string;
+  }): RefreshTokenRecord {
+    const rec: RefreshTokenRecord = {
+      id: randomUUID(),
+      userId: params.userId,
+      orgId: params.orgId,
+      tokenHash: params.tokenHash,
+      familyId: params.familyId ?? randomUUID(),
+      expiresAt: params.expiresAt,
+      revokedAt: null,
+      replacedBy: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.refreshTokens.set(rec.id, rec);
+    return rec;
+  }
+
+  getRefreshTokenByHash(tokenHash: string): RefreshTokenRecord | null {
+    for (const rec of this.refreshTokens.values()) {
+      if (rec.tokenHash === tokenHash) return rec;
+    }
+    return null;
+  }
+
+  getRefreshTokenById(id: string): RefreshTokenRecord | null {
+    return this.refreshTokens.get(id) ?? null;
+  }
+
+  /** Mark a rotated token as consumed; retains replacedBy for reuse detection. */
+  markRefreshTokenRotated(id: string, replacedById: string): void {
+    const rec = this.refreshTokens.get(id);
+    if (!rec) return;
+    rec.replacedBy = replacedById;
+    rec.revokedAt = new Date().toISOString();
+  }
+
+  revokeRefreshToken(id: string): boolean {
+    const rec = this.refreshTokens.get(id);
+    if (!rec) return false;
+    rec.revokedAt = rec.revokedAt ?? new Date().toISOString();
+    return true;
+  }
+
+  /** Revoke every token in a rotation family (reuse detection / logout). */
+  revokeRefreshTokenFamily(familyId: string): number {
+    const now = new Date().toISOString();
+    let count = 0;
+    for (const rec of this.refreshTokens.values()) {
+      if (rec.familyId === familyId && !rec.revokedAt) {
+        rec.revokedAt = now;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  revokeAllRefreshTokensForUser(userId: string): number {
+    const now = new Date().toISOString();
+    let count = 0;
+    for (const rec of this.refreshTokens.values()) {
+      if (rec.userId === userId && !rec.revokedAt) {
+        rec.revokedAt = now;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  markUserEmailVerified(userId: string): boolean {
+    const user = this.users.get(userId);
+    if (!user) return false;
+    if (user.emailVerified) return true;
+    user.emailVerified = true;
+    user.emailVerifiedAt = new Date().toISOString();
+    return true;
   }
 
   // ---- Security Monitoring Events ----

@@ -2,11 +2,18 @@ import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
   hashPassword,
-  revokeAccessToken,
+  revokeAccessTokenShared,
   signAccessToken,
+  signEmailVerificationToken,
+  verifyEmailVerificationToken,
   verifyPassword,
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
+import {
+  issueRefreshToken,
+  revokeRefreshToken,
+  rotateRefreshToken,
+} from "../services/refresh-tokens.js";
 import {
   requireEnterpriseAuth,
   requirePermission,
@@ -15,6 +22,7 @@ import { tenantStore } from "../services/tenant-store.js";
 import { checkResourceQuota, onboardEnterpriseCustomer } from "../services/billing.js";
 import { evaluatePostQuantumReadiness } from "../services/pqc-readiness.js";
 import { kmsManager } from "../services/kms-provider.js";
+import { trackAnalytics } from "../services/analytics.js";
 
 /**
  * Stages 4 & 5 — Enterprise Multi-Tenant API Routes.
@@ -74,6 +82,10 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         password: body.password,
         planTier: "free",
       });
+      trackAnalytics(request.log, "workspace_created", {
+        plan_tier: "free",
+        has_initial_project: true,
+      });
       return reply.code(201).send(result);
     },
   );
@@ -94,12 +106,15 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const body = request.body as { email: string; password: string };
       const user = tenantStore.getUserByEmail(body.email);
       if (!user || !verifyPassword(body.password, user.passwordHash)) {
+        trackAnalytics(request.log, "login_failed", { reason: "invalid_credentials" });
         return reply.code(401).send({ error: "Invalid email or password" });
       }
       const membership = tenantStore.getMembershipForUser(user.id);
       if (!membership) {
+        trackAnalytics(request.log, "login_failed", { reason: "no_membership" });
         return reply.code(403).send({ error: "User has no active organization membership" });
       }
+      trackAnalytics(request.log, "login_succeeded", { role: membership.role });
       const org = tenantStore.getOrganization(membership.orgId);
       const auth = signAccessToken({
         userId: user.id,
@@ -107,6 +122,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         orgId: membership.orgId,
         role: membership.role,
       });
+      const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
       tenantStore.appendAuditLog({
         orgId: membership.orgId,
         actorUserId: user.id,
@@ -118,8 +134,60 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       return reply.code(200).send({
         accessToken: auth.token,
         expiresAt: auth.expiresAt,
+        refreshToken: refresh.refreshToken,
+        refreshTokenExpiresAt: refresh.refreshTokenExpiresAt,
+        emailVerified: user.emailVerified === true,
         user: { id: user.id, email: user.email, fullName: user.fullName, role: membership.role },
         organization: org,
+      });
+    },
+  );
+
+  // ---- Auth: Refresh (rotating refresh tokens, reuse detection) ----
+  server.post(
+    "/v1/enterprise/auth/refresh",
+    {
+      config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+      schema: {
+        body: Type.Object({
+          refreshToken: Type.String({ minLength: 16, maxLength: 512 }),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const body = request.body as { refreshToken: string };
+      const rotated = rotateRefreshToken(body.refreshToken);
+      if (!rotated.ok) {
+        return reply.code(401).send({
+          error: "Invalid, expired, or revoked refresh token",
+          code: `refresh_${rotated.reason}`,
+        });
+      }
+      const user = tenantStore.getUserById(rotated.userId);
+      const membership = tenantStore.getMembershipForUser(rotated.userId, rotated.orgId);
+      if (!user || !membership) {
+        return reply.code(401).send({ error: "Account no longer active", code: "refresh_inactive" });
+      }
+      const auth = signAccessToken({
+        userId: user.id,
+        email: user.email,
+        orgId: membership.orgId,
+        role: membership.role,
+      });
+      tenantStore.appendAuditLog({
+        orgId: membership.orgId,
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: "auth.refreshed",
+        resourceType: "session",
+        resourceId: rotated.refresh.familyId,
+      });
+      return reply.code(200).send({
+        accessToken: auth.token,
+        expiresAt: auth.expiresAt,
+        refreshToken: rotated.refresh.refreshToken,
+        refreshTokenExpiresAt: rotated.refresh.refreshTokenExpiresAt,
+        user: { id: user.id, email: user.email, fullName: user.fullName, role: membership.role },
       });
     },
   );
@@ -130,7 +198,16 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     { preHandler: requireEnterpriseAuth },
     async (request, reply) => {
       const claims = request.enterpriseUser!;
-      revokeAccessToken(claims.jti, claims.exp);
+      const revoked = await revokeAccessTokenShared(claims.jti, claims.exp);
+      if (!revoked) {
+        return reply.code(503).send({
+          error: "Session revocation store unavailable",
+          code: "session_revocation_unavailable",
+        });
+      }
+      const body = (request.body ?? {}) as { refreshToken?: string };
+      const refreshRevoked =
+        typeof body.refreshToken === "string" ? revokeRefreshToken(body.refreshToken) : false;
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
         actorUserId: claims.sub,
@@ -139,7 +216,102 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         resourceType: "session",
         resourceId: claims.jti,
       });
-      return reply.code(200).send({ revoked: true });
+      return reply.code(200).send({ revoked: true, refreshRevoked });
+    },
+  );
+
+  // ---- Auth: Email verification (CTO-J) ----
+  server.post(
+    "/v1/enterprise/auth/email/verification-token",
+    {
+      preHandler: requireEnterpriseAuth,
+      config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+    },
+    async (request, reply) => {
+      const claims = request.enterpriseUser!;
+      const user = tenantStore.getUserById(claims.sub);
+      if (!user) return reply.code(404).send({ error: "User not found" });
+      if (user.emailVerified) {
+        return reply.code(200).send({ emailVerified: true, alreadyVerified: true });
+      }
+      const issued = signEmailVerificationToken({ userId: user.id, email: user.email });
+      // Delivery is honest: if no mail/webhook provider is configured we do
+      // not pretend an email was sent. Non-production responses may carry the
+      // token so local flows/tests can complete verification.
+      const webhookUrl = process.env.QTRUST_EMAIL_WEBHOOK_URL?.trim();
+      let delivered = false;
+      if (webhookUrl) {
+        try {
+          const res = await fetch(webhookUrl, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(process.env.QTRUST_EMAIL_WEBHOOK_TOKEN
+                ? { authorization: `Bearer ${process.env.QTRUST_EMAIL_WEBHOOK_TOKEN}` }
+                : {}),
+            },
+            body: JSON.stringify({
+              to: user.email,
+              token: issued.token,
+              expiresAt: issued.expiresAt,
+              purpose: "email-verification",
+            }),
+            signal: AbortSignal.timeout(5000),
+          });
+          delivered = res.ok;
+        } catch {
+          delivered = false;
+        }
+      }
+      return reply.code(200).send({
+        emailVerified: false,
+        delivered,
+        providerConfigured: Boolean(webhookUrl),
+        expiresAt: issued.expiresAt,
+        ...(process.env.NODE_ENV !== "production" ? { token: issued.token } : {}),
+      });
+    },
+  );
+
+  server.post(
+    "/v1/enterprise/auth/email/verify",
+    {
+      config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+      schema: {
+        body: Type.Object({
+          token: Type.String({ minLength: 10, maxLength: 2048 }),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const { token } = request.body as { token: string };
+      const payload = verifyEmailVerificationToken(token);
+      if (!payload) {
+        return reply.code(400).send({
+          error: "Invalid or expired email verification token",
+          code: "email_verification_invalid",
+        });
+      }
+      const user = tenantStore.getUserById(payload.sub);
+      if (!user || user.email !== payload.email) {
+        return reply.code(400).send({
+          error: "Verification token does not match a user",
+          code: "email_verification_invalid",
+        });
+      }
+      tenantStore.markUserEmailVerified(user.id);
+      const membership = tenantStore.getMembershipForUser(user.id);
+      if (membership) {
+        tenantStore.appendAuditLog({
+          orgId: membership.orgId,
+          actorUserId: user.id,
+          actorEmail: user.email,
+          action: "auth.email_verified",
+          resourceType: "user",
+          resourceId: user.id,
+        });
+      }
+      return reply.code(200).send({ verified: true, email: user.email });
     },
   );
 
@@ -155,7 +327,13 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         return reply.code(404).send({ error: "Account or organization not found" });
       }
       return reply.code(200).send({
-        user: { id: user.id, email: user.email, fullName: user.fullName, role: claims.role },
+        user: {
+          id: user.id,
+          email: user.email,
+          fullName: user.fullName,
+          role: claims.role,
+          emailVerified: user.emailVerified === true,
+        },
         organization: org,
       });
     },
@@ -627,10 +805,14 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
   server.get(
     "/v1/enterprise/kms/status",
     { preHandler: requirePermission("kms:sign") },
-    async (_request, reply) => {
+    async (request, reply) => {
+      const claims = request.enterpriseUser!;
       return reply.code(200).send({
         provider: process.env.QTRUST_KMS_PROVIDER ?? "local-envelope-hybrid-pqc",
-        keys: kmsManager.listKeys(),
+        // F-11: tenants see only their own per-tenant ring.
+        scope: "per-tenant",
+        orgId: claims.orgId,
+        keys: kmsManager.listKeysForOrg(claims.orgId),
       });
     },
   );
@@ -648,7 +830,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     async (request, reply) => {
       const claims = request.enterpriseUser!;
       const { payload } = request.body as { payload: string };
-      const signature = kmsManager.signHybrid(payload);
+      const signature = kmsManager.signHybridForOrg(claims.orgId, payload);
       tenantStore.recordUsage(claims.orgId, "kms_signs", 1);
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
@@ -687,11 +869,16 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       },
     },
     async (request, reply) => {
+      const claims = request.enterpriseUser!;
       const { payload, signature } = request.body as {
         payload: string;
         signature: Parameters<typeof kmsManager.verifyHybrid>[1];
       };
-      const result = kmsManager.verifyHybrid(payload, signature);
+      const result = kmsManager.verifyHybridForOrg(claims.orgId, payload, signature);
+      trackAnalytics(request.log, "kms_sign_verified", {
+        valid: result.valid,
+        key_known: result.keyKnown,
+      });
       return reply.code(200).send(result);
     },
   );
@@ -701,7 +888,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     { preHandler: requirePermission("kms:rotate") },
     async (request, reply) => {
       const claims = request.enterpriseUser!;
-      const newKey = kmsManager.rotateKey();
+      const newKey = kmsManager.rotateKeyForOrg(claims.orgId);
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
         actorUserId: claims.sub,
@@ -716,7 +903,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         category: "kms_rotation",
         message: `KMS master key rotated to ${newKey.keyId} by ${claims.email}`,
       });
-      return reply.code(200).send({ activeKey: newKey, totalKeyVersions: kmsManager.listKeys().length });
+      return reply.code(200).send({ activeKey: newKey, totalKeyVersions: kmsManager.listKeysForOrg(claims.orgId).length });
     },
   );
 
@@ -729,6 +916,10 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const query = request.query as { limit?: string };
       const limit = Number(query.limit) || 100;
       const result = tenantStore.getAuditLogs(claims.orgId, limit);
+      trackAnalytics(request.log, "audit_chain_verified", {
+        verified: result.chainVerified,
+        entry_count: result.totalEntries,
+      });
       return reply.code(200).send(result);
     },
   );
@@ -739,7 +930,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     async (request, reply) => {
       const claims = request.enterpriseUser!;
       const audit = tenantStore.getAuditLogs(claims.orgId, 10);
-      const keys = kmsManager.listKeys();
+      const keys = kmsManager.listKeysForOrg(claims.orgId);
       const activeKey = keys.find((k) => k.status === "active") ?? null;
       return reply.code(200).send({
         status: audit.chainVerified ? "healthy" : "integrity_alert",

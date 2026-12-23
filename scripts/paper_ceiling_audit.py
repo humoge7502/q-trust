@@ -6,9 +6,11 @@ import itertools
 import statistics
 from collections import Counter
 
-DATA = r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets\planner\data"
-ART42 = r"C:\Users\Devesh tiwari\q-trust-projects\q-trust\planner\results\real_cbom_loo_42.json"
-OUT = r"C:\Users\Devesh tiwari\q-trust-projects\q-trust\paper\analysis\ceiling_audit.json"
+from _paths import REPO_ROOT, paper_analysis_dir, planner_data_dir
+
+DATA = planner_data_dir()
+ART42 = REPO_ROOT / "planner" / "results" / "real_cbom_loo_42.json"
+OUT = paper_analysis_dir() / "ceiling_audit.json"
 CRIT = {"low":1,"medium":2,"high":3,"critical":4}
 DEFAULT_KS = {"ECC":256,"ECDSA":256,"ECDH":256,"EDDSA":256,"SHA":256}
 PQC_PREFIX = ("ML-KEM","ML-DSA","SLH-DSA","HQC","FALCON")
@@ -115,8 +117,8 @@ def analyse_cohort(folder, name):
     return rows, aggregate
 
 def main():
-    rows42, agg42 = analyse_cohort(DATA+r"\real_cboms", "42")
-    rows38, agg38 = analyse_cohort(DATA+r"\real_cboms_v2_2026_09_18", "38")
+    rows42, agg42 = analyse_cohort(DATA / "real_cboms", "42")
+    rows38, agg38 = analyse_cohort(DATA / "real_cboms_v2_2026_09_18", "38")
     art=json.load(open(ART42))["fold_metrics"]
     for r in rows42:
         m=art[r["name"]]
@@ -151,7 +153,7 @@ def main():
         folds_38=[{k:r[k] for k in ("name","n","n0","tied","distinct","groups","edges","ceiling",
                                     "key_size_matches_doctrine","n_hosts")} for r in rows38],
     )
-    os.makedirs(os.path.dirname(OUT),exist_ok=True)
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     open(OUT,"w").write(json.dumps(out,indent=2))
     print(json.dumps({k:v for k,v in agg42.items() if k!="size_hist"},indent=1))
     print("--- 38 ---")

@@ -47,6 +47,21 @@ Additional production settings to pin explicitly:
 - `QTRUST_TENANT_PERSISTENCE=1` (default enabled when `NODE_ENV=production`
   and Postgres configured) — snapshot durability only, see `SECURITY_REPORT.md`
   F-06
+- `QTRUST_REDIS_URL` (or `REDIS_URL`, password from `REDIS_PASSWORD`) — shared
+  access-token revocation and billing-webhook replay protection. Production
+  fails closed when configured Redis is unreachable and logs a startup warning
+  if production has no Redis; process-local fallback is dev-only (D-06/D-08)
+- Payment provider (F-12, optional until owner approves paid pricing):
+  `QTRUST_BILLING_PROVIDER=stripe`, `QTRUST_BILLING_PROVIDER_KEY`,
+  `QTRUST_BILLING_PRICING_APPROVED=1`, `QTRUST_STRIPE_WEBHOOK_SECRET` (or the
+  shared `QTRUST_BILLING_WEBHOOK_SECRET`), optional
+  `QTRUST_BILLING_SUCCESS_URL` / `QTRUST_BILLING_CANCEL_URL`. Without these,
+  paid checkout stays `pending_payment` and reports `purchasable: false`
+- Email verification delivery (CTO-J, optional): `QTRUST_EMAIL_WEBHOOK_URL`
+  (+ optional `QTRUST_EMAIL_WEBHOOK_TOKEN`); absent → `delivered: false`,
+  `providerConfigured: false` (no fake success)
+- `QTRUST_TENANT_KEY_PEPPER` (>=16 chars) — HMAC pepper for `qt_ent_` tenant
+  API-key digests; falls back to `QTRUST_JWT_SECRET`
 
 `.env.example` documents secret tiers and placeholders; it contains no real
 secrets. `.gitignore` excludes `.env`, local caches, and build output.
@@ -63,15 +78,20 @@ GitHub-hosted runners are the authoritative environment for checks this Windows
 workstation could not run: Foundry contract tests (`forge` absent here), full
 Python suite with torch/Linux wheels (Windows Application Control blocked a
 sklearn DLL locally; torch absent), and container/staging checks. The factory
-added frontend `vitest` and `python scripts/verify_codebert_eval.py` to
-`ci.yml` (D-09); a dedicated ml-inference test job is still absent. A fresh CI
-run on the final commit was not observed in this session; do not claim green CI
-without checking the workflow run for the pushed commit.
+added frontend `vitest`, `python scripts/verify_codebert_eval.py`, and a
+dedicated `ml-inference` job (installs fastapi/pydantic/pytest/httpx and runs
+`pytest ml-inference/tests/`) to `ci.yml` (D-09). A fresh CI run on the final
+commit was not observed in this session; do not claim green CI without checking
+the workflow run for the pushed commit.
 
 Monitoring hooks already in code: Fastify structured logs + audit plugin
 (`QTRUST_AUDIT_LOG`), Prometheus `/metrics` (`registerMetrics`), Sentry hooks,
 and the compose Prometheus/Alertmanager/Grafana stack. Product analytics events
-are specified in `docs/factory/LAUNCH_CHECKLIST.md` §3; they are not yet wired.
+from `docs/factory/LAUNCH_CHECKLIST.md` §3 are emitted server-side as
+allowlisted structured logs (`services/analytics.ts`) for workspace, auth,
+scan, readiness, AI assist, billing, KMS verify, audit chain, and quota events
+(`analytics-events.test.ts`); `signup_started` (client form) and
+`migration_plan_exported` (no export endpoint) remain marked TODO.
 
 ## 4. Documentation pass (what changed / what remains)
 
@@ -86,16 +106,20 @@ Updated or added in this factory run:
   pending, CTO-L).
 
 Known documentation drift the owner must resolve before launch:
-1. **Pricing:** `BUSINESS_MODEL.md` (assurance-led) vs `PLAN_CATALOG` /
-   `/pricing` ($299/$1,499 seat tiers). Paid tiers are not purchasable and
-   prices are indicative only; do not publish either catalog until owner
-   chooses (`ADR-08`).
-2. **Persistence claims:** docs correctly say snapshot single-writer, but any
-   marketing copy implying per-tenant Postgres RLS at runtime or horizontal
-   scaling must be struck until `ADR-06` option A lands.
-3. **Test counts in `AGENTS.md`:** backend 470/frontend 339 are stale vs
-   current 570/347; update when merging. Contracts/Python expectations remain
-   unverified locally.
+1. **Pricing:** resolved in product (`ADR-08`): `/pricing` assurance-led model
+   is canonical; in-product `PLAN_CATALOG` seat tiers are labelled indicative
+   and not purchasable with unsupported claims removed. Owner must still decide
+   paid subscription prices/enablement before enabling billing.
+2. **Persistence claims:** docs say snapshot + normalized RLS mirror are
+   durable with single-writer semantics; any marketing copy implying per-request
+   Postgres RLS isolation across replicas or horizontal scaling must be struck
+   until `ADR-06` option A lands. Snapshot flushes use an advisory lock +
+   row-version check (D-02) and mirror into normalized RLS tables in the same
+   transaction (F-06: `tenant-normalized-store.ts`, migrations 002/003), but
+   requests still work on the in-memory set flushed at `onSend`.
+3. **Test counts:** `AGENTS.md` is reconciled to current locally verified counts
+   (backend 633 passed/2 skipped, frontend 347). Contracts/Python expectations
+   remain unverified locally.
 4. **HF model identity:** `KRISHNAPURI/q-trust-codebert` is legacy v1 (leaky);
    model of record is `KRISHNAPURI/q-trust-crypto-detector` (v4, ensemble F1
    0.9205 dedup; ML-alone ~0.9047). Do not pair 0.9205 with transformer-only
@@ -109,7 +133,8 @@ Required before any staging/production deploy (owner action):
 - [ ] Owner approves pricing model, merge, and deployment window.
 - [ ] Green CI on final commit (backend/frontend/contracts/Python + security).
 - [ ] Build pinned images, set all required secrets via secret manager, set
-      `QTRUST_CODEBERT_REVISION` SHA + strict ML mode + ONNX hash.
+      `QTRUST_CODEBERT_REVISION` SHA (now required by compose) + strict ML mode
+      (compose sets `QTRUST_ML_ENV=production`, `QTRUST_ML_STRICT=1`) + ONNX hash.
 - [ ] Run compose stack in staging; verify `/health` (API + ml-inference
       `loaded:true`), onboarding, scan, readiness, audit chain, KMS sign/verify.
 - [ ] Verify Postgres migration + RLS with non-superuser app role and snapshot

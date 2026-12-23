@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { encodeAbiParameters, encodeEventTopics, type Abi, type Log } from "viem";
+import { AuditRegistryAbi } from "../src/lib/abis.js";
 
 const SIGNER = "0x1111111111111111111111111111111111111111";
 const AUDIT_REGISTRY = "0x3333333333333333333333333333333333333333";
@@ -68,6 +70,47 @@ function validPayload() {
   };
 }
 
+/**
+ * Build a REAL raw log for AuditPosted — the shape viem's
+ * waitForTransactionReceipt actually returns: { address, topics, data }, with
+ * no eventName and no args. The previous fixture invented { eventName, args },
+ * an object viem never produces, so it passed against a decoder that could
+ * never work on a live chain.
+ */
+function auditPostedLog(): Log {
+  const topics = encodeEventTopics({
+    abi: AuditRegistryAbi as Abi,
+    eventName: "AuditPosted",
+    args: {
+      auditId: AUDIT_ID as `0x${string}`,
+      orgDid: "0x9999999999999999999999999999999999999999",
+      auditorDid: SIGNER,
+    },
+  });
+  const data = encodeAbiParameters(
+    [
+      { name: "result", type: "uint8" },
+      { name: "assetsReviewed", type: "uint256" },
+      { name: "assetsMigrated", type: "uint256" },
+      { name: "reportHash", type: "bytes32" },
+      { name: "reportURI", type: "string" },
+      { name: "timestamp", type: "uint256" },
+    ],
+    [1, 10n, 4n, `0x${"ef".repeat(32)}`, "ipfs://bafyauditreport", 1_700_000_000n],
+  );
+  return {
+    address: AUDIT_REGISTRY,
+    topics,
+    data,
+    blockNumber: 1n,
+    blockHash: `0x${"0b".repeat(32)}`,
+    transactionHash: TX_HASH,
+    transactionIndex: 0,
+    logIndex: 0,
+    removed: false,
+  } as unknown as Log;
+}
+
 describe("relaySignedAudit (EIP-712 gasless audit posting)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -75,7 +118,9 @@ describe("relaySignedAudit (EIP-712 gasless audit posting)", () => {
     signerHasRole = true;
     calls.writeContract.mockResolvedValue(TX_HASH);
     calls.waitForTransactionReceipt.mockResolvedValue({
-      logs: [{ eventName: "AuditPosted", args: { auditId: AUDIT_ID } }],
+      status: "success",
+      transactionHash: TX_HASH,
+      logs: [auditPostedLog()],
     });
   });
 
@@ -146,10 +191,34 @@ describe("relaySignedAudit (EIP-712 gasless audit posting)", () => {
   });
 
   it("returns empty auditId when the receipt has no AuditPosted log", async () => {
-    calls.waitForTransactionReceipt.mockResolvedValue({ logs: [] });
+    calls.waitForTransactionReceipt.mockResolvedValue({
+      status: "success",
+      transactionHash: TX_HASH,
+      logs: [],
+    });
     const result = await relaySignedAudit(validPayload());
     expect(result.auditId).toBe("");
     expect(result.txHash).toBe(TX_HASH);
+  });
+
+  // QT-02: a mined-but-reverted transaction still resolves a receipt. Before
+  // this guard the relay reported success and the caller never learned.
+  it("QT-02: throws instead of reporting success when the tx reverted", async () => {
+    calls.waitForTransactionReceipt.mockResolvedValue({
+      status: "reverted",
+      transactionHash: TX_HASH,
+      logs: [],
+    });
+    await expect(relaySignedAudit(validPayload())).rejects.toThrow(
+      /postAuditSigned transaction reverted on-chain/,
+    );
+  });
+
+  it("QT-02: refuses a receipt with no success status", async () => {
+    calls.waitForTransactionReceipt.mockResolvedValue({ logs: [] });
+    await expect(relaySignedAudit(validPayload())).rejects.toThrow(
+      /no success status/,
+    );
   });
 
   it("audit H-3: rejects signers without AUDITOR_ROLE before broadcasting", async () => {

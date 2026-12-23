@@ -1,4 +1,11 @@
 import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import {
+  configuredSharedRedisUrl,
+  getSharedRedis,
+  isProduction,
+  isSharedRedisReady,
+  warnProcessLocalFallback,
+} from "./shared-redis.js";
 
 /**
  * Stage 4 & 5 — Enterprise User Authentication & Token Service.
@@ -23,10 +30,18 @@ export interface AccessTokenClaims {
 
 const TOKEN_TTL_SECONDS = 8 * 3600; // 8 hours
 
-// Per-token revocation (in-memory; entries expire with the token). Logout and
-// incident response call revokeAccessToken(jti); verification rejects revoked
-// token ids.
+// Per-token revocation. The in-memory map keeps the current process working
+// and is the documented single-instance fallback; when Redis is configured the
+// revocation is also stored there (D-06) so logout survives restarts and is
+// enforced across API replicas.
 const revokedJtis = new Map<string, number>();
+const REVOKED_JTI_PREFIX = "qtrust:enterprise:revoked-jti:";
+
+function revocationTtlSeconds(expSeconds?: number): number {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiresAt = typeof expSeconds === "number" ? expSeconds : nowSec + TOKEN_TTL_SECONDS;
+  return Math.max(1, expiresAt - nowSec);
+}
 
 export function revokeAccessToken(jti: string, expSeconds?: number): void {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -35,6 +50,55 @@ export function revokeAccessToken(jti: string, expSeconds?: number): void {
   for (const [id, exp] of revokedJtis) {
     if (exp <= nowSec) revokedJtis.delete(id);
   }
+}
+
+/**
+ * Revoke a token in the local map and, when configured, in Redis.
+ * Returns false when a configured Redis revocation store is unusable in
+ * production (callers must fail closed instead of claiming success).
+ */
+export async function revokeAccessTokenShared(jti: string, expSeconds?: number): Promise<boolean> {
+  revokeAccessToken(jti, expSeconds);
+  const redis = getSharedRedis();
+  if (isSharedRedisReady(redis)) {
+    try {
+      await redis.set(
+        REVOKED_JTI_PREFIX + jti,
+        "1",
+        "EX",
+        revocationTtlSeconds(expSeconds),
+      );
+      return true;
+    } catch {
+      return !isProduction();
+    }
+  }
+  if (configuredSharedRedisUrl() !== null) {
+    // Redis is configured but not ready yet.
+    return !isProduction();
+  }
+  warnProcessLocalFallback("JWT revocation");
+  return true;
+}
+
+/** Async revocation check including the shared Redis store when configured. */
+export async function isAccessTokenRevokedShared(jti: string): Promise<boolean> {
+  if (isAccessTokenRevoked(jti)) return true;
+  const redis = getSharedRedis();
+  if (isSharedRedisReady(redis)) {
+    try {
+      return (await redis.exists(REVOKED_JTI_PREFIX + jti)) === 1;
+    } catch {
+      // Production fails closed: an unverifiable revocation state must not
+      // let a possibly-revoked token through; dev falls back to the local map.
+      return isProduction();
+    }
+  }
+  if (configuredSharedRedisUrl() !== null && isProduction()) {
+    return true;
+  }
+  warnProcessLocalFallback("JWT revocation");
+  return false;
 }
 
 export function isAccessTokenRevoked(jti: string): boolean {
@@ -137,4 +201,77 @@ export function verifyAccessToken(token: string): AccessTokenClaims | null {
   } catch {
     return null;
   }
+}
+
+// ---- CTO-J: stateless email-verification tokens ----
+
+const EMAIL_VERIFY_TTL_SECONDS = 24 * 3600;
+
+export interface EmailVerificationTokenPayload {
+  sub: string;
+  email: string;
+  exp: number;
+}
+
+function emailVerifySignature(payloadB64: string): string {
+  return createHmac("sha256", jwtSecret())
+    .update(`email-verify.${payloadB64}`)
+    .digest("base64url");
+}
+
+/** Issue a one-day email verification token bound to user id + email. */
+export function signEmailVerificationToken(params: {
+  userId: string;
+  email: string;
+}): { token: string; expiresAt: string } {
+  const now = Math.floor(Date.now() / 1000);
+  const payload: EmailVerificationTokenPayload = {
+    sub: params.userId,
+    email: params.email.trim().toLowerCase(),
+    exp: now + EMAIL_VERIFY_TTL_SECONDS,
+  };
+  const payloadB64 = b64url(JSON.stringify(payload));
+  const sig = emailVerifySignature(payloadB64);
+  return {
+    token: `ev1.${payloadB64}.${sig}`,
+    expiresAt: new Date(payload.exp * 1000).toISOString(),
+  };
+}
+
+/** Verify signature + expiry of an email verification token. */
+export function verifyEmailVerificationToken(
+  token: string,
+): EmailVerificationTokenPayload | null {
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "ev1") return null;
+  const [, payloadB64, sig] = parts;
+  const expected = emailVerifySignature(payloadB64);
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const payload = JSON.parse(
+      Buffer.from(payloadB64, "base64url").toString("utf8"),
+    ) as EmailVerificationTokenPayload;
+    if (typeof payload.sub !== "string" || payload.sub.length === 0) return null;
+    if (typeof payload.email !== "string" || payload.email.length === 0) return null;
+    if (typeof payload.exp !== "number" || payload.exp <= Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verify an access token including the shared revocation store. Used by async
+ * route preHandlers; the sync `verifyAccessToken` remains the pure signature
+ * and local-revocation check.
+ */
+export async function verifyAccessTokenShared(token: string): Promise<AccessTokenClaims | null> {
+  const claims = verifyAccessToken(token);
+  if (!claims) return null;
+  if (await isAccessTokenRevokedShared(claims.jti)) return null;
+  return claims;
 }

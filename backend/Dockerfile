@@ -9,7 +9,13 @@
 # Webhook fan-out is owned by the API indexer process; there is no separate
 # webhook worker entrypoint in this image.
 
-FROM node:20-bookworm-slim AS base
+# Node 22, not 20: undici 8.x — pulled in transitively by Fastify 5 — calls
+# zlib.createZstdDecompress(...).bind(...) at module load, and that API only
+# exists on Node >= 22.15. On Node 20 every process that imports undici dies
+# with `TypeError: Cannot read properties of undefined (reading 'bind')`, which
+# is what failed the CI Frontend Build job. Same Debian release (bookworm), so
+# the apt and venv layers below are unaffected by the bump.
+FROM node:22-bookworm-slim AS base
 WORKDIR /app
 
 # Install tini and curl for signal handling and healthchecks.
@@ -98,7 +104,19 @@ COPY backend/assets/planner/ ./assets/planner/
 # tsc only emits .js; the indexer reads schema.sql at runtime from dist/db.
 COPY backend/src/db/schema.sql ./dist/db/schema.sql
 COPY --from=build /app/package.json ./package.json
-COPY backend/scripts/run_inspector.py backend/scripts/gpu_bridge.py ./scripts/
+# Audit QT-06: run_assurance.py and run_archive_scan.py are resolved at runtime
+# from `new URL("../../scripts/…", import.meta.url)` (i.e. /app/scripts/…) and
+# were never copied, so POST /v1/assurance/report and the local (non-scanner-
+# service) POST /v1/scan/repo returned 503 in the published image. scan_core.py
+# lands beside them because run_archive_scan.py imports it from the script
+# directory; both scripts fall back to the inspector installed in the venv
+# above, since /inspector and /scanner-service do not exist at the image root.
+# The scanner-service/lib/qtrust_inspector stub is deliberately NOT copied — it
+# would shadow the real installed package and break scan_core's imports.
+COPY backend/scripts/run_inspector.py backend/scripts/gpu_bridge.py \
+     backend/scripts/run_assurance.py backend/scripts/run_archive_scan.py \
+     ./scripts/
+COPY scanner-service/lib/scan_core.py ./scripts/scan_core.py
 # Python-side planner utility package (quantum resource estimator) consumed by
 # the GPU bridge's `quantum-estimate` subcommand. The bridge resolves it from a
 # /planner directory at the container root, so it must be copied there.
@@ -108,7 +126,7 @@ RUN chown -R qtrust:qtrust /app
 USER qtrust
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://localhost:3001/v1/health || exit 1
+    CMD curl -fsS http://localhost:3001/ready || exit 1
 
 # tini reaps zombies and forwards signals correctly to Node.
 ENTRYPOINT ["/usr/bin/tini", "--"]

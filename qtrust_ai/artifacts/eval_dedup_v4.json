@@ -1,7 +1,7 @@
 {
   "checkpoint": "qtrust_ai\\artifacts\\crypto_codebert_v4",
   "gate": 0.5,
-  "corpus": "C:\\Users\\Devesh tiwari\\q-trust-projects\\q-trust-datasets\\code_corpus_v4.json",
+  "corpus": "code_corpus_v4.json",
   "split": "pinned digest split of corpus v3 (seed 42), repo-disjoint",
   "duplicates": {
     "raw_records": 2238,

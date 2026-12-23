@@ -65,6 +65,13 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
 
     bytes32 public constant REGISTRAR_ROLE = keccak256("REGISTRAR_ROLE");
 
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
     // ==================== EIP-712 (gasless CBOM registration) ====================
     bytes32 private constant _CBOM_REGISTRATION_TYPEHASH =
         keccak256(
@@ -89,6 +96,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(REGISTRAR_ROLE, msg.sender);
         _cachedChainId = block.chainid;
         _domainSeparator = keccak256(
@@ -167,7 +175,6 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 assetId) {
         address signer = _recoverCBOMSigner(cbomHash, metadataURI, nonce, signature);
-        if (signer == address(0)) revert InvalidSignature();
         // The signature proves intent, not authority: the signer must hold
         // REGISTRAR_ROLE exactly like the direct path requires.
         if (!hasRole(REGISTRAR_ROLE, signer)) revert NotRegistrar(signer);
@@ -258,6 +265,9 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         if (asset.orgDid != msg.sender && !hasRole(DEFAULT_ADMIN_ROLE, msg.sender)) {
             revert NotOwnerOrAdmin(msg.sender);
         }
+        // QT-41: a retired CBOM is immutable history — updating it would
+        // resurrect metadata for an inactive asset.
+        if (!asset.active) revert AssetAlreadyRetired(assetId);
         if (newCbomHash == bytes32(0)) revert InvalidCBOMHash();
         if (bytes(newMetadataURI).length == 0) revert InvalidMetadataURI();
         StringBounds.checkURI(newMetadataURI);
@@ -283,7 +293,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     }
 
     /// @notice Pause all registrations, updates, and retirements
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -339,8 +349,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32[] storage ids = _assetsByOrg[orgDid];
         total = ids.length;
         if (offset >= total || limit == 0) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {
@@ -354,8 +363,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     {
         total = _allAssetIds.length;
         if (offset >= total) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {

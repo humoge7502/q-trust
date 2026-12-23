@@ -28,7 +28,7 @@ export interface AuditEvent {
   durationMs: number;
   ip: string;
   /** `rejected`: a credential was presented and refused. `anonymous`: none was. */
-  auth: "static" | "session" | "rejected" | "anonymous" | "enterprise-jwt";
+  auth: "static" | "session" | "tenant" | "rejected" | "anonymous" | "enterprise-jwt";
   keyFingerprint?: string;
   /** The credential's organisation binding, when it is a tenant key. */
   org?: string;

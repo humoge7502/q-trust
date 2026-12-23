@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.24;
 
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
@@ -208,10 +208,6 @@ contract QTrustGovernance is AccessControl {
     // upgradeToAndCall(proxy, maliciousImpl, "") and swap a registry
     // implementation after the 7-day delay.
     bytes4 private constant _UPGRADE_TO_SELECTOR = 0x3659cfe6; // UUPSUpgradeable.upgradeTo(address) — keccak256("upgradeTo(address)")[:4]; verified via `cast sig` and `eth_utils.keccak`
-    // Audit report cites 0x3659c756 for upgradeTo — no function on openchain or in OZ 5.5 yields that selector
-    // (openchain lookup returns null; `cast sig "upgradeTo(address)"` is 0x3659cfe6 mathematically). Kept for
-    // strict audit compliance / defense-in-depth; blocking both selectors is safest and preserves existing tests.
-    bytes4 private constant _UPGRADE_TO_SELECTOR_AUDIT = 0x3659c756; // audit-claimed upgradeTo selector (no on-chain match)
     // _UPGRADE_TO_AND_CALL_SELECTOR is declared with the upgrade path above
     // (single definition, used by both scheduleUpgrade and the blocklist).
 
@@ -222,7 +218,6 @@ contract QTrustGovernance is AccessControl {
             selector == IAccessControl.revokeRole.selector ||
             selector == IAccessControl.renounceRole.selector ||
             selector == _UPGRADE_TO_SELECTOR ||
-            selector == _UPGRADE_TO_SELECTOR_AUDIT ||
             selector == _UPGRADE_TO_AND_CALL_SELECTOR;
     }
 

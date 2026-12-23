@@ -2,10 +2,10 @@ import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
 import {
   AssuranceInputError,
-  AssuranceUnavailableError,
   MAX_ASSURANCE_FINDINGS,
   runAssurance,
 } from "../services/assurance.js";
+import { PythonSaturatedError } from "../services/python-limiter.js";
 
 const OPS = new Set(["report", "agility", "crqc", "packs"]);
 
@@ -59,6 +59,13 @@ export async function registerAssuranceRoutes(app: FastifyInstance): Promise<voi
     } catch (err) {
       if (err instanceof AssuranceInputError) {
         return reply.status(422).send({ error: err.message, code: "invalid_findings" });
+      }
+      if (err instanceof PythonSaturatedError) {
+        // QT-21: saturated worker pool — explicit backpressure contract.
+        return reply
+          .header("retry-after", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: err.message, code: "assurance_saturated" });
       }
       request.log.error({ err }, "assurance bridge failed");
       return reply.status(503).send({

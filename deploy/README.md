@@ -81,19 +81,24 @@ The script:
 2. checks both balances on Base Sepolia;
 3. runs `forge test` (skip with `-SkipTests`);
 4. deploys the 8 UUPS proxy registries + timelock/governance;
-5. grants the relayer's operational roles (`QTRUST_DEV_GRANTEE`) so hosted
-   writes work immediately, while still renouncing the deployer's admin role;
+5. grants the relayer operational roles through the explicit testnet
+   bootstrap (`QTRUST_TESTNET_GRANTEE` + `QTRUST_TESTNET_GRANTEE_ALLOWLIST` +
+   `QTRUST_TESTNET_BOOTSTRAP=true`, chain 84532 only — QT-01) and grants the
+   emergency pause role (`PAUSER_ROLE`) to `QTRUST_PAUSER_ADDRESS` when set
+   (else the relayer) — QT-11 — while renouncing every deployer role;
 6. writes all proxy addresses and `QTRUST_INDEXER_FROM_BLOCK` into `.env`
    and the four frontend addresses into `frontend/.env.local`.
 
 Logs: `deploy/logs/contracts-deploy.log`,
 `contracts/broadcast/Deploy.s.sol/84532/run-latest.json`.
 
-> Security note: `QTRUST_DEV_GRANTEE` is named "dev" in the contracts, but it
-> is the supported bootstrap mechanism for giving the hosted relayer the
-> operational roles before the 7-day timelock takes over. The deployer keeps
-> no admin role. For a stricter production posture, omit it and submit a
-> governance proposal after deployment (7-day delay).
+> Security note: `QTRUST_DEV_GRANTEE` is local-chain only (31337/1337) and
+> reverts on Base Sepolia. The testnet bootstrap is chain-gated (84532), must
+> be explicitly opted in, and every grantee must appear in
+> `QTRUST_TESTNET_GRANTEE_ALLOWLIST`. The deployer keeps no admin or pauser
+> role. For a stricter production posture, omit the testnet bootstrap and
+> submit a governance proposal after deployment (7-day delay). Guardians hold
+> only `PAUSER_ROLE` (pause without delay); `unpause()` stays timelocked.
 
 ## 3. Deploy the backend + planner to Render
 

@@ -15,9 +15,8 @@ process.env.QTRUST_SCANNER_SERVICE_URL = "https://scanner.example/";
 process.env.QTRUST_SCANNER_API_KEY = "scanner-service-key";
 process.env.QTRUST_DATA_DIR = process.env.TEMP || "/tmp";
 
-const { parseGithubRepo, normalizeGithubRef, RepoScanError } = await import(
-  "../src/services/repo-scan.js"
-);
+const { parseGithubRepo, normalizeGithubRef, RepoScanError, clearGithubCommitResolveCacheForTests } =
+  await import("../src/services/repo-scan.js");
 const { registerScannerRoutes } = await import("../src/routes/scanner.js");
 
 async function scannerApp() {
@@ -32,6 +31,8 @@ const fetchCalls: FetchCall[] = [];
 
 function stubFetch(handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
   fetchCalls.length = 0;
+  // QT-12: commit-resolution cache must not leak between tests.
+  clearGithubCommitResolveCacheForTests();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

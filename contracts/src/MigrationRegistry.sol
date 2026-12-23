@@ -62,6 +62,13 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
     bytes32[] private _allMigrationIds;
 
     bytes32 public constant MIGRATOR_ROLE = keccak256("MIGRATOR_ROLE");
+
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
     bytes32 public constant AUDITOR_ROLE = keccak256("AUDITOR_ROLE");
 
     /// @notice The AssetRegistry this registry validates against.
@@ -94,6 +101,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         if (assetRegistry_ == address(0)) revert ZeroAssetRegistry();
         assetRegistry = AssetRegistry(assetRegistry_);
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(MIGRATOR_ROLE, msg.sender);
         _grantRole(AUDITOR_ROLE, msg.sender);
         _cachedChainId = block.chainid;
@@ -188,7 +196,6 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
             migrationId, assetId, fromAlgorithm, toAlgorithm,
             evidenceHash, evidenceURI, nonce, signature
         );
-        if (signer == address(0)) revert InvalidSignature();
         // The signature proves intent, not authority: the signer must hold
         // MIGRATOR_ROLE exactly like the direct path requires.
         if (!hasRole(MIGRATOR_ROLE, signer)) revert NotMigrator(signer);
@@ -312,7 +319,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -349,8 +356,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         bytes32[] storage ids = _migrationsByOrg[orgDid];
         total = ids.length;
         if (offset >= total || limit == 0) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {
