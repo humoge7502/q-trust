@@ -637,6 +637,38 @@ export class TenantStore {
     return null;
   }
 
+  getMembershipById(orgId: string, membershipId: string): MembershipRecord | null {
+    const m = this.memberships.get(membershipId);
+    if (!m || m.orgId !== orgId) return null;
+    return m;
+  }
+
+  countOrgOwners(orgId: string): number {
+    let count = 0;
+    for (const m of this.memberships.values()) {
+      if (m.orgId === orgId && m.role === "owner") count += 1;
+    }
+    return count;
+  }
+
+  updateMembershipRole(
+    orgId: string,
+    membershipId: string,
+    role: EnterpriseRole,
+  ): MembershipRecord | null {
+    const m = this.memberships.get(membershipId);
+    if (!m || m.orgId !== orgId) return null;
+    m.role = role;
+    return m;
+  }
+
+  removeMembership(orgId: string, membershipId: string): MembershipRecord | null {
+    const m = this.memberships.get(membershipId);
+    if (!m || m.orgId !== orgId) return null;
+    this.memberships.delete(membershipId);
+    return m;
+  }
+
   listOrgMembers(orgId: string): Array<{
     membershipId: string;
     userId: string;

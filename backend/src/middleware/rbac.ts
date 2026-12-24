@@ -56,10 +56,20 @@ const ROLE_PERMISSIONS: Record<EnterpriseRole, ReadonlySet<Permission>> = {
     "audit:read",
     "kms:sign",
   ]),
+  analyst: new Set<Permission>([
+    "projects:read",
+    "assets:read",
+    "assets:write",
+    "audit:read",
+  ]),
   auditor: new Set<Permission>([
     "projects:read",
     "assets:read",
     "audit:read",
+  ]),
+  viewer: new Set<Permission>([
+    "projects:read",
+    "assets:read",
   ]),
 };
 
