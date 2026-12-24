@@ -144,13 +144,14 @@ Core gates include:
 - `Inspector Tests`
 - `Backend Build & Test`
 - `Frontend Build`
+- `Frontend E2E (Playwright)`
 - `Docs Build (VitePress)`
 - `Hosted Scanner Tests`
 - `Planner Tests (GNN + RL)`
+- `AI Intelligence Layer Tests`
+- `Metric Consistency Gate`
 - `Python Lint (ruff — pinned rule contract)`
 - `SDK Type Check (mypy — strict)`
-- `AI Intelligence Layer Tests`
-- `Frontend E2E (Playwright)`
 - `ABI Bindings Match Forge Artifacts`
 - `Slither Solidity Analysis`
 - `Semgrep SAST`
@@ -158,12 +159,27 @@ Core gates include:
 - `CodeQL Analysis (python)`
 - `Python Dependency Audit (inspector)`
 - `Python Dependency Audit (sdk)`
+- `Dependency Review`
 - `Secret Scanning (gitleaks)`
 - `Reject Known Dev Keys Outside Tests`
 - `Verify .pt Checkpoint Manifest`
+- `Post-Quantum Cryptography Scan (csharp)`
+- `Post-Quantum Cryptography Scan (go)`
+- `Post-Quantum Cryptography Scan (java)`
 - `Post-Quantum Cryptography Scan (javascript)`
+- `Post-Quantum Cryptography Scan (python)`
 - `Post-Quantum Cryptography Scan (rust)`
+- `Generate PQC Report`
+- `Conventional PR Title`
 - `Validate GitHub Workflows`
+
+That list is the full set of required contexts enforced on `main`, currently
+37. It is not illustrative — dropping one from this document does not drop it
+from the policy, and a PR that fails any of them cannot merge. The live
+authority is always GitHub's own configuration; use
+[`docs/GITHUB_GOVERNANCE.md`](GITHUB_GOVERNANCE.md) for how the required set is
+mirrored across classic branch protection and the `main-protection` ruleset,
+and for the check that keeps the two in step.
 
 Some workflows are intentionally conditional or scheduled:
 
