@@ -1,0 +1,89 @@
+name: Protection Parity
+
+# Classic branch protection and the `main-protection` ruleset both gate merges
+# on `main`, and neither knows the other exists. That redundancy is deliberate
+# -- but it has a failure mode: edit a required check or a review rule in one
+# place only, and the weaker of the two silently becomes the real policy.
+# GitHub has no feature that keeps them in step, so this workflow is the only
+# thing that can catch the drift.
+#
+# READING THESE ENDPOINTS NEEDS A PAT.
+# The `permissions:` block below cannot grant what this needs: GitHub Actions
+# has no `administration` scope, so GITHUB_TOKEN is rejected by
+# /branches/{branch}/protection and /rulesets no matter what is requested here.
+# Supply a token with repository Administration: read as PROTECTION_PARITY_TOKEN.
+# When that secret is absent the offline selftest still runs, and the live
+# comparison reports that it did NOT run rather than claiming parity.
+
+on:
+  schedule:
+    - cron: "0 4 * * 1" # Mondays 04:00 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/protection-parity.yml"
+      - "scripts/check_protection_parity.py"
+  pull_request:
+    paths:
+      - ".github/workflows/protection-parity.yml"
+      - "scripts/check_protection_parity.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: protection-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    name: Guardrails Agree (classic + ruleset)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Runs first and without a token. A comparator that always reports parity
+      # is indistinguishable from a healthy repository, so this step proves the
+      # detector fires on a doctored input before any real verdict is trusted.
+      - name: Selftest the comparator (offline)
+        run: python scripts/check_protection_parity.py --selftest
+
+      - name: Compare classic protection against the ruleset
+        env:
+          PROTECTION_PARITY_TOKEN: ${{ secrets.PROTECTION_PARITY_TOKEN }}
+        run: |
+          if [ -z "${PROTECTION_PARITY_TOKEN}" ]; then
+            echo "::warning::PROTECTION_PARITY_TOKEN is not set, so the live comparison did NOT run."
+            echo "::warning::Guardrail parity is UNVERIFIED in this run. The selftest above only proves the comparator works, not that the two configurations agree."
+            echo "::warning::Add a token with repository Administration: read as the PROTECTION_PARITY_TOKEN secret. GITHUB_TOKEN cannot read these endpoints."
+            {
+              echo "### Protection parity: not verified"
+              echo ""
+              echo "The offline selftest passed, but the live comparison did not run"
+              echo "because \`PROTECTION_PARITY_TOKEN\` is not configured."
+              echo ""
+              echo "This run asserts nothing about whether classic branch protection"
+              echo "and the \`main-protection\` ruleset agree."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python scripts/check_protection_parity.py --repo "${{ github.repository }}"
+
+      - name: Summarise
+        if: always()
+        env:
+          PROTECTION_PARITY_TOKEN: ${{ secrets.PROTECTION_PARITY_TOKEN }}
+        run: |
+          if [ -n "${PROTECTION_PARITY_TOKEN}" ]; then
+            echo "Live comparison ran against ${{ github.repository }}."
+          else
+            echo "Live comparison skipped: no PROTECTION_PARITY_TOKEN."
+          fi

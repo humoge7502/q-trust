@@ -89,6 +89,7 @@ The workflows that provide those checks are:
 | `.github/workflows/vercel-promote.yml` | Manual promotion of `main` to Vercel production |
 | `.github/workflows/release-drafter.yml` | Maintains the draft GitHub Release from merged PR labels |
 | `.github/workflows/crypto-gate-selftest.yml` | Manual (dispatch-only) advisory selftest of the composite crypto-gate action |
+| `.github/workflows/protection-parity.yml` | Weekly + on-change check that classic branch protection and the `main-protection` ruleset still agree |
 
 All 37 required contexts are backed by a check-run that reports. The original 28
 were verified against the check-run list for `main` HEAD. Nine were added later,
@@ -115,6 +116,42 @@ produced outside this repository and a rename would deadlock every pull request
 with no repo-side fix. `CodeQL Analysis (python)` and
 `CodeQL Analysis (javascript-typescript)` are required and already gate the
 analysis itself.
+
+### Guardrail redundancy, and how it is kept honest
+
+`main` is enforced by **two independent mechanisms at once**: classic branch
+protection and the `main-protection` ruleset (id `30411220`). Either one alone
+can block a merge, which is the point — neither is a single point of failure.
+
+That redundancy has its own failure mode. The two configurations do not know
+about each other, so editing one and forgetting the other leaves the weaker
+policy silently in force: a required check removed from the ruleset still gates
+through classic protection, while one added only to classic never gates at all
+once it is later removed there. Neither GitHub nor any other check in this
+repository would notice.
+
+`.github/workflows/protection-parity.yml` runs
+[`scripts/check_protection_parity.py`](../scripts/check_protection_parity.py)
+weekly, on every push to `main`, and on any pull request touching either file.
+It compares the two configurations field by field — required contexts and their
+`app_id` bindings, strict mode, review count, stale-review dismissal,
+code-owner review, last-push approval, thread resolution, linear history,
+force-push and deletion policy, and admin bypass — and fails on any difference,
+naming each one.
+
+The comparator runs its own **offline selftest first**, which feeds it a
+matching pair (must report zero findings) and a deliberately drifted pair (must
+report the dropped check and the added bypass actor). A comparator that always
+reports parity is indistinguishable from a healthy repository, so the selftest
+is what makes its verdict meaningful.
+
+**This check cannot authenticate with `GITHUB_TOKEN`.** GitHub Actions has no
+`administration` permission scope, so `/branches/{branch}/protection` and
+`/rulesets` reject the workflow token regardless of what `permissions:` asks
+for. It needs a PAT or GitHub App token with repository **Administration:
+read**, stored as the `PROTECTION_PARITY_TOKEN` secret. Until that secret
+exists, the workflow runs the selftest and then **reports parity as
+UNVERIFIED** — it does not claim the two configurations agree.
 
 Two naming details matter when adding new required checks:
 
@@ -258,3 +295,8 @@ changed by a workflow or by repository code. At minimum, confirm:
 6. Delete the orphaned `TMP Vercel Token Probe` workflow object (id
    `450453494`) from the Actions UI if the listing should stay clean. It is
    already disabled and runs nothing.
+7. Add the `PROTECTION_PARITY_TOKEN` secret (Settings → Secrets and variables →
+   Actions) with a token carrying repository **Administration: read**. Until
+   it exists, `Protection Parity` runs its selftest and reports guardrail
+   parity as **UNVERIFIED** — it cannot confirm the two configurations agree.
+   `GITHUB_TOKEN` cannot substitute: Actions has no `administration` scope.
