@@ -262,15 +262,19 @@ and the branch was pushed with `-u` immediately after the sixth:
 | `0530845` | `feat(ops): backup/restore drill, CI licence and golive gates` |
 | `3298661` | `docs(production): add production architecture, audit and release docs` |
 
-A seventh commit carries `reports/enterprise_mission/` (this document set),
-including this section, and was pushed to the same branch after it was made.
-Facts verified after the final push:
+A seventh commit, `b18c926`, carries `reports/enterprise_mission/` (this
+document set), and was pushed with `-u`. This follow-up note is a report-only
+amend of the same report set; it records these commit SHAs and was pushed to the
+same branch. Facts verified after that push:
 
 - `git ls-remote origin refs/heads/claude/qtrust-enterprise-operating-system` →
-  the reports commit (`git log -1` on the branch); `refs/heads/main` → `36cd6c5`
-  — unchanged throughout.
-- 37 commits on the branch not on `main`: 30 pre-existing + 6 code/docs
-  + 1 reports commit.
+  the tip commit carrying this note (a commit cannot embed its own hash; read it
+  with `git log -1` on the branch); `refs/heads/main` → `36cd6c5` — unchanged
+  throughout.
+- `b18c926` was observed at the remote branch tip before this follow-up was
+  pushed.
+- 38 commits on the branch not on `main`: 30 pre-existing + 6 code/docs
+  + 2 reports commits.
 - No merge into `main`, no rebase, reset, force-push, or branch deletion.
 - Workflow `on:` blocks were checked before pushing: every `push:` trigger is
   filtered to `main`, `develop`, or `v*` tags, and the rest are
