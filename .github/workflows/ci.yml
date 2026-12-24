@@ -201,10 +201,14 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
-      # Audit the dependency tree that actually ships. The only remaining
-      # advisory is a dev-only eslint-config-next -> fast-glob -> braces chain
-      # (CVE-2026-93687 / GHSA-vfj7-8cjw-p6xm), and GitHub lists no patched
-      # braces release yet. The production tree is clean.
+      # Audit the dependency tree that actually ships. The `overrides` block in
+      # package.json pins every transitive advisory that had a patched release
+      # (axios, es-toolkit, hono, semver, vite); this gate is what keeps them
+      # pinned. As of 2026-12-24 the production tree reports 0 vulnerabilities.
+      # The full tree still carries one moderate — semver 6.3.1, the root copy
+      # that @babel/* and the eslint plugins require — which is dev-only and out
+      # of scope for the `--omit=dev` resolve below. If this gate fails, raise
+      # the matching override rather than dropping the flag.
       - run: npm audit --omit=dev --audit-level=high
         working-directory: frontend
       # Design-token ratchet (hallmark Floor rule 1 / sloplint gate 48): the
