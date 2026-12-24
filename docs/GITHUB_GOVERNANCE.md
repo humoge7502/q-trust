@@ -90,12 +90,15 @@ The workflows that provide those checks are:
 | `.github/workflows/release-drafter.yml` | Maintains the draft GitHub Release from merged PR labels |
 | `.github/workflows/crypto-gate-selftest.yml` | Manual (dispatch-only) advisory selftest of the composite crypto-gate action |
 
-All 29 required contexts are backed by a check-run that reports. The original 28
-were verified against the check-run list for `main` HEAD. `Docs Build (VitePress)`
-is the 29th: it was verified to exist and pass on a pull request before being
-added, and it begins reporting on `main` with the first push after its
-introducing PR merges. Two naming details matter when adding new required
-checks:
+All 30 required contexts are backed by a check-run that reports. The original 28
+were verified against the check-run list for `main` HEAD. Two were added later
+under the same rule — each existed and had passed on a pull request before it
+was required — and each begins reporting on `main` with the first push after
+its introducing PR merges: `Docs Build (VitePress)` (29th) and
+`Hosted Scanner Tests` (30th). All 30 carry an explicit `app_id` binding to the
+GitHub Actions app, so the check-run that satisfies each context is the one this
+repository's workflows produce; a same-named check-run from any other app cannot
+satisfy it. Two naming details matter when adding new required checks:
 
 - Matrix jobs use a bare `jobs.<id>.name`, and GitHub appends the matrix value,
   producing names such as `CodeQL Analysis (python)`,
@@ -194,8 +197,7 @@ pull requests.
 ## Manual owner actions
 
 Some settings are repository-owner or GitHub-plan actions and cannot be
-changed by a workflow or by repository code. See the final implementation
-report for the exact current status and UI steps. At minimum, confirm:
+changed by a workflow or by repository code. At minimum, confirm:
 
 1. Repository ruleset for `main` (Settings → Rules → Rulesets).
 2. `pypi` environment protection and required reviewer (Settings →
