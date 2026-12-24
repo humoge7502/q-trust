@@ -216,6 +216,34 @@ jobs:
       # .hallmark/token-baseline.json; lower it with `--update` after cleanup.
       - run: node scripts/lint_tokens.mjs
 
+  docs:
+    name: Docs Build (VitePress)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: docs-v2/package-lock.json
+      # docs-v2 is the third npm package in this repo and, until this job, the
+      # only one with no gate: both npm audit steps above are scoped by
+      # working-directory to backend/ and frontend/, and nothing built the site.
+      # That is how vite 6.4.5 (below the 6.4.6 floor for GHSA-p4f5-76q4-ffq7)
+      # and es-toolkit 1.52.0 (below the 1.53.1 floor for GHSA-mc5p-3gj7-h877)
+      # sat open. The `overrides` floors in docs-v2/package.json hold them
+      # patched; if this audit fails, raise the matching override rather than
+      # dropping the gate. No --omit=dev here: every dependency is a
+      # devDependency, so the whole tree is the one that ships.
+      - run: npm ci
+        working-directory: docs-v2
+      - run: npm audit --audit-level=high
+        working-directory: docs-v2
+      # Builds the real site, so a vite/vitepress bump that breaks plugin
+      # resolution or mermaid rendering fails here instead of at deploy time.
+      - run: npm run docs:build
+        working-directory: docs-v2
+
   planner:
     name: Planner Tests (GNN + RL)
     runs-on: ubuntu-latest
