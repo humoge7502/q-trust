@@ -14,7 +14,7 @@
 #     • publish-pypi.yml   (release: published  → qtrust-sdk / qtrust-inspector)
 #     • publish-docker.yml (tag push v*         → GHCR backend/planner images)
 #
-# FIRST-RUN SETUP (see AUTOMATION-GUIDE.md for the full runbook)
+# FIRST-RUN SETUP (see docs/GIT_WORKFLOW.md §10 "Release" for the runbook)
 #   1. Merge this file and `.github/release-drafter.yml` to the default
 #      branch (config is read from the default branch only).
 #   2. Create the labels referenced by the config (feat, fix, security,

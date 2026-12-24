@@ -212,9 +212,11 @@ The following GitHub-native protections are configured on this repository:
   The rule records intent and blocks a role-less token; it does not add a
   second human.
 - Signed commits: not required (`required_signatures.enabled=false`) because
-  current commits and contributors do not consistently sign commits. HEAD
-  `900f7f4` verifies as `unsigned`; requiring signatures today would block
-  every PR.
+  current commits and contributors do not consistently sign commits. At the
+  time of writing, `git log -1 --format='%G?'` reports `N` (no signature) on
+  every commit of this branch; requiring signatures today would block every PR.
+  Do not pin a commit SHA here as evidence — it goes stale at the next commit.
+  Re-check with the command above rather than trusting a recorded hash.
 - The `github-pages` environment allows custom branch policies; keep
   `main` as the deployment source.
 
