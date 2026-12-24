@@ -145,6 +145,7 @@ Core gates include:
 - `Backend Build & Test`
 - `Frontend Build`
 - `Docs Build (VitePress)`
+- `Hosted Scanner Tests`
 - `Planner Tests (GNN + RL)`
 - `Python Lint (ruff — pinned rule contract)`
 - `SDK Type Check (mypy — strict)`

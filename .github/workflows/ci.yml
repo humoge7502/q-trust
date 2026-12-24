@@ -244,6 +244,26 @@ jobs:
       - run: npm run docs:build
         working-directory: docs-v2
 
+  scanner-service:
+    name: Hosted Scanner Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # scanner-service is deployed as a Vercel Python function and had no test
+      # gate: its 18 tests only ran if a human remembered to run them. The
+      # parity test does NOT need torch — it shells out to the reference CLI
+      # (backend/scripts/run_inspector.py), so the inspector package has to be
+      # installed for that subprocess to import qtrust_inspector.
+      - name: Install scanner-service dependencies
+        run: pip install -r scanner-service/requirements.txt pytest
+      - name: Install inspector (reference CLI for the parity test)
+        run: pip install -e ./inspector
+      - name: Run scanner-service tests
+        run: pytest scanner-service/tests -v
+
   planner:
     name: Planner Tests (GNN + RL)
     runs-on: ubuntu-latest

@@ -71,7 +71,7 @@ The workflows that provide those checks are:
 
 | Workflow | Primary purpose |
 | --- | --- |
-| `.github/workflows/ci.yml` | Contracts, SDK, inspector, backend, frontend, docs-v2 (VitePress), planner, lint, type checks, E2E, ABI drift |
+| `.github/workflows/ci.yml` | Contracts, SDK, inspector, backend, frontend, docs-v2 (VitePress), scanner-service, planner, lint, type checks, E2E, ABI drift |
 | `.github/workflows/security.yml` | Slither, Semgrep, CodeQL, pip audits, gitleaks, dev-key guard, model manifest |
 | `.github/workflows/pqc-scan.yml` | PQC source and endpoint scans |
 | `.github/workflows/actionlint.yml` | Workflow syntax validation |
