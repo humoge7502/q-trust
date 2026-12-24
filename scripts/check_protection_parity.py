@@ -30,12 +30,19 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
 
 API = "https://api.github.com"
 DEFAULT_REPO = "humoge7502/q-trust"
+
+# Path segments are interpolated into a URL that carries a bearer token, so a
+# caller-supplied value must not be able to reshape it. This admits exactly the
+# `owner/repo` and numeric/name path segments this script builds, and nothing
+# that could introduce a traversal, a query, a fragment, or another host.
+_SAFE_PATH = re.compile(r"^(/[A-Za-z0-9._-]+)+$")
 
 
 class ApiError(RuntimeError):
@@ -44,9 +51,34 @@ class ApiError(RuntimeError):
         self.status = status
 
 
+def api_url(path: str) -> str:
+    """Return an absolute api.github.com URL for `path`, or refuse.
+
+    `--repo` is caller-supplied, and this URL carries a bearer token. Without
+    this check a value like `../../x` or `@evil.test/x` would let the caller
+    redirect an authenticated request somewhere else. Refusing is the only
+    safe outcome: the token must never reach a host the caller picks.
+    """
+    if not _SAFE_PATH.match(path):
+        raise ValueError(
+            f"refusing to build a GitHub API URL from unsafe path {path!r}; "
+            "expected segments of [A-Za-z0-9._-] only"
+        )
+    # "." and ".." consist of characters the pattern above allows, so they have
+    # to be rejected by name: GitHub normalises dot segments, which would let a
+    # caller walk the authenticated request onto a different endpoint.
+    if {"..", "."} & set(path.split("/")):
+        raise ValueError(
+            f"refusing to build a GitHub API URL from unsafe path {path!r}; "
+            "dot segments are not permitted"
+        )
+    return f"{API}{path}"
+
+
 def api_get(path: str, token: str) -> object:
+    url = api_url(path)
     req = urllib.request.Request(
-        f"{API}{path}",
+        url,
         headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
@@ -55,11 +87,14 @@ def api_get(path: str, token: str) -> object:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        # api_url() pins the host to api.github.com and admits no traversal or
+        # query string, so the scheme cannot be file:// and the caller cannot
+        # retarget the request. Deliberate outbound call, not an open redirect.
+        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise ApiError(
-            exc.code, f"{API}{path}", exc.read().decode("utf-8", "replace")
+            exc.code, url, exc.read().decode("utf-8", "replace")
         ) from exc
 
 
@@ -353,6 +388,51 @@ def _selftest() -> int:
         ok = False
     if not any("bypass" in f for f in findings):
         print("SELFTEST FAIL: an added bypass actor was not detected", file=sys.stderr)
+        ok = False
+
+    # The URL guard is security-relevant, so both directions are asserted: the
+    # paths this script actually builds must pass through unchanged, and shapes
+    # that a caller could use to retarget an authenticated request must not.
+    accepted = [
+        "/repos/humoge7502/q-trust/rulesets",
+        "/repos/humoge7502/q-trust/rulesets/30411220",
+        "/repos/humoge7502/q-trust/branches/main/protection",
+    ]
+    refused = [
+        "/repos/../../x",  # traversal onto another endpoint
+        "/repos/o/r/../../../user",  # traversal, deeper
+        "/repos/o%2Fr/rulesets",  # encoded separator
+        "/repos/o/r?per_page=1",  # query injection
+        "/repos/o/r#frag",  # fragment
+        "/repos//rulesets",  # empty segment
+        "/repos/o/r/",  # trailing slash
+        "",  # nothing at all
+    ]
+    for path in accepted:
+        try:
+            built = api_url(path)
+        except ValueError:
+            print(
+                f"SELFTEST FAIL: api_url refused a legitimate path {path!r}",
+                file=sys.stderr,
+            )
+            ok = False
+            continue
+        if built != f"{API}{path}":
+            print(
+                f"SELFTEST FAIL: api_url rewrote an accepted path {path!r} -> {built}",
+                file=sys.stderr,
+            )
+            ok = False
+    for path in refused:
+        try:
+            api_url(path)
+        except ValueError:
+            continue
+        print(
+            f"SELFTEST FAIL: api_url accepted an unsafe path {path!r}",
+            file=sys.stderr,
+        )
         ok = False
 
     print(
