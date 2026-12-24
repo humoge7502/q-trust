@@ -157,19 +157,42 @@ The following GitHub-native protections are configured on this repository:
   version comments current.
 - Pull-request dependency review runs in `.github/workflows/dependency-review.yml`.
 
-GitHub plan/feature checks still need owner attention if the UI does not
-expose a setting on the current plan:
-
-- Secret scanning validity checks: disabled.
-- Secret scanning non-provider patterns: disabled.
-- Actions SHA-pinning policy: not enforced by the repository setting
-  (`sha_pinning_required=false`), even though workflows are pinned.
+- Actions SHA-pinning policy: **enforced** (`sha_pinning_required=true`,
+  verified by read-back). Enabling it blocked nothing: an audit of every
+  `uses:` ref in the workflow directory found 29 distinct full-commit-SHA refs
+  plus one local `./` action, and zero tag or branch refs.
+- `pypi` environment: has a `required_reviewers` protection rule naming the
+  repository owner. `prevent_self_review` is deliberately `false` — with a
+  single maintainer, requiring a second reviewer would deadlock every publish.
+  The rule records intent and blocks a role-less token; it does not add a
+  second human.
 - Signed commits: not required (`required_signatures.enabled=false`) because
-  current commits and contributors do not consistently sign commits.
-- `pypi` environment has no protection rules; add a required reviewer or
-  wait timer in Settings if the plan supports it.
+  current commits and contributors do not consistently sign commits. HEAD
+  `900f7f4` verifies as `unsigned`; requiring signatures today would block
+  every PR.
 - The `github-pages` environment allows custom branch policies; keep
   `main` as the deployment source.
+
+Two settings are **not writable through the REST API** and need the Settings
+UI. Both were probed with correctly-formed nested JSON and both returned
+`HTTP 200` while the authoritative read-back was unchanged:
+
+- Secret scanning validity checks: disabled. `secret_scanning_validity_checks`
+  does not appear in the `security_and_analysis` object of GitHub's own
+  OpenAPI response schema, so the field is accepted and silently discarded.
+- Secret scanning non-provider patterns: disabled. This field *is* in the
+  schema, and the PATCH echoes back the requested value, but the value never
+  persists. A control PATCH against an already-enabled field
+  (`push_protection`) echoed `enabled` correctly, which rules out a dead
+  request path — the write is accepted and ignored.
+
+Report both as **unconfigured**, never as configured. They are owner actions in
+Settings → Code security, not repository code.
+
+One piece of residue is also UI-only: `.github/workflows/tmp-vercel-token-probe.yml`
+exists in no branch, but GitHub retains an orphaned workflow object for it (id
+`450453494`). It is now `disabled_manually`; the object cannot be deleted
+through the API (`DELETE` returns 404) and only the Actions UI can remove it.
 
 ## Release governance
 
@@ -221,12 +244,17 @@ changed by a workflow or by repository code. At minimum, confirm:
    `allowed_merge_methods` currently permits `merge`, `squash`, and `rebase`,
    and `require_last_push_approval` is false. Classic protection expressed no
    opinion on either.
-2. `pypi` environment protection and required reviewer (Settings →
-   Environments → pypi).
+2. `pypi` environment: a required-reviewer rule already exists (Settings →
+   Environments → pypi). Review it, but there is nothing to add — see the note
+   in Security governance for why `prevent_self_review` must stay `false`.
 3. Whether the GitHub plan supports required signed commits and whether the
    contributor set can sign reliably before enabling them.
-4. Enable secret scanning validity checks and non-provider patterns if the
-   plan exposes them.
+4. Enable secret scanning validity checks and non-provider patterns in
+   Settings → Code security. The REST API accepts both and discards them, so
+   the UI is the only path.
 5. Confirm branch protection's required checks are limited to jobs that
    reliably run on pull requests, and adjust any conditional checks before
    requiring them.
+6. Delete the orphaned `TMP Vercel Token Probe` workflow object (id
+   `450453494`) from the Actions UI if the listing should stay clean. It is
+   already disabled and runs nothing.
