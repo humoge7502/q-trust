@@ -1,6 +1,20 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+type EnterpriseRole =
+  | "owner"
+  | "admin"
+  | "security_engineer"
+  | "analyst"
+  | "auditor"
+  | "viewer";
+
+type SimulationProfileId =
+  | "hybrid_ml_kem_768"
+  | "pure_fips_203_204"
+  | "cnsa_2_0_high_assurance"
+  | "wave1_critical_only";
 
 interface OrgInfo {
   id: string;
@@ -13,7 +27,7 @@ interface UserInfo {
   id: string;
   email: string;
   fullName: string;
-  role: "owner" | "admin" | "security_engineer" | "auditor";
+  role: EnterpriseRole;
 }
 
 interface ProjectSummary {
@@ -59,6 +73,8 @@ interface RiskItem {
 interface ScorecardData {
   migrationProgressPct: number;
   scorecard: {
+    status?: "evaluated" | "no_data";
+    disclaimer?: string;
     readinessScore: number;
     grade: string;
     hndlExposureIndex: number;
@@ -73,6 +89,7 @@ interface ScorecardData {
       passingAssets: number;
       failingAssets: number;
       deadlineYear: number;
+      note?: string;
     }>;
     waves: {
       wave1Immediate: RiskItem[];
@@ -81,6 +98,126 @@ interface ScorecardData {
     };
     riskItems: RiskItem[];
   };
+}
+
+interface SimulationResult {
+  mode: "simulated_projection";
+  mutatesLiveState: false;
+  disclaimer: string;
+  profile: {
+    id: SimulationProfileId;
+    label: string;
+    description: string;
+    targetKem: string;
+    targetSignature: string;
+    targetSymmetric: string;
+    targetHash: string;
+    compatibilityRisk: "low" | "moderate" | "high";
+  };
+  crqcHorizonYears: number;
+  assumptions: string[];
+  baseline: {
+    readinessScore: number;
+    grade: string;
+    hndlExposureIndex: number;
+    totalAssets: number;
+    quantumReadyAssets: number;
+    quantumVulnerableAssets: number;
+    brokenClassicalAssets: number;
+    moscaBreaches: number;
+  };
+  projected: {
+    readinessScore: number;
+    grade: string;
+    hndlExposureIndex: number;
+    totalAssets: number;
+    quantumReadyAssets: number;
+    quantumVulnerableAssets: number;
+    brokenClassicalAssets: number;
+    moscaBreaches: number;
+  };
+  delta: {
+    readinessScoreGain: number;
+    hndlExposureReduction: number;
+    assetsMigratedCount: number;
+    moscaBreachesResolved: number;
+    estimatedEffortDays: number;
+  };
+  operationalImpact: {
+    handshakeOverheadBytes: number;
+    signatureOverheadBytes: number;
+    compatibilityRisk: "low" | "moderate" | "high";
+    rollbackStrategy: string;
+    prerequisites: string[];
+  };
+  assetTransitions: Array<{
+    assetId: string;
+    name: string;
+    location: string;
+    beforeAlgorithm: string;
+    afterAlgorithm: string;
+    changed: boolean;
+    wave: 1 | 2 | 3;
+    riskBefore: number;
+    riskAfter: number;
+    estimatedEffortDays: number;
+  }>;
+  simulatedAt: string;
+}
+
+interface OrgMember {
+  membershipId: string;
+  userId: string;
+  email: string;
+  fullName: string;
+  role: EnterpriseRole;
+  joinedAt: string;
+}
+
+interface TenantApiKeySummary {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scopes: string[];
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+interface KmsKeyInfo {
+  keyId: string;
+  version: number;
+  status: string;
+  scheme: string;
+  createdAt: string;
+}
+
+interface KmsHybridSignature {
+  scheme: "Hybrid-Ed25519-MLDSA65";
+  keyId: string;
+  payloadSha256: string;
+  ed25519SignatureHex: string;
+  mlDsa65SignatureHex: string;
+  ed25519PublicKeyHex: string;
+  mlDsa65PublicKeyHex: string;
+  signedAt: string;
+}
+
+interface SecurityMonitoringData {
+  status: string;
+  tenantIsolation: string;
+  rbacEnabled: boolean;
+  auditChainVerified: boolean;
+  auditTotalEntries: number;
+  activeKmsKeyId: string | null;
+  kmsScheme: string;
+  recentEvents: Array<{
+    id: string;
+    severity: string;
+    category: string;
+    message: string;
+    createdAt: string;
+  }>;
+  checkedAt: string;
 }
 
 interface AuditEntry {
@@ -137,12 +274,43 @@ interface AiAssistResult {
   rollbackPlan: string;
 }
 
-type ActiveTab = "overview" | "assets" | "ai-assist" | "audit" | "billing";
+type ActiveTab =
+  | "overview"
+  | "assets"
+  | "simulator"
+  | "ai-assist"
+  | "team"
+  | "kms"
+  | "audit"
+  | "billing";
 
 const TOKEN_STORAGE_KEY = "qtrust_enterprise_jwt";
+const REFRESH_STORAGE_KEY = "qtrust_enterprise_refresh";
+
+const ALL_ROLES: Array<{ value: EnterpriseRole; label: string }> = [
+  { value: "owner", label: "Organization Owner" },
+  { value: "admin", label: "Administrator" },
+  { value: "security_engineer", label: "Security Engineer" },
+  { value: "analyst", label: "Analyst" },
+  { value: "auditor", label: "Auditor" },
+  { value: "viewer", label: "Read-Only Viewer" },
+];
+
+function triggerJsonDownload(filename: string, payload: unknown) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 export function EnterpriseDashboard() {
   const [token, setToken] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserInfo | null>(null);
   const [org, setOrg] = useState<OrgInfo | null>(null);
   const [authMode, setAuthMode] = useState<"onboard" | "login">("onboard");
@@ -163,8 +331,14 @@ export function EnterpriseDashboard() {
   const [scorecard, setScorecard] = useState<ScorecardData | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
   const [auditVerified, setAuditVerified] = useState(true);
+  const [auditAccessDenied, setAuditAccessDenied] = useState(false);
   const [billing, setBilling] = useState<SubscriptionSummary | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  // Asset filters
+  const [assetSearch, setAssetSearch] = useState("");
+  const [assetCritFilter, setAssetCritFilter] = useState<string>("all");
+  const [assetStatusFilter, setAssetStatusFilter] = useState<string>("all");
 
   // New project / asset forms
   const [newProjectName, setNewProjectName] = useState("");
@@ -173,6 +347,11 @@ export function EnterpriseDashboard() {
   const [newAssetCrit, setNewAssetCrit] = useState<"Critical" | "High" | "Medium" | "Low">("High");
   const [newAssetLocation, setNewAssetLocation] = useState("services/auth/jwt-signer.ts");
 
+  // What-If Simulator state
+  const [simProfile, setSimProfile] = useState<SimulationProfileId>("hybrid_ml_kem_768");
+  const [simHorizon, setSimHorizon] = useState<number>(8);
+  const [simResult, setSimResult] = useState<SimulationResult | null>(null);
+
   // AI Migration Assistant state
   const [aiLang, setAiLang] = useState<"typescript" | "python" | "go" | "java">("typescript");
   const [aiCode, setAiCode] = useState(
@@ -180,10 +359,32 @@ export function EnterpriseDashboard() {
   );
   const [aiResult, setAiResult] = useState<AiAssistResult | null>(null);
 
+  // Team & API Keys state
+  const [members, setMembers] = useState<OrgMember[]>([]);
+  const [teamAccessDenied, setTeamAccessDenied] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteName, setInviteName] = useState("");
+  const [invitePassword, setInvitePassword] = useState("TempSecure2026!");
+  const [inviteRole, setInviteRole] = useState<EnterpriseRole>("security_engineer");
+  const [apiKeys, setApiKeys] = useState<TenantApiKeySummary[]>([]);
+  const [newKeyName, setNewKeyName] = useState("");
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
+
+  // KMS & Security Monitoring state
+  const [kmsKeys, setKmsKeys] = useState<KmsKeyInfo[]>([]);
+  const [kmsProvider, setKmsProvider] = useState<string>("local-envelope-hybrid-pqc");
+  const [kmsAccessDenied, setKmsAccessDenied] = useState(false);
+  const [kmsPayload, setKmsPayload] = useState("cbom-manifest-sha256:example-release-v2.2.0");
+  const [kmsSignature, setKmsSignature] = useState<KmsHybridSignature | null>(null);
+  const [kmsVerifyResult, setKmsVerifyResult] = useState<{ valid: boolean; keyKnown: boolean } | null>(null);
+  const [monitoring, setMonitoring] = useState<SecurityMonitoringData | null>(null);
+
   const apiFetch = useCallback(
     async <T,>(path: string, init?: RequestInit, authToken?: string | null): Promise<T> => {
       const headers = new Headers(init?.headers);
-      headers.set("content-type", "application/json");
+      if (init?.body) {
+        headers.set("content-type", "application/json");
+      }
       const activeToken = authToken !== undefined ? authToken : token;
       if (activeToken) {
         headers.set("authorization", `Bearer ${activeToken}`);
@@ -206,59 +407,131 @@ export function EnterpriseDashboard() {
       ]);
       setAssets(assetRes.assets);
       setScorecard(scoreRes);
+      setSimResult(null);
+    },
+    [apiFetch],
+  );
+
+  const loadGovernancePanels = useCallback(
+    async (activeToken: string) => {
+      // Members & API keys require members:manage / apikeys:manage (owner/admin)
+      try {
+        const [memRes, keyRes] = await Promise.all([
+          apiFetch<{ members: OrgMember[] }>("/v1/enterprise/org/members", undefined, activeToken),
+          apiFetch<{ apiKeys: TenantApiKeySummary[] }>("/v1/enterprise/api-keys", undefined, activeToken),
+        ]);
+        setMembers(memRes.members);
+        setApiKeys(keyRes.apiKeys);
+        setTeamAccessDenied(false);
+      } catch {
+        setMembers([]);
+        setApiKeys([]);
+        setTeamAccessDenied(true);
+      }
+
+      // KMS status requires kms:sign (owner/admin/security_engineer)
+      try {
+        const kmsRes = await apiFetch<{ provider: string; keys: KmsKeyInfo[] }>(
+          "/v1/enterprise/kms/status",
+          undefined,
+          activeToken,
+        );
+        setKmsProvider(kmsRes.provider);
+        setKmsKeys(kmsRes.keys);
+        setKmsAccessDenied(false);
+      } catch {
+        setKmsKeys([]);
+        setKmsAccessDenied(true);
+      }
+
+      // Security monitoring requires audit:read
+      try {
+        const monRes = await apiFetch<SecurityMonitoringData>(
+          "/v1/enterprise/security/monitoring",
+          undefined,
+          activeToken,
+        );
+        setMonitoring(monRes);
+      } catch {
+        setMonitoring(null);
+      }
     },
     [apiFetch],
   );
 
   const refreshWorkspace = useCallback(
     async (activeToken: string, preferredProjectId: string | null) => {
-      const [meRes, projRes, auditRes, billRes] = await Promise.all([
+      const [meRes, projRes, billRes] = await Promise.all([
         apiFetch<{ user: UserInfo; organization: OrgInfo }>("/v1/enterprise/auth/me", undefined, activeToken),
         apiFetch<{ projects: ProjectSummary[] }>("/v1/enterprise/projects", undefined, activeToken),
-        apiFetch<{ entries: AuditEntry[]; chainVerified: boolean }>(
-          "/v1/enterprise/audit-logs?limit=40",
-          undefined,
-          activeToken,
-        ),
         apiFetch<SubscriptionSummary>("/v1/billing/subscription", undefined, activeToken),
       ]);
       setUser(meRes.user);
       setOrg(meRes.organization);
       setProjects(projRes.projects);
-      setAuditLogs(auditRes.entries);
-      setAuditVerified(auditRes.chainVerified);
       setBilling(billRes);
 
-      const targetId = preferredProjectId && projRes.projects.some((p) => p.id === preferredProjectId)
-        ? preferredProjectId
-        : projRes.projects[0]?.id ?? null;
+      try {
+        const auditRes = await apiFetch<{ entries: AuditEntry[]; chainVerified: boolean }>(
+          "/v1/enterprise/audit-logs?limit=50",
+          undefined,
+          activeToken,
+        );
+        setAuditLogs(auditRes.entries);
+        setAuditVerified(auditRes.chainVerified);
+        setAuditAccessDenied(false);
+      } catch {
+        setAuditLogs([]);
+        setAuditAccessDenied(true);
+      }
+
+      const targetId =
+        preferredProjectId && projRes.projects.some((p) => p.id === preferredProjectId)
+          ? preferredProjectId
+          : projRes.projects[0]?.id ?? null;
       setSelectedProjectId(targetId);
       if (targetId) {
         await loadProjectDetails(targetId, activeToken);
       }
+      await loadGovernancePanels(activeToken);
     },
-    [apiFetch, loadProjectDetails],
+    [apiFetch, loadGovernancePanels, loadProjectDetails],
   );
 
   const restoredSessionRef = useRef(false);
   useEffect(() => {
-    // Restore once on mount. State updates happen in an async callback rather
-    // than synchronously in the effect body to avoid cascading renders.
     if (restoredSessionRef.current) return;
     restoredSessionRef.current = true;
     const saved = window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    const savedRefresh = window.sessionStorage.getItem(REFRESH_STORAGE_KEY);
     if (!saved) return;
     void (async () => {
       await Promise.resolve();
       setToken(saved);
+      if (savedRefresh) setRefreshToken(savedRefresh);
       try {
         await refreshWorkspace(saved, null);
       } catch {
         window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+        window.sessionStorage.removeItem(REFRESH_STORAGE_KEY);
         setToken(null);
+        setRefreshToken(null);
       }
     })();
   }, [refreshWorkspace]);
+
+  const filteredAssets = useMemo(() => {
+    const q = assetSearch.trim().toLowerCase();
+    return assets.filter((a) => {
+      if (assetCritFilter !== "all" && a.criticality !== assetCritFilter) return false;
+      if (assetStatusFilter !== "all" && a.migrationStatus !== assetStatusFilter) return false;
+      if (q) {
+        const hay = `${a.name} ${a.algorithm} ${a.location}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [assets, assetSearch, assetCritFilter, assetStatusFilter]);
 
   async function handleAuthSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -267,7 +540,7 @@ export function EnterpriseDashboard() {
     try {
       const res =
         authMode === "onboard"
-          ? await apiFetch<{ accessToken: string }>("/v1/billing/onboard", {
+          ? await apiFetch<{ accessToken: string; refreshToken?: string }>("/v1/billing/onboard", {
               method: "POST",
               body: JSON.stringify({
                 organizationName: orgName,
@@ -277,12 +550,16 @@ export function EnterpriseDashboard() {
                 initialProjectName: "Core Payment & Auth Platform",
               }),
             })
-          : await apiFetch<{ accessToken: string }>("/v1/enterprise/auth/login", {
+          : await apiFetch<{ accessToken: string; refreshToken?: string }>("/v1/enterprise/auth/login", {
               method: "POST",
               body: JSON.stringify({ email, password }),
             });
 
       window.sessionStorage.setItem(TOKEN_STORAGE_KEY, res.accessToken);
+      if (res.refreshToken) {
+        window.sessionStorage.setItem(REFRESH_STORAGE_KEY, res.refreshToken);
+        setRefreshToken(res.refreshToken);
+      }
       setToken(res.accessToken);
       await refreshWorkspace(res.accessToken, selectedProjectId);
     } catch (err) {
@@ -290,6 +567,37 @@ export function EnterpriseDashboard() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleLogout() {
+    if (token) {
+      try {
+        await apiFetch(
+          "/v1/enterprise/auth/logout",
+          {
+            method: "POST",
+            body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+          },
+          token,
+        );
+      } catch {
+        // Proceed with local cleanup even if token was already expired/revoked.
+      }
+    }
+    window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    window.sessionStorage.removeItem(REFRESH_STORAGE_KEY);
+    setToken(null);
+    setRefreshToken(null);
+    setUser(null);
+    setOrg(null);
+    setProjects([]);
+    setAssets([]);
+    setScorecard(null);
+    setSimResult(null);
+    setMembers([]);
+    setApiKeys([]);
+    setKmsKeys([]);
+    setMonitoring(null);
   }
 
   async function handleCreateProject(e: React.FormEvent) {
@@ -307,7 +615,7 @@ export function EnterpriseDashboard() {
       });
       setNewProjectName("");
       setSelectedProjectId(res.project.id);
-      await refreshWorkspace(token, selectedProjectId);
+      await refreshWorkspace(token, res.project.id);
       setStatusBanner(`Created project "${res.project.name}"`);
     } catch (err) {
       setStatusBanner(err instanceof Error ? err.message : "Failed to create project");
@@ -342,6 +650,22 @@ export function EnterpriseDashboard() {
     }
   }
 
+  async function handleDeleteAsset(assetId: string, assetName: string) {
+    if (!selectedProjectId || !token) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/v1/enterprise/projects/${selectedProjectId}/assets/${assetId}`, {
+        method: "DELETE",
+      });
+      await refreshWorkspace(token, selectedProjectId);
+      setStatusBanner(`Removed asset "${assetName}" from inventory.`);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to remove asset");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleUpdateMigrationStatus(
     assetId: string,
     migrationStatus: CryptoAsset["migrationStatus"],
@@ -354,6 +678,65 @@ export function EnterpriseDashboard() {
         body: JSON.stringify({ migrationStatus }),
       });
       await refreshWorkspace(token, selectedProjectId);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to update migration status");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExportCbom() {
+    if (!selectedProjectId || !token) return;
+    setBusy(true);
+    try {
+      const cbom = await apiFetch<Record<string, unknown>>(
+        `/v1/enterprise/projects/${selectedProjectId}/cbom`,
+      );
+      const proj = projects.find((p) => p.id === selectedProjectId);
+      const safeName = (proj?.name ?? "project").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      triggerJsonDownload(`qtrust-cbom-${safeName}.cdx.json`, cbom);
+      setStatusBanner("Exported CycloneDX 1.6 CBOM JSON.");
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to export CBOM");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDownloadExecutiveReport() {
+    if (!token) return;
+    setBusy(true);
+    try {
+      const report = await apiFetch<Record<string, unknown>>("/v1/billing/enterprise-report");
+      const safeOrg = (org?.slug ?? "organization").replace(/[^a-z0-9-]+/g, "-");
+      triggerJsonDownload(`qtrust-executive-report-${safeOrg}.json`, report);
+      setStatusBanner("Generated and downloaded Executive Quantum-Readiness Report.");
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to generate report");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRunSimulation(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedProjectId || !token) return;
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ simulation: SimulationResult }>(
+        `/v1/enterprise/projects/${selectedProjectId}/simulate`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            profileId: simProfile,
+            crqcHorizonYears: simHorizon,
+          }),
+        },
+      );
+      setSimResult(res.simulation);
+      setStatusBanner("Simulated projection computed — live project assets were not modified.");
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Simulation failed");
     } finally {
       setBusy(false);
     }
@@ -369,7 +752,163 @@ export function EnterpriseDashboard() {
       });
       setAiResult(res);
     } catch (err) {
-      setStatusBanner(err instanceof Error ? err.message : "AI analysis failed");
+      setStatusBanner(err instanceof Error ? err.message : "Migration patch generation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleInviteMember(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !inviteEmail.trim() || !inviteName.trim()) return;
+    setBusy(true);
+    try {
+      await apiFetch("/v1/enterprise/org/members", {
+        method: "POST",
+        body: JSON.stringify({
+          email: inviteEmail.trim(),
+          fullName: inviteName.trim(),
+          password: invitePassword,
+          role: inviteRole,
+        }),
+      });
+      setInviteEmail("");
+      setInviteName("");
+      await refreshWorkspace(token, selectedProjectId);
+      setStatusBanner(`Invited member with role ${inviteRole}.`);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to invite member");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleChangeMemberRole(membershipId: string, role: EnterpriseRole) {
+    if (!token) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/v1/enterprise/org/members/${membershipId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      });
+      await refreshWorkspace(token, selectedProjectId);
+      setStatusBanner(`Updated member role to ${role}.`);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to update member role");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveMember(membershipId: string, memberEmail: string) {
+    if (!token) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/v1/enterprise/org/members/${membershipId}`, {
+        method: "DELETE",
+      });
+      await refreshWorkspace(token, selectedProjectId);
+      setStatusBanner(`Revoked organization access for ${memberEmail}.`);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to revoke member access");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateApiKey(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !newKeyName.trim()) return;
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ plaintextKey: string; apiKey: TenantApiKeySummary }>(
+        "/v1/enterprise/api-keys",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: newKeyName.trim(),
+            scopes: ["scan:write", "projects:read", "assets:read"],
+          }),
+        },
+      );
+      setRevealedKey(res.plaintextKey);
+      setNewKeyName("");
+      await refreshWorkspace(token, selectedProjectId);
+      setStatusBanner(`Created scoped API key "${res.apiKey.name}". Copy it now — it will not be shown again.`);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to create API key");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRevokeApiKey(keyId: string) {
+    if (!token) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/v1/enterprise/api-keys/${keyId}`, { method: "DELETE" });
+      await refreshWorkspace(token, selectedProjectId);
+      setStatusBanner("Revoked scoped tenant API key.");
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to revoke API key");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleKmsSign(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !kmsPayload.trim()) return;
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ signature: KmsHybridSignature }>("/v1/enterprise/kms/sign", {
+        method: "POST",
+        body: JSON.stringify({ payload: kmsPayload }),
+      });
+      setKmsSignature(res.signature);
+      setKmsVerifyResult(null);
+      await refreshWorkspace(token, selectedProjectId);
+      setStatusBanner(`Signed payload with ${res.signature.scheme} (${res.signature.keyId}).`);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "KMS signing failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleKmsVerify() {
+    if (!token || !kmsSignature) return;
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ valid: boolean; keyKnown: boolean }>("/v1/enterprise/kms/verify", {
+        method: "POST",
+        body: JSON.stringify({ payload: kmsPayload, signature: kmsSignature }),
+      });
+      setKmsVerifyResult(res);
+      setStatusBanner(
+        res.valid
+          ? "Hybrid Ed25519 + ML-DSA-65 signature verified against organization key ring."
+          : "Signature verification failed.",
+      );
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "KMS verification failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleKmsRotate() {
+    if (!token) return;
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ activeKey: KmsKeyInfo }>("/v1/enterprise/kms/rotate", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      await refreshWorkspace(token, selectedProjectId);
+      setStatusBanner(`Rotated per-tenant KMS key to ${res.activeKey.keyId}.`);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "KMS rotation failed");
     } finally {
       setBusy(false);
     }
@@ -403,16 +942,6 @@ export function EnterpriseDashboard() {
     }
   }
 
-  function handleLogout() {
-    window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    setToken(null);
-    setUser(null);
-    setOrg(null);
-    setProjects([]);
-    setAssets([]);
-    setScorecard(null);
-  }
-
   if (!token || !user || !org) {
     return (
       <section className="mx-auto w-full max-w-2xl px-6 py-14">
@@ -424,8 +953,9 @@ export function EnterpriseDashboard() {
             Post-Quantum Security Command Center
           </h1>
           <p className="mt-2 text-sm text-night-ink-soft">
-            Launch a tenant-isolated organization workspace with RBAC, NIST IR 8547 readiness
-            scorecards, CodeBERTa AI migration assistance, and tamper-evident audit trails.
+            Launch a tenant-isolated organization workspace with 6-role RBAC, NIST IR 8547
+            readiness scorecards, deterministic migration simulation, CycloneDX 1.6 CBOM export,
+            hybrid PQC KMS, and tamper-evident audit trails.
           </p>
 
           <div className="mt-6 flex gap-2 border-b border-night-edge pb-4">
@@ -556,7 +1086,7 @@ export function EnterpriseDashboard() {
             <strong className="text-night-ink">{user.role}</strong> · Tenant Isolation: Enforced
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Active project"
             value={selectedProjectId ?? ""}
@@ -575,7 +1105,15 @@ export function EnterpriseDashboard() {
           </select>
           <button
             type="button"
-            onClick={handleLogout}
+            disabled={busy}
+            onClick={handleDownloadExecutiveReport}
+            className="rounded-lg border border-quantum/40 bg-quantum/10 px-3 py-2 text-xs font-semibold text-quantum-soft hover:bg-quantum/20 disabled:opacity-50"
+          >
+            Executive Report
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
             className="rounded-lg border border-night-edge px-3 py-2 text-xs font-medium text-night-ink-soft hover:bg-night-edge"
           >
             Sign Out
@@ -596,10 +1134,13 @@ export function EnterpriseDashboard() {
       <div role="tablist" aria-label="Enterprise workspace sections" className="mt-6 flex flex-wrap gap-2 border-b border-night-edge pb-3">
         {(
           [
-            ["overview", "Security Scorecard & Waves"],
-            ["assets", "Projects & Asset Inventory"],
-            ["ai-assist", "AI Migration Assistant"],
-            ["audit", "Tamper-Evident Audit Log"],
+            ["overview", "Executive Control Center"],
+            ["assets", "Projects & CBOM Inventory"],
+            ["simulator", "What-If Simulator"],
+            ["ai-assist", "Migration Patch Assist"],
+            ["team", "Team, RBAC & API Keys"],
+            ["kms", "KMS & Security"],
+            ["audit", "Audit Trail"],
             ["billing", "Subscription & Quotas"],
           ] as Array<[ActiveTab, string]>
         ).map(([id, label]) => (
@@ -609,9 +1150,9 @@ export function EnterpriseDashboard() {
             role="tab"
             aria-selected={activeTab === id}
             onClick={() => setActiveTab(id)}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${
+            className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
               activeTab === id
-                ? "bg-quantum text-night"
+                ? "bg-quantum text-night font-semibold"
                 : "bg-night-raised text-night-ink-soft hover:bg-night-edge"
             }`}
           >
@@ -620,14 +1161,18 @@ export function EnterpriseDashboard() {
         ))}
       </div>
 
-      {/* TAB 1: Security Scorecard & Risk Visualizations */}
+      {/* TAB 1: Executive Control Center */}
       {activeTab === "overview" && (
         <div className="mt-6 space-y-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-night-edge bg-night/80 p-5">
               <p className="text-xs uppercase text-night-ink-soft">PQC Readiness Score</p>
               <p className="mt-2 text-3xl font-bold text-quantum">
-                {scorecard ? `${scorecard.scorecard.readinessScore}/100` : "—"}
+                {scorecard?.scorecard.status === "no_data"
+                  ? "No data"
+                  : scorecard
+                    ? `${scorecard.scorecard.readinessScore}/100`
+                    : "—"}
               </p>
               <p className="mt-1 text-xs text-night-ink-soft">
                 Grade: <strong>{scorecard?.scorecard.grade ?? "N/A"}</strong>
@@ -651,7 +1196,8 @@ export function EnterpriseDashboard() {
                 {scorecard ? scorecard.scorecard.hndlExposureIndex : 0}
               </p>
               <p className="mt-1 text-xs text-night-ink-soft">
-                {scorecard?.scorecard.quantumVulnerableAssets ?? 0} quantum-vulnerable assets
+                {scorecard?.scorecard.quantumVulnerableAssets ?? 0} quantum-vulnerable ·{" "}
+                {scorecard?.scorecard.brokenClassicalAssets ?? 0} broken classical
               </p>
             </div>
             <div className="rounded-xl border border-night-edge bg-night/80 p-5">
@@ -665,11 +1211,19 @@ export function EnterpriseDashboard() {
             </div>
           </div>
 
-          {/* Compliance Frameworks */}
+          {scorecard?.scorecard.disclaimer && (
+            <p className="rounded-lg border border-night-edge bg-night-raised/60 px-4 py-2.5 text-xs text-night-ink-soft">
+              {scorecard.scorecard.disclaimer}
+            </p>
+          )}
+
           {scorecard && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <div className="rounded-xl border border-night-edge bg-night/80 p-5">
-                <h2 className="text-base font-semibold text-white">Compliance Posture</h2>
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-white">Compliance Framework Mapping</h2>
+                  <span className="text-[11px] text-night-ink-soft">Heuristic gap analysis</span>
+                </div>
                 <div className="mt-4 space-y-3">
                   {scorecard.scorecard.compliance.map((c) => (
                     <div
@@ -688,7 +1242,9 @@ export function EnterpriseDashboard() {
                             ? "bg-night-success/20 text-night-success"
                             : c.status === "at_risk"
                               ? "bg-night-warning/20 text-night-warning"
-                              : "bg-night-danger/20 text-night-danger"
+                              : c.status === "no_data"
+                                ? "bg-night-edge text-night-ink-soft"
+                                : "bg-night-danger/20 text-night-danger"
                         }`}
                       >
                         {c.status.replace("_", " ")}
@@ -732,7 +1288,7 @@ export function EnterpriseDashboard() {
         </div>
       )}
 
-      {/* TAB 2: Projects & Asset Inventory */}
+      {/* TAB 2: Projects & CBOM Inventory */}
       {activeTab === "assets" && (
         <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
           <div className="space-y-6">
@@ -751,7 +1307,7 @@ export function EnterpriseDashboard() {
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full rounded-lg bg-quantum py-2 text-xs font-semibold text-night hover:bg-quantum-soft"
+                className="w-full rounded-lg bg-quantum py-2 text-xs font-semibold text-night hover:bg-quantum-soft disabled:opacity-50"
               >
                 Add Project
               </button>
@@ -783,6 +1339,7 @@ export function EnterpriseDashboard() {
                   <option value="SHA-1">SHA-1</option>
                   <option value="AES-128-GCM">AES-128-GCM</option>
                   <option value="AES-256-GCM">AES-256-GCM</option>
+                  <option value="X25519MLKEM768">X25519MLKEM768</option>
                   <option value="ML-KEM-768">ML-KEM-768</option>
                   <option value="ML-DSA-65">ML-DSA-65</option>
                 </select>
@@ -810,7 +1367,7 @@ export function EnterpriseDashboard() {
               <button
                 type="submit"
                 disabled={busy || !selectedProjectId}
-                className="w-full rounded-lg bg-night-success py-2 text-xs font-semibold text-night hover:bg-night-success-soft"
+                className="w-full rounded-lg bg-night-success py-2 text-xs font-semibold text-night hover:bg-night-success-soft disabled:opacity-50"
               >
                 Add Crypto Asset
               </button>
@@ -818,13 +1375,60 @@ export function EnterpriseDashboard() {
           </div>
 
           <div className="lg:col-span-2 rounded-xl border border-night-edge bg-night/80 p-5">
-            <h2 className="text-base font-semibold text-white">
-              Tracked Cryptographic Assets ({assets.length})
-            </h2>
-            {assets.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-base font-semibold text-white">
+                Tracked Cryptographic Assets ({filteredAssets.length}/{assets.length})
+              </h2>
+              <button
+                type="button"
+                disabled={busy || !selectedProjectId}
+                onClick={handleExportCbom}
+                className="rounded-lg border border-quantum/40 bg-quantum/10 px-3 py-1.5 text-xs font-semibold text-quantum-soft hover:bg-quantum/20 disabled:opacity-50"
+              >
+                Export CycloneDX 1.6 CBOM
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <input
+                aria-label="Search assets"
+                value={assetSearch}
+                onChange={(e) => setAssetSearch(e.target.value)}
+                placeholder="Search name, algorithm, path..."
+                className="rounded-lg border border-night-edge bg-night-raised px-3 py-1.5 text-xs text-white"
+              />
+              <select
+                aria-label="Filter by criticality"
+                value={assetCritFilter}
+                onChange={(e) => setAssetCritFilter(e.target.value)}
+                className="rounded-lg border border-night-edge bg-night-raised px-2.5 py-1.5 text-xs text-white"
+              >
+                <option value="all">All Criticalities</option>
+                <option value="Critical">Critical</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+              <select
+                aria-label="Filter by migration status"
+                value={assetStatusFilter}
+                onChange={(e) => setAssetStatusFilter(e.target.value)}
+                className="rounded-lg border border-night-edge bg-night-raised px-2.5 py-1.5 text-xs text-white"
+              >
+                <option value="all">All Statuses</option>
+                <option value="discovered">Discovered</option>
+                <option value="in_progress">In Progress</option>
+                <option value="hybrid_deployed">Hybrid Deployed</option>
+                <option value="migrated">Migrated (PQC)</option>
+                <option value="accepted_risk">Accepted Risk</option>
+              </select>
+            </div>
+
+            {filteredAssets.length === 0 ? (
               <p className="mt-4 text-sm text-night-ink-soft">
-                No assets registered yet. Add an RSA, ECDSA, or ML-KEM asset on the left to generate a
-                live NIST PQC readiness scorecard.
+                {assets.length === 0
+                  ? "No assets registered yet. Add an RSA, ECDSA, or ML-KEM asset on the left to generate a live NIST PQC readiness scorecard."
+                  : "No assets match your active search or filter criteria."}
               </p>
             ) : (
               <div className="mt-4 overflow-x-auto" tabIndex={0}>
@@ -835,11 +1439,12 @@ export function EnterpriseDashboard() {
                       <th scope="col" className="py-2 pr-3">Asset</th>
                       <th scope="col" className="py-2 pr-3">Algorithm</th>
                       <th scope="col" className="py-2 pr-3">Criticality</th>
-                      <th scope="col" className="py-2">Migration Status</th>
+                      <th scope="col" className="py-2 pr-3">Migration Status</th>
+                      <th scope="col" className="py-2">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-night-edge/80">
-                    {assets.map((a) => (
+                    {filteredAssets.map((a) => (
                       <tr key={a.id}>
                         <td className="py-3 pr-3">
                           <p className="font-medium text-white">{a.name}</p>
@@ -847,7 +1452,7 @@ export function EnterpriseDashboard() {
                         </td>
                         <td className="py-3 pr-3 font-mono text-xs text-quantum-soft">{a.algorithm}</td>
                         <td className="py-3 pr-3 text-xs">{a.criticality}</td>
-                        <td className="py-3">
+                        <td className="py-3 pr-3">
                           <select
                             aria-label={`Migration status for ${a.name}`}
                             value={a.migrationStatus}
@@ -866,6 +1471,16 @@ export function EnterpriseDashboard() {
                             <option value="accepted_risk">Accepted Risk</option>
                           </select>
                         </td>
+                        <td className="py-3">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDeleteAsset(a.id, a.name)}
+                            className="rounded border border-night-danger/40 px-2 py-1 text-xs text-night-danger hover:bg-night-danger/10 disabled:opacity-50"
+                          >
+                            Delete
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -876,15 +1491,200 @@ export function EnterpriseDashboard() {
         </div>
       )}
 
-      {/* TAB 3: AI Migration Assistant */}
+      {/* TAB 3: Deterministic Migration What-If Simulator */}
+      {activeTab === "simulator" && (
+        <div className="mt-6 space-y-6">
+          <form
+            onSubmit={handleRunSimulation}
+            className="rounded-xl border border-night-edge bg-night/80 p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-white">
+                  Deterministic PQC Migration What-If Simulator
+                </h2>
+                <p className="mt-1 text-xs text-night-ink-soft">
+                  Model readiness gain, HNDL exposure reduction, operational overhead, and rollback
+                  requirements before touching live infrastructure.
+                </p>
+              </div>
+              <span className="rounded-full border border-quantum/40 bg-quantum/10 px-3 py-1 text-[11px] font-semibold uppercase text-quantum-soft">
+                Read-only projection · Does not mutate live assets
+              </span>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div>
+                <label htmlFor="sim-profile" className="block text-xs font-medium text-night-ink-soft">
+                  Target PQC Migration Profile
+                </label>
+                <select
+                  id="sim-profile"
+                  value={simProfile}
+                  onChange={(e) => setSimProfile(e.target.value as SimulationProfileId)}
+                  className="mt-1 w-full rounded-lg border border-night-edge bg-night-raised px-3 py-2 text-xs text-white"
+                >
+                  <option value="hybrid_ml_kem_768">Hybrid TLS 1.3 + FIPS 203/204 (X25519MLKEM768 + ML-DSA-65)</option>
+                  <option value="pure_fips_203_204">Pure NIST FIPS 203/204 (ML-KEM-768 + ML-DSA-65)</option>
+                  <option value="cnsa_2_0_high_assurance">CNSA 2.0 High-Assurance (ML-KEM-1024 + ML-DSA-87)</option>
+                  <option value="wave1_critical_only">Wave 1 Only (Broken Classical & HNDL Breaches)</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="sim-horizon" className="block text-xs font-medium text-night-ink-soft">
+                  CRQC Threat Horizon (Years): {simHorizon}y
+                </label>
+                <input
+                  id="sim-horizon"
+                  type="range"
+                  min={3}
+                  max={15}
+                  value={simHorizon}
+                  onChange={(e) => setSimHorizon(Number(e.target.value))}
+                  className="mt-2.5 w-full accent-quantum"
+                />
+              </div>
+
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  disabled={busy || !selectedProjectId}
+                  className="w-full rounded-lg bg-quantum px-4 py-2.5 text-xs font-semibold text-night hover:bg-quantum-soft disabled:opacity-50"
+                >
+                  {busy ? "Simulating..." : "Run Deterministic Simulation"}
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {simResult && (
+            <div className="space-y-6">
+              <div className="rounded-xl border border-night-warning/40 bg-night-warning-surface/20 px-4 py-3 text-xs text-night-warning">
+                <strong>SIMULATED PROJECTION:</strong> {simResult.disclaimer}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-night-edge bg-night/80 p-5">
+                  <p className="text-xs uppercase text-night-ink-soft">Readiness Score</p>
+                  <p className="mt-2 text-2xl font-bold text-white">
+                    {simResult.baseline.readinessScore} →{" "}
+                    <span className="text-night-success">{simResult.projected.readinessScore}</span>
+                  </p>
+                  <p className="mt-1 text-xs text-night-success">
+                    +{simResult.delta.readinessScoreGain} pts ({simResult.baseline.grade} → {simResult.projected.grade})
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-night-edge bg-night/80 p-5">
+                  <p className="text-xs uppercase text-night-ink-soft">HNDL Exposure Index</p>
+                  <p className="mt-2 text-2xl font-bold text-white">
+                    {simResult.baseline.hndlExposureIndex} →{" "}
+                    <span className="text-quantum">{simResult.projected.hndlExposureIndex}</span>
+                  </p>
+                  <p className="mt-1 text-xs text-night-ink-soft">
+                    -{simResult.delta.hndlExposureReduction} pts · {simResult.delta.moscaBreachesResolved} Mosca breaches resolved
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-night-edge bg-night/80 p-5">
+                  <p className="text-xs uppercase text-night-ink-soft">Estimated Effort</p>
+                  <p className="mt-2 text-2xl font-bold text-white">
+                    {simResult.delta.estimatedEffortDays}d
+                  </p>
+                  <p className="mt-1 text-xs text-night-ink-soft">
+                    {simResult.delta.assetsMigratedCount} of {simResult.baseline.totalAssets} assets transitioned
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-night-edge bg-night/80 p-5">
+                  <p className="text-xs uppercase text-night-ink-soft">Operational Overhead</p>
+                  <p className="mt-2 text-xl font-bold text-white">
+                    +{simResult.operationalImpact.handshakeOverheadBytes} B KEM
+                  </p>
+                  <p className="mt-1 text-xs text-night-ink-soft">
+                    +{simResult.operationalImpact.signatureOverheadBytes} B sig · Compat risk:{" "}
+                    <strong className="uppercase">{simResult.operationalImpact.compatibilityRisk}</strong>
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="rounded-xl border border-night-edge bg-night/80 p-5">
+                  <h3 className="text-sm font-semibold text-white">Rollback Strategy & Prerequisites</h3>
+                  <p className="mt-2 text-xs text-night-ink-soft">
+                    {simResult.operationalImpact.rollbackStrategy}
+                  </p>
+                  <ul className="mt-3 list-disc space-y-1 pl-5 text-xs text-night-ink-soft">
+                    {simResult.operationalImpact.prerequisites.map((p, idx) => (
+                      <li key={idx}>{p}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="rounded-xl border border-night-edge bg-night/80 p-5">
+                  <h3 className="text-sm font-semibold text-white">Transparent Model Assumptions</h3>
+                  <ul className="mt-2 list-disc space-y-1.5 pl-5 text-xs text-night-ink-soft">
+                    {simResult.assumptions.map((a, idx) => (
+                      <li key={idx}>{a}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              {simResult.assetTransitions.length > 0 && (
+                <div className="rounded-xl border border-night-edge bg-night/80 p-5">
+                  <h3 className="text-sm font-semibold text-white">Projected Asset Transitions</h3>
+                  <div className="mt-3 overflow-x-auto" tabIndex={0}>
+                    <table className="w-full text-left text-xs">
+                      <caption className="sr-only">Projected asset migration transitions</caption>
+                      <thead className="border-b border-night-edge uppercase text-night-ink-soft">
+                        <tr>
+                          <th scope="col" className="py-2 pr-3">Asset</th>
+                          <th scope="col" className="py-2 pr-3">Before</th>
+                          <th scope="col" className="py-2 pr-3">Projected Target</th>
+                          <th scope="col" className="py-2 pr-3">Risk Score</th>
+                          <th scope="col" className="py-2">Effort</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-night-edge/80">
+                        {simResult.assetTransitions.map((t) => (
+                          <tr key={t.assetId}>
+                            <td className="py-2.5 pr-3 text-white">{t.name}</td>
+                            <td className="py-2.5 pr-3 font-mono text-night-warning">{t.beforeAlgorithm}</td>
+                            <td className="py-2.5 pr-3 font-mono text-night-success">
+                              {t.afterAlgorithm} {!t.changed && "(unchanged)"}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              {t.riskBefore} → {t.riskAfter}
+                            </td>
+                            <td className="py-2.5">{t.estimatedEffortDays}d</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: Migration Patch Assist (Honest Engine Provenance) */}
       {activeTab === "ai-assist" && (
         <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
           <form
             onSubmit={handleRunAiAssist}
             className="rounded-xl border border-night-edge bg-night/80 p-5 space-y-4"
           >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Code-Level PQC Migration Assist</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-white">Code-Level PQC Migration Assist</h2>
+                <p className="text-[11px] text-night-ink-soft">
+                  Engine: Deterministic Pattern-AST (<code className="font-mono">qtrust-pattern-ast-v1</code>) — not live CodeBERTa inference.
+                </p>
+              </div>
               <select
                 aria-label="Code language"
                 value={aiLang}
@@ -909,9 +1709,9 @@ export function EnterpriseDashboard() {
             <button
               type="submit"
               disabled={busy}
-              className="w-full rounded-lg bg-quantum py-2.5 text-sm font-semibold text-night hover:bg-quantum-soft"
+              className="w-full rounded-lg bg-quantum py-2.5 text-sm font-semibold text-night hover:bg-quantum-soft disabled:opacity-50"
             >
-              {busy ? "Analyzing with CodeBERTa v4..." : "Generate PQC Migration Diff"}
+              {busy ? "Generating deterministic PQC migration patch..." : "Generate PQC Migration Diff"}
             </button>
           </form>
 
@@ -919,8 +1719,8 @@ export function EnterpriseDashboard() {
             <h2 className="text-base font-semibold text-white">Recommended PQC Refactor</h2>
             {!aiResult ? (
               <p className="mt-4 text-sm text-night-ink-soft">
-                Paste a cryptographic snippet and run analysis to receive CodeBERTa classification
-                and a NIST FIPS 203/204/205 migration patch.
+                Paste a cryptographic snippet and run analysis to generate a deterministic NIST
+                FIPS 203/204/205 migration patch, verification checklist, and rollback plan.
               </p>
             ) : (
               <div className="mt-4 space-y-4">
@@ -955,54 +1755,390 @@ export function EnterpriseDashboard() {
         </div>
       )}
 
-      {/* TAB 4: Tamper-Evident Audit Log */}
-      {activeTab === "audit" && (
-        <div className="mt-6 rounded-xl border border-night-edge bg-night/80 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-white">Organization Audit Trail</h2>
-            <span
-              className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                auditVerified
-                  ? "bg-night-success/20 text-night-success"
-                  : "bg-night-danger/20 text-night-danger"
-              }`}
-            >
-              {auditVerified ? "SHA-256 Hash Chain Verified" : "Integrity Alert"}
-            </span>
+      {/* TAB 5: Team, RBAC & Scoped API Keys */}
+      {activeTab === "team" && (
+        <div className="mt-6 space-y-6">
+          {teamAccessDenied ? (
+            <div className="rounded-xl border border-night-edge bg-night/80 p-6 text-sm text-night-ink-soft">
+              Member management and tenant API keys require the <strong>Owner</strong> or{" "}
+              <strong>Administrator</strong> role. Your current role is <strong>{user.role}</strong>.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              {/* Members & RBAC */}
+              <div className="rounded-xl border border-night-edge bg-night/80 p-5 space-y-4">
+                <h2 className="text-base font-semibold text-white">
+                  Organization Members & RBAC ({members.length})
+                </h2>
+
+                <form onSubmit={handleInviteMember} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    aria-label="Member full name"
+                    value={inviteName}
+                    onChange={(e) => setInviteName(e.target.value)}
+                    placeholder="Full name"
+                    required
+                    className="rounded-lg border border-night-edge bg-night-raised px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    aria-label="Member email"
+                    type="email"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="member@company.com"
+                    required
+                    className="rounded-lg border border-night-edge bg-night-raised px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    aria-label="Member initial password"
+                    type="password"
+                    value={invitePassword}
+                    onChange={(e) => setInvitePassword(e.target.value)}
+                    minLength={8}
+                    required
+                    className="rounded-lg border border-night-edge bg-night-raised px-3 py-2 text-xs text-white"
+                  />
+                  <select
+                    aria-label="Member role"
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value as EnterpriseRole)}
+                    className="rounded-lg border border-night-edge bg-night-raised px-3 py-2 text-xs text-white"
+                  >
+                    {ALL_ROLES.filter((r) => user.role === "owner" || r.value !== "owner").map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="sm:col-span-2 rounded-lg bg-quantum py-2 text-xs font-semibold text-night hover:bg-quantum-soft disabled:opacity-50"
+                  >
+                    Add Organization Member
+                  </button>
+                </form>
+
+                <div className="overflow-x-auto" tabIndex={0}>
+                  <table className="w-full text-left text-xs">
+                    <caption className="sr-only">Organization members and assigned roles</caption>
+                    <thead className="border-b border-night-edge uppercase text-night-ink-soft">
+                      <tr>
+                        <th scope="col" className="py-2 pr-3">Member</th>
+                        <th scope="col" className="py-2 pr-3">Role</th>
+                        <th scope="col" className="py-2">Access</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-night-edge/80">
+                      {members.map((m) => (
+                        <tr key={m.membershipId}>
+                          <td className="py-2.5 pr-3">
+                            <p className="font-medium text-white">{m.fullName}</p>
+                            <p className="text-night-ink-soft">{m.email}</p>
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <select
+                              aria-label={`Role for ${m.email}`}
+                              value={m.role}
+                              disabled={busy || (m.role === "owner" && user.role !== "owner")}
+                              onChange={(e) =>
+                                void handleChangeMemberRole(
+                                  m.membershipId,
+                                  e.target.value as EnterpriseRole,
+                                )
+                              }
+                              className="rounded border border-night-edge bg-night-raised px-2 py-1 text-xs text-white"
+                            >
+                              {ALL_ROLES.map((r) => (
+                                <option key={r.value} value={r.value}>
+                                  {r.label}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="py-2.5">
+                            <button
+                              type="button"
+                              disabled={busy || m.userId === user.id}
+                              onClick={() => void handleRemoveMember(m.membershipId, m.email)}
+                              className="rounded border border-night-danger/40 px-2 py-1 text-xs text-night-danger hover:bg-night-danger/10 disabled:opacity-40"
+                            >
+                              Revoke
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Scoped Tenant API Keys */}
+              <div className="rounded-xl border border-night-edge bg-night/80 p-5 space-y-4">
+                <h2 className="text-base font-semibold text-white">
+                  Scoped Tenant API Keys ({apiKeys.length})
+                </h2>
+
+                <form onSubmit={handleCreateApiKey} className="flex gap-2">
+                  <input
+                    aria-label="API key name"
+                    value={newKeyName}
+                    onChange={(e) => setNewKeyName(e.target.value)}
+                    placeholder="e.g. GitHub Actions CI Scanner"
+                    required
+                    className="flex-1 rounded-lg border border-night-edge bg-night-raised px-3 py-2 text-xs text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg bg-quantum px-4 py-2 text-xs font-semibold text-night hover:bg-quantum-soft disabled:opacity-50"
+                  >
+                    Create Key
+                  </button>
+                </form>
+
+                {revealedKey && (
+                  <div role="alert" className="rounded-lg border border-night-warning/40 bg-night-warning-surface/20 p-3 text-xs">
+                    <p className="font-semibold text-night-warning">
+                      Copy this key now — it will not be shown again:
+                    </p>
+                    <p className="mt-1 break-all font-mono text-white">{revealedKey}</p>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {apiKeys.length === 0 ? (
+                    <p className="text-xs text-night-ink-soft">No tenant API keys issued yet.</p>
+                  ) : (
+                    apiKeys.map((k) => (
+                      <div
+                        key={k.id}
+                        className="flex items-center justify-between rounded-lg border border-night-edge bg-night-raised/70 px-3 py-2.5 text-xs"
+                      >
+                        <div>
+                          <p className="font-medium text-white">{k.name}</p>
+                          <p className="font-mono text-night-ink-soft">
+                            {k.keyPrefix}… · {k.scopes.join(", ")}
+                          </p>
+                        </div>
+                        {k.revokedAt ? (
+                          <span className="rounded-full bg-night-danger/20 px-2 py-0.5 text-night-danger">
+                            Revoked
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRevokeApiKey(k.id)}
+                            className="rounded border border-night-danger/40 px-2.5 py-1 text-night-danger hover:bg-night-danger/10"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 6: KMS & Security Monitoring */}
+      {activeTab === "kms" && (
+        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className="rounded-xl border border-night-edge bg-night/80 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-white">
+                  Per-Tenant Hybrid PQC KMS
+                </h2>
+                <p className="text-xs text-night-ink-soft">
+                  Provider: <span className="font-mono">{kmsProvider}</span> · Scheme: Ed25519 + ML-DSA-65 (FIPS 204)
+                </p>
+              </div>
+              {user.role === "owner" && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleKmsRotate()}
+                  className="rounded-lg border border-quantum/40 bg-quantum/10 px-3 py-1.5 text-xs font-semibold text-quantum-soft hover:bg-quantum/20 disabled:opacity-50"
+                >
+                  Rotate Key
+                </button>
+              )}
+            </div>
+
+            {kmsAccessDenied ? (
+              <p className="text-xs text-night-ink-soft">
+                KMS signing requires Owner, Administrator, or Security Engineer permissions.
+              </p>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  {kmsKeys.map((k) => (
+                    <div
+                      key={k.keyId}
+                      className="flex items-center justify-between rounded-lg border border-night-edge bg-night-raised/70 px-3 py-2 text-xs"
+                    >
+                      <span className="font-mono text-white">{k.keyId}</span>
+                      <span className="rounded-full bg-quantum/20 px-2 py-0.5 uppercase text-quantum-soft">
+                        v{k.version} · {k.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <form onSubmit={handleKmsSign} className="space-y-3 border-t border-night-edge pt-4">
+                  <label htmlFor="kms-payload" className="block text-xs font-medium text-night-ink-soft">
+                    Sign Attestation or Manifest Digest (Hybrid Ed25519 + ML-DSA-65)
+                  </label>
+                  <input
+                    id="kms-payload"
+                    value={kmsPayload}
+                    onChange={(e) => setKmsPayload(e.target.value)}
+                    required
+                    className="w-full rounded-lg border border-night-edge bg-night-raised px-3 py-2 font-mono text-xs text-white"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="flex-1 rounded-lg bg-quantum py-2 text-xs font-semibold text-night hover:bg-quantum-soft disabled:opacity-50"
+                    >
+                      Sign with Hybrid KMS
+                    </button>
+                    {kmsSignature && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleKmsVerify()}
+                        className="rounded-lg border border-night-success/40 bg-night-success/10 px-4 py-2 text-xs font-semibold text-night-success hover:bg-night-success/20"
+                      >
+                        Verify Signature
+                      </button>
+                    )}
+                  </div>
+                </form>
+
+                {kmsSignature && (
+                  <div className="rounded-lg border border-night-edge bg-night-raised/70 p-3 font-mono text-[11px] text-night-ink-soft space-y-1">
+                    <p>Key: <span className="text-white">{kmsSignature.keyId}</span></p>
+                    <p>SHA-256: {kmsSignature.payloadSha256.slice(0, 32)}…</p>
+                    <p>Ed25519: {kmsSignature.ed25519SignatureHex.slice(0, 32)}…</p>
+                    <p>ML-DSA-65: {kmsSignature.mlDsa65SignatureHex.slice(0, 32)}…</p>
+                    {kmsVerifyResult && (
+                      <p className={kmsVerifyResult.valid ? "text-night-success" : "text-night-danger"}>
+                        Verification: {kmsVerifyResult.valid ? "VALID" : "INVALID"} (keyKnown={String(kmsVerifyResult.keyKnown)})
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </div>
-          <div className="mt-4 overflow-x-auto" tabIndex={0}>
-            <table className="w-full text-left text-xs">
-              <caption className="sr-only">Organization audit trail entries</caption>
-              <thead className="border-b border-night-edge uppercase text-night-ink-soft">
-                <tr>
-                  <th scope="col" className="py-2 pr-3">Timestamp</th>
-                  <th scope="col" className="py-2 pr-3">Actor</th>
-                  <th scope="col" className="py-2 pr-3">Action</th>
-                  <th scope="col" className="py-2 pr-3">Resource</th>
-                  <th scope="col" className="py-2">Entry Hash</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-night-edge/80">
-                {auditLogs.map((entry) => (
-                  <tr key={entry.id}>
-                    <td className="py-2.5 pr-3 text-night-ink-soft">
-                      {new Date(entry.createdAt).toLocaleString()}
-                    </td>
-                    <td className="py-2.5 pr-3 text-night-ink">{entry.actorEmail}</td>
-                    <td className="py-2.5 pr-3 font-mono text-quantum-soft">{entry.action}</td>
-                    <td className="py-2.5 pr-3 text-night-ink-soft">{entry.resourceType}</td>
-                    <td className="py-2.5 font-mono text-night-ink-soft">
-                      {entry.entryHash.slice(0, 16)}…
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+
+          <div className="rounded-xl border border-night-edge bg-night/80 p-5 space-y-4">
+            <h2 className="text-base font-semibold text-white">Tenant Security Monitoring</h2>
+            {!monitoring ? (
+              <p className="text-xs text-night-ink-soft">
+                Security monitoring requires audit read permissions.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-lg border border-night-edge bg-night-raised/70 p-3">
+                    <p className="text-night-ink-soft">Status</p>
+                    <p className="mt-1 font-semibold uppercase text-night-success">{monitoring.status}</p>
+                  </div>
+                  <div className="rounded-lg border border-night-edge bg-night-raised/70 p-3">
+                    <p className="text-night-ink-soft">Audit Chain</p>
+                    <p className="mt-1 font-semibold text-white">
+                      {monitoring.auditChainVerified ? "Verified" : "Alert"} ({monitoring.auditTotalEntries} entries)
+                    </p>
+                  </div>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase text-night-ink-soft">Recent Security Events</p>
+                  {monitoring.recentEvents.length === 0 ? (
+                    <p className="mt-2 text-xs text-night-ink-soft">No security alerts recorded.</p>
+                  ) : (
+                    <ul className="mt-2 space-y-2 text-xs">
+                      {monitoring.recentEvents.map((ev) => (
+                        <li
+                          key={ev.id}
+                          className="rounded-lg border border-night-edge bg-night-raised/70 px-3 py-2"
+                        >
+                          <span className="font-mono uppercase text-quantum-soft">{ev.category}</span>{" "}
+                          — {ev.message}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* TAB 5: Subscription & Quotas */}
+      {/* TAB 7: Tamper-Evident Audit Trail */}
+      {activeTab === "audit" && (
+        <div className="mt-6 rounded-xl border border-night-edge bg-night/80 p-5">
+          {auditAccessDenied ? (
+            <p className="text-sm text-night-ink-soft">
+              Audit trail access requires the Analyst, Auditor, Security Engineer, Administrator, or Owner role.
+            </p>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold text-white">Organization Audit Trail</h2>
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                    auditVerified
+                      ? "bg-night-success/20 text-night-success"
+                      : "bg-night-danger/20 text-night-danger"
+                  }`}
+                >
+                  {auditVerified ? "SHA-256 Hash Chain Verified" : "Integrity Alert"}
+                </span>
+              </div>
+              <div className="mt-4 overflow-x-auto" tabIndex={0}>
+                <table className="w-full text-left text-xs">
+                  <caption className="sr-only">Organization audit trail entries</caption>
+                  <thead className="border-b border-night-edge uppercase text-night-ink-soft">
+                    <tr>
+                      <th scope="col" className="py-2 pr-3">Timestamp</th>
+                      <th scope="col" className="py-2 pr-3">Actor</th>
+                      <th scope="col" className="py-2 pr-3">Action</th>
+                      <th scope="col" className="py-2 pr-3">Resource</th>
+                      <th scope="col" className="py-2">Entry Hash</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-night-edge/80">
+                    {auditLogs.map((entry) => (
+                      <tr key={entry.id}>
+                        <td className="py-2.5 pr-3 text-night-ink-soft">
+                          {new Date(entry.createdAt).toLocaleString()}
+                        </td>
+                        <td className="py-2.5 pr-3 text-night-ink">{entry.actorEmail}</td>
+                        <td className="py-2.5 pr-3 font-mono text-quantum-soft">{entry.action}</td>
+                        <td className="py-2.5 pr-3 text-night-ink-soft">{entry.resourceType}</td>
+                        <td className="py-2.5 font-mono text-night-ink-soft">
+                          {entry.entryHash.slice(0, 16)}…
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 8: Subscription & Quotas */}
       {activeTab === "billing" && billing && (
         <div className="mt-6 space-y-6">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
