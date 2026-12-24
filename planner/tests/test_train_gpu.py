@@ -7,10 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from torch_geometric.data import Data
-
+# Guard BEFORE the torch/PyG imports it protects. A skip marker placed after
+# the import cannot fire: the import raises during collection first, and a
+# collection-time ImportError aborts the whole session rather than skipping.
 torch = pytest.importorskip("torch")
 pyg = pytest.importorskip("torch_geometric")
+
+from torch_geometric.data import Data  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

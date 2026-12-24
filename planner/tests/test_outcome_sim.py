@@ -15,6 +15,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# Most of this module is pure Python (risk rates, durations, the QRD formula,
+# the subset DP, Smith's rule, projection feasibility, heuristic scores,
+# synthetic generation). Only the PyG graph-construction tests at the bottom
+# need tensors — they import torch locally — so this module does not need a
+# module-level guard. outcome_sim is now torch-free by design.
+
 from qtrust_planner.outcome_sim import (  # noqa: E402
     CRITICALITY_WEIGHTS,
     MigrationEstate,
@@ -199,7 +205,14 @@ class TestEstateFromCbom:
 
 
 class TestOutcomeGraph:
+    # build_outcome_graph returns a PyG Data object, so only these two tests
+    # need torch. The guard MUST live inside each test, never in the class
+    # body or at module scope: pytest.importorskip raises Skipped at
+    # *collection* time, which discards the whole module — including the ~26
+    # pure-Python tests above that run fine without torch.
     def test_shapes_labels_determinism(self):
+        pytest.importorskip("torch")
+        pytest.importorskip("torch_geometric")
         e = generate_synthetic_estate(7, seed=42)
         g1 = build_outcome_graph(e)
         g2 = build_outcome_graph(e)
@@ -212,6 +225,8 @@ class TestOutcomeGraph:
         assert torch_equal(g1.x, g2.x)
 
     def test_labels_come_from_optimum(self):
+        pytest.importorskip("torch")
+        pytest.importorskip("torch_geometric")
         e = _two_asset_estate()
         g = build_outcome_graph(e)
         assert g.y_order.tolist() == [0, 1]  # heavy RSA first
