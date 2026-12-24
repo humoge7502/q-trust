@@ -87,6 +87,8 @@ The workflows that provide those checks are:
 | `.github/workflows/publish-docker.yml` | GHCR image publishing after verification |
 | `.github/workflows/prod-canary.yml` | Manual production canary |
 | `.github/workflows/vercel-promote.yml` | Manual promotion of `main` to Vercel production |
+| `.github/workflows/release-drafter.yml` | Maintains the draft GitHub Release from merged PR labels |
+| `.github/workflows/crypto-gate-selftest.yml` | Manual (dispatch-only) advisory selftest of the composite crypto-gate action |
 
 All 29 required contexts are backed by a check-run that reports. The original 28
 were verified against the check-run list for `main` HEAD. `Docs Build (VitePress)`
