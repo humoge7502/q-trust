@@ -29,6 +29,7 @@ jobs:
   release:
     name: Build, attest, publish release
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write        # create the GitHub Release
       id-token: write        # OIDC for build provenance attestation
