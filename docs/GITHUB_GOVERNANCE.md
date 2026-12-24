@@ -153,6 +153,14 @@ read**, stored as the `PROTECTION_PARITY_TOKEN` secret. Until that secret
 exists, the workflow runs the selftest and then **reports parity as
 UNVERIFIED** — it does not claim the two configurations agree.
 
+`Guardrails Agree (classic + ruleset)` is deliberately **not** in the required
+list and must not be added while the secret is absent. The job exits `0` when
+`PROTECTION_PARITY_TOKEN` is missing — it reports *not verified* rather than
+failing — so requiring it today would add a context that always passes. That
+is the one kind of gate worse than no gate: it reads as enforcement in the
+branch-protection UI while enforcing nothing. Promote it only after a run with
+a live token has reported parity; see Manual owner action 7.
+
 Two naming details matter when adding new required checks:
 
 - Matrix jobs use a bare `jobs.<id>.name`, and GitHub appends the matrix value,
