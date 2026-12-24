@@ -295,3 +295,11 @@ hackathon/demo/estate/
 
 # Accidental Windows PowerShell module cache
 **/Microsoft/Windows/PowerShell/ModuleAnalysisCache
+
+# --- database backup artifacts (never commit) ---
+# scripts/backup_postgres.sh writes to $ROOT/backups by default. A `pg_dump -Fc`
+# carries the full schema and every row of every table, and is regenerable from
+# the database it came from -- so it must never enter version control. The
+# manifest beside it is covered by the directory rule.
+backups/
+*.dump
