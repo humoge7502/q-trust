@@ -6,12 +6,18 @@
 #   • github-actions → .github/workflows/*            (root)
 #   • npm            → backend/package.json           (Fastify API)
 #   • npm            → frontend/package.json          (Next.js)
+#   • npm            → docs-v2/package.json           (VitePress docs site)
 #   • pip            → inspector/pyproject.toml       (qtrust-inspector)
 #   • pip            → sdk/pyproject.toml             (qtrust-sdk)
 #   • pip            → planner/requirements.txt       (GNN/RL planner)
 #   • pip            → requirements-gpu.txt           (root, GPU training stack)
 #   • docker         → backend/Dockerfile             (GHCR qtrust-backend)
 #   • docker         → planner/Dockerfile             (GHCR qtrust-planner)
+#
+# Rule: every committed package-lock.json / requirements manifest gets an
+# entry here. docs-v2 shipped its own lockfile with no entry, so its two
+# advisories (vite 6.4.5, es-toolkit 1.52.0) never produced a fix PR — both
+# sat open until they were found by hand.
 #
 # Grouping strategy: minor + patch updates for an ecosystem arrive as ONE
 # grouped PR ("chore(deps): …"); major version bumps stay individual so
@@ -125,6 +131,43 @@ updates:
           - "wagmi"
           - "viem"
           # Framework + wallet stack: majors reviewed individually.
+        update-types:
+          - "minor"
+          - "patch"
+    cooldown:
+      default-days: 7
+
+  # ── Docs site (npm, VitePress) ──────────────────────────────────────────
+  # docs-v2 builds the VitePress site that ships the public documentation.
+  # Its `overrides` block carries the advisory floors (vite, es-toolkit);
+  # this entry is what keeps those floors moving when a new advisory lands.
+  # The docs toolchain majors are reviewed individually: a vitepress or
+  # mermaid major can break plugin resolution, which the `Docs Build
+  # (VitePress)` check catches before it reaches a deploy.
+  - package-ecosystem: npm
+    directory: /docs-v2
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    reviewers:
+      - humoge7502
+    labels:
+      - "chore"
+      - "deps"
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(dev-deps)"
+    groups:
+      docs-v2-minor-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "vitepress"
+          - "mermaid"
+          - "vitepress-plugin-mermaid"
+          # Docs toolchain: majors reviewed individually.
         update-types:
           - "minor"
           - "patch"

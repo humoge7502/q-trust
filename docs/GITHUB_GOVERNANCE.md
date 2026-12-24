@@ -88,9 +88,12 @@ The workflows that provide those checks are:
 | `.github/workflows/prod-canary.yml` | Manual production canary |
 | `.github/workflows/vercel-promote.yml` | Manual promotion of `main` to Vercel production |
 
-All 28 required contexts were verified to actually report on `main`: each one
-appears in the check-run list for the current `main` HEAD. Two naming details
-matter when adding new required checks:
+All 29 required contexts are backed by a check-run that reports. The original 28
+were verified against the check-run list for `main` HEAD. `Docs Build (VitePress)`
+is the 29th: it was verified to exist and pass on a pull request before being
+added, and it begins reporting on `main` with the first push after its
+introducing PR merges. Two naming details matter when adding new required
+checks:
 
 - Matrix jobs use a bare `jobs.<id>.name`, and GitHub appends the matrix value,
   producing names such as `CodeQL Analysis (python)`,
