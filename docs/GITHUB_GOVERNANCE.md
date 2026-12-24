@@ -90,15 +90,33 @@ The workflows that provide those checks are:
 | `.github/workflows/release-drafter.yml` | Maintains the draft GitHub Release from merged PR labels |
 | `.github/workflows/crypto-gate-selftest.yml` | Manual (dispatch-only) advisory selftest of the composite crypto-gate action |
 
-All 30 required contexts are backed by a check-run that reports. The original 28
-were verified against the check-run list for `main` HEAD. Two were added later
-under the same rule — each existed and had passed on a pull request before it
-was required — and each begins reporting on `main` with the first push after
-its introducing PR merges: `Docs Build (VitePress)` (29th) and
-`Hosted Scanner Tests` (30th). All 30 carry an explicit `app_id` binding to the
-GitHub Actions app, so the check-run that satisfies each context is the one this
+All 37 required contexts are backed by a check-run that reports. The original 28
+were verified against the check-run list for `main` HEAD. Nine were added later,
+each only after it existed and had already reported `success` on a pull request:
+
+- `Docs Build (VitePress)` and `Hosted Scanner Tests` close the two packages
+  that previously had no gate at all. Neither reports on `main` until the first
+  push after its introducing PR merges, which is why the pull-request evidence
+  was the bar for requiring them.
+- `Conventional PR Title`, `Dependency Review`, and `Metric Consistency Gate`
+  were running and passing on every pull request without ever being required.
+  A gate that cannot block a merge is documentation, not a control.
+- `Post-Quantum Cryptography Scan (csharp|go|java|python)`. The matrix was
+  previously half-promoted — `javascript` and `rust` gated merges while their
+  four siblings from the same job did not, so a PQC regression in any
+  unpromoted language could merge green.
+
+All 37 carry an explicit `app_id` binding (integration `15368`, the GitHub
+Actions app), so the check-run that satisfies each context is the one this
 repository's workflows produce; a same-named check-run from any other app cannot
-satisfy it. Two naming details matter when adding new required checks:
+satisfy it. `CodeQL` and `qtrust-inspector` are deliberately **not** required:
+they are code-scanning app results, not workflow jobs, so their names are
+produced outside this repository and a rename would deadlock every pull request
+with no repo-side fix. `CodeQL Analysis (python)` and
+`CodeQL Analysis (javascript-typescript)` are required and already gate the
+analysis itself.
+
+Two naming details matter when adding new required checks:
 
 - Matrix jobs use a bare `jobs.<id>.name`, and GitHub appends the matrix value,
   producing names such as `CodeQL Analysis (python)`,
@@ -146,8 +164,6 @@ expose a setting on the current plan:
 - Secret scanning non-provider patterns: disabled.
 - Actions SHA-pinning policy: not enforced by the repository setting
   (`sha_pinning_required=false`), even though workflows are pinned.
-- Rulesets: no native repository ruleset currently exists; classic branch
-  protection is active. Rulesets are preferred when available on the plan.
 - Signed commits: not required (`required_signatures.enabled=false`) because
   current commits and contributors do not consistently sign commits.
 - `pypi` environment has no protection rules; add a required reviewer or
@@ -199,7 +215,12 @@ pull requests.
 Some settings are repository-owner or GitHub-plan actions and cannot be
 changed by a workflow or by repository code. At minimum, confirm:
 
-1. Repository ruleset for `main` (Settings → Rules → Rulesets).
+1. Review the `main-protection` ruleset (Settings → Rules → Rulesets, id
+   `30411220`). It exists and is active; it is not an action item. Two of its
+   parameters are policy choices rather than facts and are safe to change:
+   `allowed_merge_methods` currently permits `merge`, `squash`, and `rebase`,
+   and `require_last_push_approval` is false. Classic protection expressed no
+   opinion on either.
 2. `pypi` environment protection and required reviewer (Settings →
    Environments → pypi).
 3. Whether the GitHub plan supports required signed commits and whether the
