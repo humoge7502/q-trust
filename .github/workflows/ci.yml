@@ -223,9 +223,14 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install planner dependencies (CPU torch)
+        # requirements.txt caps torch<2.16: torch 2.16 removed `torch.jit.script`,
+        # which torch-geometric 2.8.1 calls at import time. The CPU index has to
+        # be carried onto THIS install rather than done as a preceding
+        # `pip install torch` — resolving the cap against PyPI alone would fetch
+        # the multi-gigabyte CUDA build. `2.15.0+cpu` outranks PyPI's `2.15.0`
+        # under PEP 440 local-version ordering, so the CPU wheel wins the resolve.
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -r planner/requirements.txt
+          pip install -r planner/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
           pip install pytest httpx scipy numpy
       - name: Run planner tests
         run: pytest planner/tests/ -v
