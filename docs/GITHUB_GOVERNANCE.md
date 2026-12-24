@@ -280,6 +280,12 @@ pointers. Agents must:
 Agents should work on isolated feature branches and submit changes through
 pull requests.
 
+These seven rules are mirrored in [`AGENTS.md`](../AGENTS.md) under
+**Safety rules (non-negotiable)**, which is the canonical copy that agents
+actually load. This list and that section must be updated together — the
+rules here are a summary for reviewers, not a second source of truth. If the
+two ever disagree, `AGENTS.md` wins and this list is the thing that is wrong.
+
 ## Manual owner actions
 
 Some settings are repository-owner or GitHub-plan actions and cannot be
