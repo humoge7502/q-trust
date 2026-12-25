@@ -1,0 +1,35 @@
+{
+  "$comment": "Reviewed licence exceptions for the production dependency tree. Every entry has been examined by hand and points at the finding that tracks it. Adding an entry is a decision, not a formality: it records that the licence is either satisfied by how Q-Trust uses the package, or is a known open item escalated to counsel. 'pending legal review' means exactly that -- these packages are NOT cleared. See reports/enterprise_mission/IP_AND_LICENSE_REVIEW.md.",
+  "exceptions": [
+    {
+      "name": "@metamask/sdk",
+      "version": "0.33.1",
+      "status": "pending legal review",
+      "reason": "No licence field; LICENSE reads 'Copyright ConsenSys Software Inc. 2022. All rights reserved.' Reached via wagmi > @wagmi/connectors. Finding 4.2 -- counsel must confirm the grant before commercial redistribution."
+    },
+    {
+      "name": "@metamask/sdk-communication-layer",
+      "version": "0.33.1",
+      "status": "pending legal review",
+      "reason": "Same ConsenSys 'all rights reserved' terms as @metamask/sdk. Finding 4.2."
+    },
+    {
+      "name": "@metamask/sdk-install-modal-web",
+      "version": "0.32.1",
+      "status": "pending legal review",
+      "reason": "ConsenSys MetaMask SDK family; no licence field. Finding 4.2."
+    },
+    {
+      "name": "@metamask/eth-json-rpc-provider",
+      "version": "1.0.1",
+      "status": "pending legal review",
+      "reason": "No licence field and no LICENSE file in the published package. Reached via wagmi > @wagmi/connectors > cbw-sdk > eth-block-tracker. Finding 4.3."
+    },
+    {
+      "name": "gsap",
+      "version": "3.15.1",
+      "status": "pending legal review",
+      "reason": "Licence is the GSAP 'standard no charge' URL string, not an SPDX identifier. Free for most uses but not OSI-approved and carries its own terms. 57 import sites under frontend/src/components/motion/. Finding 4.4."
+    }
+  ]
+}

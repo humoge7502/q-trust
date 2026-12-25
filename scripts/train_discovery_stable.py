@@ -33,13 +33,13 @@ import statistics
 import sys
 import time
 from collections import Counter
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from _paths import REPO_ROOT, datasets_dir, display_path
+
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-DATASETS = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets")
+DATASETS = datasets_dir()
 CORPUS_PATHS = {
     3: DATASETS / "code_corpus_v3.json",
     4: DATASETS / "code_corpus_v4.json",
@@ -247,7 +247,7 @@ def main() -> None:
         "name": args.name,
         "corpus_version": args.corpus_version,
         "evaluation_corpus_version": args.eval_corpus_version or args.corpus_version,
-        "corpus_path": str(corpus_path),
+        "corpus_path": corpus_path.name,
         "corpus_stats": corpus_doc.get("stats", {}),
         "split": {
             "protocol": "keyed SHA-256 source buckets (stable under corpus growth)",
@@ -261,6 +261,8 @@ def main() -> None:
         },
         "training": {
             **fit_result,
+            **({"saved_to": display_path(fit_result["saved_to"])}
+               if fit_result.get("saved_to") else {}),
             "epochs": args.epochs,
             "max_len": args.max_len,
             "batch_size": args.batch_size,

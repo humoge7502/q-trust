@@ -48,9 +48,10 @@ import os
 import random
 from collections import Counter
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-CBOM_DIR = os.path.join(ROOT, "q-trust-datasets", "planner", "data", "real_cboms")
-OUT = os.path.join(ROOT, "q-trust", "paper", "analysis", "labelling_efficiency.json")
+from _paths import paper_analysis_dir, planner_data_dir
+
+CBOM_DIR = str(planner_data_dir() / "real_cboms")
+OUT = str(paper_analysis_dir() / "labelling_efficiency.json")
 DEFAULT_KEY = 2048
 
 

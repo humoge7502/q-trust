@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,9 +17,14 @@ const TEST_DIR = mkdtempSync(path.join(tmpdir(), "qtrust-evidence-"));
 process.env.QTRUST_EVIDENCE_DB_PATH = path.join(TEST_DIR, "chain.jsonl");
 process.env.QTRUST_API_KEYS = "evidence-test-key";
 
-const { createEvidenceStore, computeIntegrityHash, verifyChain, GENESIS_HASH } = await import(
-  "../src/services/evidence-store.js"
-);
+const {
+  createEvidenceStore,
+  computeIntegrityHash,
+  verifyChain,
+  GENESIS_HASH,
+  CURRENT_LEDGER_VERSION,
+  LEGACY_LEDGER_VERSION,
+} = await import("../src/services/evidence-store.js");
 const { registerScannerRoutes } = await import("../src/routes/scanner.js");
 
 const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
@@ -60,6 +66,51 @@ describe("evidence store (JSONL fallback)", () => {
       i === 1 ? { ...entry, previousHash: "f".repeat(64) } : entry,
     );
     expect(verifyChain(forked).valid).toBe(false);
+  });
+
+  it("includes version in the integrity hash so version tampering is detected", () => {
+    const entry = {
+      version: CURRENT_LEDGER_VERSION,
+      data: { scanTarget: "version-bound" },
+      previousHash: GENESIS_HASH,
+      chainIndex: 0,
+    };
+    const hash = computeIntegrityHash(entry);
+    expect(computeIntegrityHash({ ...entry, version: "9.9" })).not.toBe(hash);
+
+    const valid = { ...entry, integrityHash: hash };
+    expect(verifyChain([valid])).toEqual({ valid: true });
+    expect(verifyChain([{ ...valid, version: "9.9" }])).toMatchObject({
+      valid: false,
+      reason: "integrity_hash_mismatch",
+    });
+  });
+
+  it("keeps legacy 1.0 entries verifiable without letting their version be edited", () => {
+    const entry = {
+      version: LEGACY_LEDGER_VERSION,
+      data: { scanTarget: "legacy-entry" },
+      previousHash: GENESIS_HASH,
+      chainIndex: 0,
+    };
+    // Pre-D-12 formula: version was not part of the hashed payload.
+    const legacyHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          data: entry.data,
+          previousHash: entry.previousHash,
+          chainIndex: entry.chainIndex,
+        }),
+      )
+      .digest("hex");
+    const legacy = { ...entry, integrityHash: legacyHash };
+
+    expect(verifyChain([legacy])).toEqual({ valid: true });
+    // Switching the version marker cannot borrow the legacy fallback.
+    expect(verifyChain([{ ...legacy, version: CURRENT_LEDGER_VERSION }])).toMatchObject({
+      valid: false,
+      reason: "integrity_hash_mismatch",
+    });
   });
 
   it("hashes by value, not by key order (survives a JSONB round trip)", () => {

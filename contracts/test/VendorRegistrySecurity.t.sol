@@ -18,7 +18,7 @@ contract VendorRegistrySecurityTest is Test {
     bytes32 private constant _PRODUCT_ATTESTATION_TYPEHASH =
         keccak256(
             "ProductAttestation(string productId,string version,string algorithm,"
-            "bool supported,string evidenceURI,uint256 nonce)"
+            "bool supported,string evidenceURI,uint256 nonce,uint256 deadline)"
         );
 
     function _sign(
@@ -29,7 +29,8 @@ contract VendorRegistrySecurityTest is Test {
         string memory algorithm,
         bool supported,
         string memory evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
@@ -39,7 +40,8 @@ contract VendorRegistrySecurityTest is Test {
                 keccak256(abi.encodePacked(algorithm)),
                 supported,
                 keccak256(abi.encodePacked(evidenceURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         bytes32 digest = keccak256(
@@ -70,10 +72,10 @@ contract VendorRegistrySecurityTest is Test {
     function test_RevertWhen_SignedDuplicateDifferentNonce() public {
         bytes memory sig0 = _sign(
             vendorSigner, vendorSk, "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0
-        );
+        , block.timestamp + 365 days);
         vm.prank(relayer);
         bytes32 attId = registry.attestProductSigned(
-            "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, sig0
+            "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE", 0, block.timestamp + 365 days,  sig0
         );
         assertEq(attId, _expectedAttestationId(vendorSigner, "Prod-A", "2.0", "ML-KEM-768"));
 
@@ -82,13 +84,13 @@ contract VendorRegistrySecurityTest is Test {
 
         bytes memory sig1 = _sign(
             vendorSigner, vendorSk, "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE-v2", 1
-        );
+        , block.timestamp + 365 days);
         vm.prank(relayer);
         vm.expectRevert(
             abi.encodeWithSelector(VendorRegistry.DuplicateAttestation.selector, attId)
         );
         registry.attestProductSigned(
-            "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE-v2", 1, sig1
+            "Prod-A", "2.0", "ML-KEM-768", true, "ipfs://QmE-v2", 1, block.timestamp + 365 days,  sig1
         );
 
         // No silent overwrite: lookup arrays stay at one entry and the nonce
@@ -124,10 +126,10 @@ contract VendorRegistrySecurityTest is Test {
             string memory pid = string.concat("Prod-", vm.toString(seed), "-", vm.toString(i));
             bytes memory sig = _sign(
                 vendorSigner, vendorSk, pid, "2.0", "ML-KEM-768", true, "ipfs://QmE", i
-            );
+            , block.timestamp + 365 days);
             vm.prank(relayer);
             bytes32 attId = registry.attestProductSigned(
-                pid, "2.0", "ML-KEM-768", true, "ipfs://QmE", i, sig
+                pid, "2.0", "ML-KEM-768", true, "ipfs://QmE", i, block.timestamp + 365 days,  sig
             );
 
             assertTrue(attId != bytes32(0), "distinct product must attest successfully");
@@ -152,19 +154,19 @@ contract VendorRegistrySecurityTest is Test {
             string memory pid = string.concat("Good-", vm.toString(i));
             bytes memory sig = _sign(
                 vendorSigner, vendorSk, pid, "3.1", "SLH-DSA-128s", true, "ipfs://QmE", i
-            );
+            , block.timestamp + 365 days);
             vm.prank(relayer);
-            registry.attestProductSigned(pid, "3.1", "SLH-DSA-128s", true, "ipfs://QmE", i, sig);
+            registry.attestProductSigned(pid, "3.1", "SLH-DSA-128s", true, "ipfs://QmE", i, block.timestamp + 365 days,  sig);
         }
         assertEq(registry.getAttestationsByVendor(vendorSigner).length, 5);
 
         bytes memory dupSig = _sign(
             vendorSigner, vendorSk, "Good-0", "3.1", "SLH-DSA-128s", true, "ipfs://QmDup", 5
-        );
+        , block.timestamp + 365 days);
         vm.prank(relayer);
         vm.expectRevert();
         registry.attestProductSigned(
-            "Good-0", "3.1", "SLH-DSA-128s", true, "ipfs://QmDup", 5, dupSig
+            "Good-0", "3.1", "SLH-DSA-128s", true, "ipfs://QmDup", 5, block.timestamp + 365 days,  dupSig
         );
 
         assertEq(

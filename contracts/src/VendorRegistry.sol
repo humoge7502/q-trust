@@ -7,6 +7,7 @@ import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title VendorRegistry — vendors post PQC readiness attestations
@@ -25,6 +26,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
     error InvalidAttestationLimit(uint256 provided);
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     /// @notice Default, minimum, and maximum bounds for the configurable
     ///         per-product attestation cap.
@@ -37,6 +39,13 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
     uint16 public maxAttestationsPerProduct;
 
     bytes32 public constant VENDOR_ADMIN_ROLE = keccak256("VENDOR_ADMIN_ROLE");
+
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     event VendorRegistered(address indexed vendorDid, string name, string metadataURI, uint256 timestamp);
     event VendorDeactivated(address indexed vendorDid, uint256 timestamp);
@@ -82,7 +91,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
     bytes32 private constant _PRODUCT_ATTESTATION_TYPEHASH =
         keccak256(
             "ProductAttestation(string productId,string version,string algorithm,"
-            "bool supported,string evidenceURI,uint256 nonce)"
+            "bool supported,string evidenceURI,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -103,17 +112,16 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(VENDOR_ADMIN_ROLE, msg.sender);
         maxAttestationsPerProduct = DEFAULT_MAX_ATTESTATIONS_PER_PRODUCT;
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustVendorRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustVendorRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -126,14 +134,12 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustVendorRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustVendorRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -157,7 +163,8 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         string calldata algorithm,
         bool supported,
         string calldata evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -171,7 +178,8 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
                         keccak256(abi.encodePacked(algorithm)),
                         supported,
                         keccak256(abi.encodePacked(evidenceURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -186,27 +194,35 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         bool supported,
         string calldata evidenceURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external whenNotPaused returns (bytes32 attestationId) {
         address signer = _recoverSigner(
-            productId, version, algorithm, supported, evidenceURI, nonce, signature
+            productId, version, algorithm, supported, evidenceURI, nonce, deadline, signature
         );
-        if (signer == address(0)) revert InvalidSignature();
-        // Audit H-1: re-check VENDOR_ROLE on the signed path, mirroring every
-        // other registry's signed flow. Without this, a vendor whose role was
-        // revoked via revokeRole(VENDOR_ROLE, vendor) but who was not also
-        // deactivated could still post signed attestations through a relayer.
-        if (!hasRole(VENDOR_ROLE, signer)) revert NotVendor(signer);
-        if (nonces[signer] != nonce) {
-            revert InvalidNonce(signer, nonce, nonces[signer]);
-        }
-        if (!_vendors[signer].active) revert VendorInactive(signer);
-
-        nonces[signer] = nonce + 1;
-
+        _authorizeSigned(signer, nonce, deadline);
         return _storeAttestation(
             signer, productId, version, algorithm, supported, evidenceURI
         );
+    }
+
+    /// @dev QT-25: signed-path authorization in its own frame. Keeping these checks
+    ///      inline held too many values live across the storage write (stack too
+    ///      deep at eight calldata parameters).
+    function _authorizeSigned(address signer, uint256 nonce, uint256 deadline) internal {
+        // Audit H-1: re-check VENDOR_ROLE on the signed path, mirroring every other
+        // registry's signed flow. Without this, a vendor whose role was revoked via
+        // revokeRole(VENDOR_ROLE, vendor) but who was not also deactivated could
+        // still post signed attestations through a relayer.
+        if (!hasRole(VENDOR_ROLE, signer)) revert NotVendor(signer);
+        if (nonces[signer] != nonce) revert InvalidNonce(signer, nonce, nonces[signer]);
+        if (!_vendors[signer].active) revert VendorInactive(signer);
+        // QT-25: checked after the nonce comparison and before the increment. After
+        // the bump a stale relay would permanently burn a valid nonce slot, and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
+
+        nonces[signer] = nonce + 1;
     }
 
     /// @dev Recover the EIP-712 signer of a product attestation.
@@ -217,6 +233,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         bool supported,
         string calldata evidenceURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -232,7 +249,8 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
                         keccak256(abi.encodePacked(algorithm)),
                         supported,
                         keccak256(abi.encodePacked(evidenceURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -376,7 +394,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -416,8 +434,7 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
         bytes32[] storage ids = _attestationsByVendor[vendorDid];
         total = ids.length;
         if (offset >= total || limit == 0) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {
@@ -451,5 +468,25 @@ contract VendorRegistry is AccessControl, Pausable, Initializable, UUPSUpgradeab
             }
         }
         return (false, address(0), bytes32(0));
+    }
+
+    /// @notice Check whether a SPECIFIC vendor attests support for a product triple.
+    /// @dev    QT-27: checkProductSupport() returns the first matching attestation
+    ///         from ANY registered vendor, so it cannot answer "does vendor V
+    ///         support this?". The attestation id is deterministic in the vendor
+    ///         and the product triple, so this is a direct lookup (O(1)).
+    function checkProductSupportByVendor(
+        string calldata productId,
+        string calldata version,
+        string calldata algorithm,
+        address vendorDid
+    ) external view returns (bool supported, bytes32 attestationId) {
+        bytes32 productIdHash = keccak256(abi.encode(productId, version, algorithm));
+        bytes32 id = keccak256(abi.encode(vendorDid, productIdHash));
+        ProductAttestation storage att = _attestations[id];
+        if (att.vendorDid == address(0) || att.revoked || !att.supported) {
+            return (false, bytes32(0));
+        }
+        return (true, id);
     }
 }

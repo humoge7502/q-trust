@@ -309,7 +309,8 @@ def main() -> None:
     # A different account (the deployer, acting as relayer) submits the signed
     # attestation — the vendor only signed off-chain. Gasless flow.
     client.attest_product_signed(
-        "SignerCorp-HSM", "3.0", "ML-KEM-1024", True, "ipfs://QmE712", nonce, signature
+        "SignerCorp-HSM", "3.0", "ML-KEM-1024", True, "ipfs://QmE712", nonce,
+        typed_data["message"]["deadline"], signature
     )
     supported, vendor, _ = ro.check_product_support("SignerCorp-HSM", "3.0", "ML-KEM-1024")
     assert supported and vendor.lower() == v2_addr.lower()

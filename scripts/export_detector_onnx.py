@@ -21,6 +21,8 @@ import onnxruntime as ort
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
+from _paths import display_path
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CHECKPOINT = ROOT / "qtrust_ai" / "artifacts" / "crypto_codebert_v4"
 
@@ -122,7 +124,7 @@ def export(checkpoint: Path, out_dir: Path, opset: int) -> dict:
     import transformers
 
     report = {
-        "checkpoint": str(checkpoint),
+        "checkpoint": display_path(checkpoint),
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "versions": {
             "torch": torch.__version__,

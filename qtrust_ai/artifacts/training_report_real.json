@@ -72,7 +72,7 @@
           "train_accuracy": 0.9686,
           "final_loss": 0.0774,
           "gpus_visible": 1,
-          "saved_to": "/home/nvidia/Project/qtrust_ai/artifacts/crypto_codebert"
+          "saved_to": "qtrust_ai/artifacts/crypto_codebert"
         },
         "_eval": {
           "precision": 0.9279,

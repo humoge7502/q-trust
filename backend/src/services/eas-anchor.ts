@@ -24,17 +24,28 @@
  * upgrade (impl slot 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc).
  */
 import {
+  createPublicClient,
   createWalletClient,
   decodeAbiParameters,
   encodeAbiParameters,
   http,
+  parseEventLogs,
   type Address,
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { base, baseSepolia } from "viem/chains";
+import { CHAIN, CHAIN_ID } from "../config.js";
 import type { AssessmentManifest } from "./assessment-manifest.js";
 import { manifestDigest } from "./assessment-manifest.js";
+import { getPublicClient, getWalletClient as getPooledWalletClient } from "./rpc-pool.js";
+import {
+  RelayerGuard,
+  createRedisSpendPersistence,
+  relayerFinancialConfigFromEnv,
+  receiptCostWei,
+} from "./relayer-guard.js";
+import { assertReceiptSucceeded } from "./receipt-decode.js";
 
 export const EAS_SCHEMA_REGISTRY_PREDEPLOY = "0x4200000000000000000000000000000000000020";
 export const EAS_PREDEPLOY = "0x4200000000000000000000000000000000000021";
@@ -147,9 +158,37 @@ export interface EasAnchorResult {
   chainId: number;
 }
 
+/** EAS ABI subset: attest(...) + Attested event (uid is emitted, not returned). */
+const EAS_ABI = [
+  {
+    name: "attest",
+    type: "function",
+    stateMutability: "payable",
+    inputs: ATTEST_REQUEST_TYPES,
+    outputs: [{ name: "uid", type: "bytes32" }],
+  },
+  {
+    name: "Attested",
+    type: "event",
+    inputs: [
+      { name: "recipient", type: "address", indexed: true },
+      { name: "attester", type: "address", indexed: true },
+      { name: "uid", type: "bytes32", indexed: false },
+      { name: "schemaUID", type: "bytes32", indexed: true },
+    ],
+  },
+] as const;
+
+const easGuard = new RelayerGuard(relayerFinancialConfigFromEnv(), createRedisSpendPersistence());
+
 /**
  * Submit one EAS attestation. Fails closed when unconfigured.
  * `signerKey` must come from operator env; callers must not log it.
+ *
+ * QT-18: the default path routes through the shared RPC pool (no public
+ * default-RPC fallback bypassing failover) and the relayer financial guard,
+ * waits for the receipt, fails on revert, and decodes the real attestation
+ * UID from the Attested event — previously it returned "" without waiting.
  */
 export async function anchorAssessmentToEas(input: {
   manifest: AssessmentManifest;
@@ -167,28 +206,41 @@ export async function anchorAssessmentToEas(input: {
   if (!key) {
     throw new Error("EAS signer key not configured (QTRUST_EAS_SIGNER_KEY); refusing to fake an attestation");
   }
-  const chainId = input.chainId ?? Number(process.env.QTRUST_CHAIN_ID ?? 84532);
+  const chainId = input.chainId ?? Number(process.env.QTRUST_CHAIN_ID ?? CHAIN_ID);
   const chain = chainId === base.id ? base : baseSepolia;
-  const rpcUrl = input.rpcUrl ?? process.env.QTRUST_RPC_URL ?? "";
   const account = privateKeyToAccount(key);
-  const wallet = createWalletClient({
-    account,
-    chain,
-    transport: http(rpcUrl || undefined),
+
+  // Custom rpcUrl/chainId (tests/anvil) use a dedicated client; the default
+  // path uses the shared pool so failover/health apply to reads and receipts.
+  const customRpc = Boolean(input.rpcUrl) || chainId !== CHAIN.id;
+  const rpcUrl = input.rpcUrl ?? process.env.QTRUST_RPC_URL ?? "";
+  const readClient = customRpc
+    ? createPublicClient({ chain, transport: http(rpcUrl || undefined) })
+    : getPublicClient();
+  const wallet = customRpc
+    ? createWalletClient({ account, chain, transport: http(rpcUrl || undefined) })
+    : getPooledWalletClient(account);
+
+  // Financial guard: balance, daily spend cap, fee ceiling (same semantics
+  // as the relayer paths). The EAS signer is distinct, so balance is read
+  // for THIS account; the spend ledger shares the durable daily window.
+  await easGuard.assertCanBroadcast({
+    relayerAddress: account.address,
+    getBalance: (addr) => readClient.getBalance({ address: addr }),
+    getBaseFeeGwei: async () => {
+      try {
+        const block = await readClient.getBlock();
+        return block.baseFeePerGas === undefined ? null : Number(block.baseFeePerGas) / 1e9;
+      } catch {
+        return null;
+      }
+    },
   });
 
   const data = encodeBoundAssessmentData({ manifest: input.manifest, validUntil: input.validUntil });
   const txHash = await wallet.writeContract({
     address: EAS_PREDEPLOY as Address,
-    abi: [
-      {
-        name: "attest",
-        type: "function",
-        stateMutability: "payable",
-        inputs: ATTEST_REQUEST_TYPES,
-        outputs: [{ name: "uid", type: "bytes32" }],
-      },
-    ],
+    abi: EAS_ABI,
     functionName: "attest",
     args: [
       {
@@ -205,10 +257,27 @@ export async function anchorAssessmentToEas(input: {
     ],
   });
 
+  const receipt = await readClient.waitForTransactionReceipt({ hash: txHash, timeout: 120_000 });
+  const costWei = receiptCostWei(receipt);
+  if (costWei > 0n) {
+    const gwei = receipt.effectiveGasPrice !== undefined ? Number(receipt.effectiveGasPrice) / 1e9 : 0;
+    await easGuard.recordSpendDurable(costWei, gwei);
+  }
+  // Throw when the tx reverted; never report a failed attestation as anchored.
+  assertReceiptSucceeded(receipt, "EAS attest");
+
+  const attestedLogs = parseEventLogs({
+    abi: EAS_ABI,
+    logs: receipt.logs,
+    eventName: "Attested",
+  });
+  const uid = (attestedLogs[0]?.args as { uid?: Hex } | undefined)?.uid;
+  if (!uid || !/^0x[0-9a-fA-F]{64}$/.test(uid)) {
+    throw new Error("EAS attestation receipt did not contain an Attested event with a uid");
+  }
+
   return {
-    // UID is derived on-chain post-inclusion; surface the tx hash honestly
-    // and let callers resolve the UID from the receipt via the verifier.
-    attestationUid: "",
+    attestationUid: uid,
     txHash,
     schemaUid,
     chainId,

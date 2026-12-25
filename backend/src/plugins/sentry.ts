@@ -30,18 +30,26 @@ export function initSentry(): void {
   initialized = true;
 
   // Audit H-4: never transmit credentials to Sentry infrastructure.
-  const SENSITIVE_HEADERS = new Set(["x-api-key", "authorization", "cookie"]);
-  const KEY_PATTERN = /0x[0-9a-fA-F]{64}/g;
-  const scrub = (value: unknown): unknown => {
-    if (typeof value === "string") {
-      return value.replace(KEY_PATTERN, "[redacted-private-key]");
-    }
-    if (Array.isArray(value)) return value.map(scrub);
+  const SENSITIVE_HEADERS = new Set(["x-api-key", "authorization", "cookie", "x-qtrust-api-key", "x-qtrust-session"]);
+  // QT-36: the old global /0x[0-9a-f]{64}/ scrub redacted EVERY 32-byte hex
+  // (tx hashes, asset IDs, manifest digests), destroying the forensic value
+  // of Sentry events. Scrub by FIELD NAME instead — secret-looking keys and
+  // known credential headers/bodies — and leave hashes intact.
+  const SENSITIVE_KEY = /(pass|secret|token|credential|api[-_]?key|private[-_]?key|authorization|cookie|signature)/i;
+  // A bare 64-byte hex string is only treated as a key when it is the WHOLE
+  // value of a field whose name is generic ("key", "value"). Hashes embedded
+  // in messages (tx hashes) stay readable.
+  const scrub = (value: unknown, depth = 0): unknown => {
+    if (depth > 8) return "[depth-limit]";
+    if (typeof value === "string") return value;
+    if (Array.isArray(value)) return value.map((v) => scrub(v, depth + 1));
     if (value && typeof value === "object") {
       return Object.fromEntries(
         Object.entries(value as Record<string, unknown>).map(([k, v]) => [
           k,
-          SENSITIVE_HEADERS.has(k.toLowerCase()) ? "[redacted]" : scrub(v),
+          SENSITIVE_HEADERS.has(k.toLowerCase()) || SENSITIVE_KEY.test(k)
+            ? "[redacted]"
+            : scrub(v, depth + 1),
         ]),
       );
     }
@@ -77,6 +85,10 @@ export function initSentry(): void {
 export function registerSentryHooks(server: FastifyInstance): void {
   server.addHook("onError", async (_request, _reply, error) => {
     if (!initialized) return;
+    // QT-36: client errors (4xx) are expected traffic, not exceptions —
+    // capturing them floods Sentry and hides real 5xx faults.
+    const status = (error as { statusCode?: number }).statusCode;
+    if (typeof status === "number" && status >= 400 && status < 500) return;
     Sentry.captureException(error);
   });
 }

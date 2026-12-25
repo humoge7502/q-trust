@@ -9,6 +9,7 @@ import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "./MigrationRegistry.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title AuditRegistry — third-party audit attestations
@@ -26,6 +27,7 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     error ZeroMigrationRegistry();
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     event AuditPosted(
         bytes32 indexed auditId,
@@ -58,6 +60,13 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
 
     bytes32 public constant AUDITOR_ROLE = keccak256("AUDITOR_ROLE");
 
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
     /// @notice The MigrationRegistry used to bind audits to on-chain state.
     MigrationRegistry public migrationRegistry;
 
@@ -65,7 +74,7 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     bytes32 private constant _AUDIT_TYPEHASH =
         keccak256(
             "Audit(address orgDid,uint8 result,uint256 assetsReviewed,uint256 assetsMigrated,"
-            "bytes32 reportHash,string reportURI,uint256 nonce)"
+            "bytes32 reportHash,string reportURI,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -88,15 +97,14 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         if (migrationRegistry_ == address(0)) revert ZeroMigrationRegistry();
         migrationRegistry = MigrationRegistry(migrationRegistry_);
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustAuditRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustAuditRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -109,14 +117,12 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustAuditRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustAuditRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -141,7 +147,8 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         uint256 assetsMigrated,
         bytes32 reportHash,
         string calldata reportURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -156,7 +163,8 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
                         assetsMigrated,
                         reportHash,
                         keccak256(abi.encodePacked(reportURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -174,16 +182,21 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32 reportHash,
         string calldata reportURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 auditId) {
         address signer = _recoverAuditor(
-            orgDid, result, assetsReviewed, assetsMigrated, reportHash, reportURI, nonce, signature
+            orgDid, result, assetsReviewed, assetsMigrated, reportHash, reportURI, nonce, deadline, signature
         );
-        if (signer == address(0)) revert InvalidSignature();
         if (nonces[signer] != nonce) {
             revert InvalidNonce(signer, nonce, nonces[signer]);
         }
         if (!hasRole(AUDITOR_ROLE, signer)) revert NotAuditor(signer);
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[signer] = nonce + 1;
 
@@ -199,6 +212,7 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32 reportHash,
         string calldata reportURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -215,7 +229,8 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
                         assetsMigrated,
                         reportHash,
                         keccak256(abi.encodePacked(reportURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -288,7 +303,7 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -347,8 +362,7 @@ contract AuditRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     {
         total = ids.length;
         if (offset >= total || limit == 0) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {

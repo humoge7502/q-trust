@@ -58,18 +58,20 @@ contract EvidenceRegistryTest is Test {
         vm.chainId(999);
         assertFalse(registry.domainSeparator() == sepBefore, "separator must re-derive on new chainid");
 
+        uint256 deadline = block.timestamp + 365 days;
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
                     "EvidenceRegistration(bytes32 evidenceRoot,uint256 entryCount,string scanTarget,"
-                    "uint256 findingsCount,bytes32 riskSummaryHash,uint256 nonce)"
+                    "uint256 findingsCount,bytes32 riskSummaryHash,uint256 nonce,uint256 deadline)"
                 ),
                 keccak256("fork-root"),
                 uint256(3),
                 keccak256(bytes("fork-host")),
                 uint256(1),
                 keccak256("fork-risk"),
-                nonce
+                nonce,
+                deadline
             )
         );
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", registry.domainSeparator(), structHash));
@@ -78,7 +80,7 @@ contract EvidenceRegistryTest is Test {
 
         vm.prank(address(0xAE1A73));
         bytes32 id = registry.registerEvidenceSigned(
-            keccak256("fork-root"), 3, "fork-host", 1, keccak256("fork-risk"), nonce, sig
+            keccak256("fork-root"), 3, "fork-host", 1, keccak256("fork-risk"), nonce, deadline, sig
         );
 
         assertTrue(id != bytes32(0), "signed registration must verify on the forked chain");
@@ -90,18 +92,20 @@ contract EvidenceRegistryTest is Test {
         // an EOA WITHOUT REGISTRAR_ROLE must be rejected.
         uint256 outsiderSk = 0x0A6D4;
         address outsider = vm.addr(outsiderSk);
+        uint256 deadline = block.timestamp + 365 days;
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
                     "EvidenceRegistration(bytes32 evidenceRoot,uint256 entryCount,string scanTarget,"
-                    "uint256 findingsCount,bytes32 riskSummaryHash,uint256 nonce)"
+                    "uint256 findingsCount,bytes32 riskSummaryHash,uint256 nonce,uint256 deadline)"
                 ),
                 keccak256("evil-root"),
                 uint256(3),
                 keccak256(bytes("evil-host")),
                 uint256(1),
                 keccak256("evil-risk"),
-                uint256(0)
+                uint256(0),
+                deadline
             )
         );
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", registry.domainSeparator(), structHash));
@@ -111,7 +115,41 @@ contract EvidenceRegistryTest is Test {
         vm.prank(address(0xAE1A73));
         vm.expectRevert(abi.encodeWithSelector(EvidenceRegistry.NotRegistrar.selector, outsider));
         registry.registerEvidenceSigned(
-            keccak256("evil-root"), 3, "evil-host", 1, keccak256("evil-risk"), 0, sig
+            keccak256("evil-root"), 3, "evil-host", 1, keccak256("evil-risk"), 0, deadline, sig
         );
+    }
+
+    // QT-25: expired signature reverts with SignatureExpired and leaves the nonce at zero.
+    function test_RevertWhen_SignatureExpired() public {
+        uint256 sk = 0x0A6C5;
+        address signer = vm.addr(sk);
+        registry.grantRole(registry.REGISTRAR_ROLE(), signer);
+        uint256 nonce = 0;
+        uint256 deadline = 999_000;
+        vm.warp(1_000_000);
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256(
+                    "EvidenceRegistration(bytes32 evidenceRoot,uint256 entryCount,string scanTarget,"
+                    "uint256 findingsCount,bytes32 riskSummaryHash,uint256 nonce,uint256 deadline)"
+                ),
+                keccak256("expired-root"),
+                uint256(3),
+                keccak256(bytes("expired-host")),
+                uint256(1),
+                keccak256("expired-risk"),
+                nonce,
+                deadline
+            )
+        );
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", registry.domainSeparator(), structHash));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(sk, digest);
+        bytes memory sig = abi.encodePacked(r, s, v);
+        vm.prank(address(0xAE1A73));
+        vm.expectRevert(abi.encodeWithSelector(EvidenceRegistry.SignatureExpired.selector, deadline));
+        registry.registerEvidenceSigned(
+            keccak256("expired-root"), 3, "expired-host", 1, keccak256("expired-risk"), nonce, deadline, sig
+        );
+        assertEq(registry.nonces(signer), 0, "expired signature must not consume the nonce");
     }
 }

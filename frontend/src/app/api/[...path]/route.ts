@@ -94,11 +94,17 @@ function forwardedHeaders(
     // a raw key — both of which the backend's `requireApiKey` accepts as
     // `x-api-key`.
     if (callerCredential) headers.set("x-api-key", callerCredential);
-  } else {
+  } else if (routeClass === "public-read" || routeClass === "public-compute") {
     const apiKey = serverApiKey();
     if (apiKey) headers.set("x-api-key", apiKey);
   }
 
+  if (routeClass === "tenant") {
+    const authorization = request.headers.get("authorization");
+    if (authorization && authorization.startsWith("Bearer ")) {
+      headers.set("authorization", authorization);
+    }
+  }
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
   return headers;
@@ -210,4 +216,6 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
 
 export const GET = proxy;
 export const POST = proxy;
+export const PATCH = proxy;
+export const DELETE = proxy;
 export const OPTIONS = proxy;

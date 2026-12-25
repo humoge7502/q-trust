@@ -1,6 +1,8 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
-import { keyFingerprint, validateSession } from '../services/operator-sessions.js';
+import { keyFingerprint, revokeSession, validateSession } from '../services/operator-sessions.js';
+import { verifyAccessTokenShared } from '../services/enterprise-auth.js';
+import { tenantStore } from '../services/tenant-store.js';
 import {
   operatorOnlyViolation,
   orgScopeViolation,
@@ -46,15 +48,20 @@ function safeEquals(a: string, b: string): boolean {
  * key or the token itself.
  */
 export interface OperatorAuth {
-  type: 'static' | 'session';
+  type: 'static' | 'session' | 'tenant';
   keyFingerprint: string;
   /**
-   * Present on a tenant credential (QTRUST_API_KEYS entry `key=binding`, or a
-   * session minted from one). Absent on operator keys, which may act for every
-   * organisation. Routes that act for an organisation pass their target to
-   * orgScopeViolation; see services/org-binding.ts for the rules.
+   * Present on a tenant credential (QTRUST_API_KEYS entry `key=binding`, a
+   * session minted from one, or a tenant API key stored in TenantStore).
+   * Absent on operator keys, which may act for every organisation. Routes that
+   * act for an organisation pass their target to orgScopeViolation; see
+   * services/org-binding.ts for the rules.
    */
   org?: OrgBinding;
+  /** Stored tenant API-key record id when `type === 'tenant'`. */
+  tenantApiKeyId?: string;
+  /** Scopes declared on the tenant API-key record (informational for now). */
+  scopes?: string[];
 }
 
 // Route handlers read request.operatorAuth to learn HOW the caller
@@ -110,6 +117,23 @@ function parseConfiguredKeys(raw: string | undefined): ConfiguredKey[] {
   return keys;
 }
 
+/**
+ * True when the presented credential is an UNBOUND operator key (a bare
+ * QTRUST_API_KEYS entry with no org binding). Used for optional-auth read
+ * surfaces (QT-05 evidence ledger full view): operator-key holders see the
+ * complete records; everyone else — anonymous, tenant-key, session, or JWT
+ * callers — gets the public projection. Never sends a reply: callers decide
+ * what an unprivileged view looks like.
+ */
+export function isUnboundOperatorKey(presented: string | undefined): boolean {
+  if (!presented) return false;
+  let matched = false;
+  for (const k of configuredApiKeys()) {
+    if (!k.org && safeEquals(k.key, presented)) matched = true;
+  }
+  return matched;
+}
+
 /** Parse QTRUST_API_KEYS with a short TTL cache so key rotation via env
  *  updates is picked up without re-parsing on every request. */
 function configuredApiKeys(): ConfiguredKey[] {
@@ -142,7 +166,80 @@ export function presentedKeyBucket(request: Pick<FastifyRequest, "headers">): st
   for (let i = 0; i < keys.length; i++) {
     if (safeEquals(provided, keys[i].key)) return `k${i}`;
   }
+  // Tenant API keys get their own bucket keyed by the persisted record id
+  // (random UUID, no key material, stable across replicas/restarts).
+  if (provided.startsWith(TENANT_KEY_PREFIX)) {
+    const record = tenantStore.lookupTenantApiKey(provided);
+    if (record) return `t${record.id}`;
+  }
   return 'k?';
+}
+
+const TENANT_KEY_PREFIX = 'qt_ent_';
+
+type TenantKeyResolution =
+  | { kind: 'ok'; auth: OperatorAuth }
+  | { kind: 'revoked' }
+  | { kind: 'unknown-tenant-key' }
+  | { kind: 'none' };
+
+/**
+ * Resolve a presented credential against customer-minted tenant API keys.
+ *
+ * Keys are stored only as a keyed HMAC digest (see TenantStore). A match
+ * yields an org-scoped credential bound to the owning organization; a revoked
+ * record is refused; any other `qt_ent_`-shaped value is refused rather than
+ * ignored (in dev-open mode, ignoring it would silently promote it to an
+ * unbound operator credential).
+ */
+function resolveTenantKey(plaintextKey: string): TenantKeyResolution {
+  const record = tenantStore.lookupTenantApiKey(plaintextKey);
+  if (!record) {
+    return plaintextKey.startsWith(TENANT_KEY_PREFIX)
+      ? { kind: 'unknown-tenant-key' }
+      : { kind: 'none' };
+  }
+  if (record.revokedAt) return { kind: 'revoked' };
+  return {
+    kind: 'ok',
+    auth: {
+      type: 'tenant',
+      keyFingerprint: keyFingerprint(plaintextKey),
+      org: { kind: 'did', did: `did:qtrust:org:${record.orgId}` },
+      tenantApiKeyId: record.id,
+      scopes: [...record.scopes],
+    },
+  };
+}
+
+/**
+ * QT-10: a session token must not outlive the credential that minted it.
+ * validateSession only proves the token record exists; this re-checks the
+ * issuer against CURRENT configuration on every use:
+ *  - static-key sessions (operator or tenant `key=binding`): the session
+ *    fingerprint must match a currently configured QTRUST_API_KEYS entry —
+ *    rotating/removing the key kills its sessions on the next request.
+ *  - tenant-store sessions (minted from `qt_ent_` keys): the fingerprint is
+ *    of the tenant-key plaintext and matches no static key, so validity is
+ *    anchored to the owning organisation still existing (key revocation
+ *    separately revokes that key's sessions via revokeSessionsForKey).
+ *  - keyless local dev (no static keys, non-production): nothing to check
+ *    against, sessions stay governed by TTL + absolute max age only.
+ */
+async function sessionIssuerStillValid(session: {
+  keyFingerprint: string;
+  org?: OrgBinding;
+}): Promise<boolean> {
+  const keys = configuredApiKeys();
+  for (const k of keys) {
+    if (safeEquals(keyFingerprint(k.key), session.keyFingerprint)) return true;
+  }
+  if (session.org?.kind === 'did' && session.org.did.startsWith('did:qtrust:org:')) {
+    const orgId = session.org.did.slice('did:qtrust:org:'.length);
+    return tenantStore.getOrganization(orgId) !== null;
+  }
+  if (keys.length === 0 && process.env.NODE_ENV !== 'production') return true;
+  return false;
 }
 
 /**
@@ -166,8 +263,29 @@ export async function requireApiKey(
 ): Promise<unknown> {
   const isProduction = process.env.NODE_ENV === 'production';
   const validKeys = configuredApiKeys();
+  const providedHeader = request.headers['x-api-key'];
+  const providedKey =
+    typeof providedHeader === 'string' && providedHeader.length > 0
+      ? providedHeader
+      : null;
 
   if (!validKeys.length) {
+    // Tenant API keys live in the tenant store rather than QTRUST_API_KEYS, so
+    // they still authenticate when no static keys are configured — including
+    // production, where the static-key-only gate below fails closed.
+    if (providedKey !== null) {
+      const tenant = resolveTenantKey(providedKey);
+      if (tenant.kind === 'ok') {
+        request.operatorAuth = tenant.auth;
+        return undefined;
+      }
+      if (tenant.kind === 'revoked') {
+        return reply.code(401).send({ error: 'API key has been revoked' });
+      }
+      if (tenant.kind === 'unknown-tenant-key') {
+        return reply.code(401).send({ error: 'Invalid or missing API key' });
+      }
+    }
     if (!isProduction) {
       // Pure-local dev with no key management configured: keep endpoints open.
       return undefined;
@@ -178,8 +296,7 @@ export async function requireApiKey(
       .send({ error: 'API keys not configured — write routes disabled' });
   }
 
-  const providedKey = request.headers['x-api-key'];
-  if (typeof providedKey !== 'string') {
+  if (providedKey === null) {
     return reply.code(401).send({ error: 'Invalid or missing API key' });
   }
   // Constant-time across all configured keys: always compare against every
@@ -190,18 +307,36 @@ export async function requireApiKey(
     if (safeEquals(k.key, providedKey)) matchedKey = k;
   }
   if (matchedKey === null) {
-    // Not a configured static key — accept a minted operator session token
-    // instead. Lookup is by sha256(token), so probing with garbage costs one
-    // hash plus one store miss, and a hit slides the session's expiry window
-    // forward (sliding-window semantics live in operator-sessions.ts).
+    // Not a configured static key — try a customer-minted tenant API key
+    // (HMAC digest lookup in TenantStore, org-scoped, revocation enforced).
+    const tenant = resolveTenantKey(providedKey);
+    if (tenant.kind === 'ok') {
+      request.operatorAuth = tenant.auth;
+      return undefined;
+    }
+    if (tenant.kind === 'revoked') {
+      return reply.code(401).send({ error: 'API key has been revoked' });
+    }
+    if (tenant.kind === 'unknown-tenant-key') {
+      return reply.code(401).send({ error: 'Invalid or missing API key' });
+    }
+    // Accept a minted operator session token instead. Lookup is by
+    // sha256(token), so probing with garbage costs one hash plus one store
+    // miss, and a hit slides the session's expiry window forward
+    // (sliding-window semantics live in operator-sessions.ts).
     const session = await validateSession(providedKey);
-    if (session) {
+    if (session && (await sessionIssuerStillValid(session))) {
       request.operatorAuth = {
         type: 'session',
         keyFingerprint: session.keyFingerprint,
         ...(session.org ? { org: session.org } : {}),
       };
       return undefined;
+    }
+    if (session) {
+      // Issuer key rotated/removed (QT-10): the session is dead — clean it
+      // up so it cannot resurrect if the same key value is reconfigured.
+      await revokeSession(providedKey).catch(() => false);
     }
     return reply.code(401).send({ error: 'Invalid or missing API key' });
   }
@@ -253,7 +388,7 @@ export async function requireStaticApiKey(
     // Distinguish "this is a session token" from "this is garbage" so the
     // operator sees WHY the mint failed instead of a generic 401.
     const session = await validateSession(providedKey);
-    if (session) {
+    if (session && (await sessionIssuerStillValid(session))) {
       return reply.code(401).send({
         error: 'Session tokens cannot mint sessions — authenticate with a static API key',
       });
@@ -273,6 +408,11 @@ export async function requireStaticApiKey(
  * than for a named organisation (the /v1/write/* relayer routes). It must
  * run after requireApiKey, which resolves the credential; a tenant key is
  * refused with 403 operator_only.
+ *
+ * D-13: superseded for /v1/write/* by requireOrgScopedWrite, which lets an
+ * org-scoped credential (tenant API key or enterprise JWT) use the route
+ * when it names its own organisation via body.orgDid. This operator-only
+ * guard remains available for routes with no organisation to scope against.
  */
 export async function requireOperatorKey(
   request: FastifyRequest,
@@ -280,6 +420,98 @@ export async function requireOperatorKey(
 ): Promise<unknown> {
   const denied = operatorOnlyViolation(request.operatorAuth);
   if (denied) return reply.code(403).send({ error: denied, code: 'operator_only' });
+  return undefined;
+}
+
+/**
+ * Credential gate accepting either an API key (delegates to requireApiKey,
+ * preserving its dev-open / prod fail-closed semantics) or an enterprise
+ * Bearer JWT (D-13 programmatic access). A JWT resolves to an org-scoped
+ * tenant credential bound to `did:qtrust:org:<orgId>` so downstream scope
+ * checks treat API keys and JWTs identically.
+ */
+export async function requireApiKeyOrEnterprise(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<unknown> {
+  const apiKey = request.headers['x-api-key'];
+  if (typeof apiKey === 'string' && apiKey.length > 0) {
+    return requireApiKey(request, reply);
+  }
+  const authorization = request.headers.authorization;
+  if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
+    const claims = await verifyAccessTokenShared(authorization.slice('Bearer '.length).trim());
+    if (claims) {
+      request.enterpriseUser = claims;
+      request.operatorAuth = {
+        type: 'tenant',
+        keyFingerprint: keyFingerprint(`${claims.sub}:${claims.orgId}`),
+        org: { kind: 'did', did: `did:qtrust:org:${claims.orgId}` },
+        scopes: ['enterprise-jwt'],
+      };
+      return undefined;
+    }
+  }
+  return reply.code(401).send({ error: 'Invalid or missing API key or enterprise token' });
+}
+
+/** Organisation named by a request body (`orgDid` preferred, `org` accepted). */
+function bodyOrgBinding(body: unknown): OrgBinding | null {
+  if (!body || typeof body !== 'object') return null;
+  const record = body as Record<string, unknown>;
+  const raw = typeof record.orgDid === 'string' ? record.orgDid : typeof record.org === 'string' ? record.org : null;
+  return raw ? parseOrgBinding(raw) : null;
+}
+
+/**
+ * D-13 scope guard for /v1/write/*: unbound operator credentials pass
+ * (legacy behaviour, no org needed). An org-scoped credential (tenant API
+ * key or enterprise JWT) must name its own organisation in body.orgDid —
+ * missing/unparseable is 403 org_scope_required, another org's is
+ * 403 org_scope_mismatch. Routes act with the operator's relayer identity
+ * on-chain, so the org binding is the only thing tying the action to the
+ * caller's tenant.
+ */
+export async function requireOrgScopedWrite(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<unknown> {
+  const actor = request.operatorAuth;
+  if (!actor?.org) return undefined;
+  const binding = bodyOrgBinding(request.body);
+  if (!binding) {
+    return reply.code(403).send({
+      error: 'orgDid (0x address or DID) is required for org-scoped write routes',
+      code: 'org_scope_required',
+    });
+  }
+  const denied = orgScopeViolation(
+    actor,
+    binding.kind === 'address' ? { address: binding.address } : { did: binding.did },
+  );
+  if (denied) return reply.code(403).send({ error: denied, code: 'org_scope_mismatch' });
+  return undefined;
+}
+
+/**
+ * D-13 scope guard for /v1/relay/*: the recovered EIP-712 signer and its
+ * on-chain role are the authorisation (checked in the relay service), so an
+ * org-scoped credential needs no orgDid. When the body does declare one
+ * (CBOM/migration), it must match the credential's organisation.
+ */
+export async function requireOptionalOrgScope(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<unknown> {
+  const actor = request.operatorAuth;
+  if (!actor?.org) return undefined;
+  const binding = bodyOrgBinding(request.body);
+  if (!binding) return undefined;
+  const denied = orgScopeViolation(
+    actor,
+    binding.kind === 'address' ? { address: binding.address } : { did: binding.did },
+  );
+  if (denied) return reply.code(403).send({ error: denied, code: 'org_scope_mismatch' });
   return undefined;
 }
 

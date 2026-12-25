@@ -287,8 +287,12 @@ describe("NIST PQC lab, Quantum Passport, AI Advisor, and Tx hash validation", (
     const passport = passRes.json();
     expect(passport.metrics.discovered_assets).toBe(3);
     expect(passport.metrics.pqc_migration_candidates).toBe(2);
-    expect(passport.metrics.verified_migration_attestations).toBe(1);
+    // QT-44: caller-claimed verified_migration is ignored by the cbom-scan
+    // builder (no chain proof); readiness still counts the PQC-ready asset.
+    expect(passport.metrics.verified_migration_attestations).toBe(0);
     expect(passport.readiness_score).toBe(33);
+    expect(passport.signed).toBe(false);
+    expect(passport.verification_status).toBe("unsigned_unverified");
 
     const advRes = await app.inject({
       method: "POST",

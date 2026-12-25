@@ -86,7 +86,6 @@ describe("S-1 proxy route allowlist", () => {
 
   describe("stateless compute POSTs are proxied", () => {
     it.each([
-      ["v1", "evaluate"],
       ["v1", "risk", "score"],
       ["v1", "risk", "summary"],
       ["v1", "compliance", "evaluate"],
@@ -119,6 +118,11 @@ describe("S-1 proxy route allowlist", () => {
       ["GET", ["v1", "gpu", "status"]],
       ["GET", ["v1", "gpu", "quantum", "estimate", "2048"]],
       ["GET", ["v1", "stats"]],
+      ["POST", ["v1", "scan", "dependencies"]],
+      ["POST", ["v1", "ai", "codebert", "classify"]],
+      ["POST", ["v1", "ai", "dependencies", "analyze"]],
+      // QT-14: /v1/evaluate is requireApiKey-gated on the backend now.
+      ["POST", ["v1", "evaluate"]],
     ])("%s %j requires the caller's own key (never the server key)", async (method, segments) => {
       const anon = await call(method, segments as string[]);
       expect(anon.status).toBe(403);
@@ -167,6 +171,24 @@ describe("S-1 proxy route allowlist", () => {
       const res = await call(method, segments as string[]);
       expect(res.status).toBe(403);
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("tenant JWT routes forward Authorization without the server admin key", () => {
+    it.each([
+      ["GET", ["v1", "enterprise", "projects"]],
+      ["POST", ["v1", "enterprise", "projects"]],
+      ["POST", ["v1", "billing", "onboard"]],
+      ["POST", ["v1", "billing", "checkout"]],
+    ])("%s %j never receives the server-side admin key", async (method, segments) => {
+      const res = await call(method, segments as string[], {
+        authorization: "Bearer tenant-jwt-token",
+      });
+      expect(res.status).not.toBe(403);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const sent = upstreamHeaders();
+      expect(sent.get("authorization")).toBe("Bearer tenant-jwt-token");
+      expect(sent.get("x-api-key")).toBeNull();
     });
   });
 

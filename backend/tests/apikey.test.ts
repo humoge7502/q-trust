@@ -1,37 +1,76 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-describe("API key fail-closed behavior", () => {
-  const originalEnv = process.env;
+/**
+ * QT-17: the fail-closed API-key policy lives in middleware/auth.ts
+ * (requireApiKey reads QTRUST_API_KEYS + NODE_ENV per request). These tests
+ * pin the BEHAVIOR that the deleted config.ts `API_KEY_REQUIRED` export used
+ * to (incorrectly) claim to model: production fails closed with no keys
+ * configured; keyless local dev stays open.
+ */
+describe("API key fail-closed behavior (requireApiKey)", () => {
+  const originalEnv = { ...process.env };
 
   beforeEach(() => {
     process.env = { ...originalEnv };
+    delete process.env.QTRUST_API_KEYS;
   });
 
   afterEach(() => {
     process.env = originalEnv;
   });
 
-  it("API_KEY_REQUIRED is true in production regardless of keys", async () => {
+  async function probeApp() {
+    const { default: Fastify } = await import("fastify");
+    const { requireApiKey } = await import("../src/middleware/auth.js");
+    const app = Fastify({ logger: false });
+    app.get("/v1/_probe", { preHandler: requireApiKey }, async () => ({ ok: true }));
+    return app;
+  }
+
+  it("rejects unauthenticated calls in production when no keys are configured", async () => {
     process.env.NODE_ENV = "production";
-    process.env.QTRUST_API_KEYS = "";
-    // Production config requires explicit CORS origins (fail-fast guard)
-    // and an HTTPS RPC endpoint (audit L-8 guard).
+    // config.ts fails fast in production without explicit CORS / HTTPS RPC.
     process.env.QTRUST_CORS_ORIGINS = "https://app.example.com";
     process.env.QTRUST_BASE_SEPOLIA_RPC = "https://sepolia.base.org";
-
-    // Dynamic import to pick up env changes
-    const mod = await import("../src/config.js");
-    expect(mod.API_KEY_REQUIRED).toBe(true);
+    const app = await probeApp();
+    try {
+      const res = await app.inject({ method: "GET", url: "/v1/_probe" });
+      expect(res.statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
   });
 
-  it("API_KEY_REQUIRED is false in dev with no keys", async () => {
-    process.env.NODE_ENV = "development";
-    process.env.QTRUST_API_KEYS = "";
+  it("stays open in keyless local dev", async () => {
+    process.env.NODE_ENV = "test";
+    const app = await probeApp();
+    try {
+      const res = await app.inject({ method: "GET", url: "/v1/_probe" });
+      expect(res.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
 
-    const mod = await import("../src/config.js");
-    // In dev with no keys, API_KEY_REQUIRED should be false
-    // (but since API_KEYS.length > 0 is also checked, it depends on prior state)
-    // The key invariant: production always requires keys
-    expect(typeof mod.API_KEY_REQUIRED).toBe("boolean");
+  it("rejects a wrong key when keys are configured (dev)", async () => {
+    process.env.NODE_ENV = "test";
+    process.env.QTRUST_API_KEYS = "correct-horse-key";
+    const app = await probeApp();
+    try {
+      const bad = await app.inject({
+        method: "GET",
+        url: "/v1/_probe",
+        headers: { "x-api-key": "wrong-key" },
+      });
+      expect(bad.statusCode).toBe(401);
+      const good = await app.inject({
+        method: "GET",
+        url: "/v1/_probe",
+        headers: { "x-api-key": "correct-horse-key" },
+      });
+      expect(good.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
   });
 });

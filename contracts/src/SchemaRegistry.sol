@@ -77,6 +77,13 @@ contract SchemaRegistry is AccessControl, ReentrancyGuard, Pausable, Initializab
     bytes32 public constant SCHEMA_AUTHORITY_ROLE = keccak256("SCHEMA_AUTHORITY_ROLE");
 
 
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
+
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         // Prevent initialization of the raw implementation (UUPS best practice).
@@ -85,6 +92,7 @@ contract SchemaRegistry is AccessControl, ReentrancyGuard, Pausable, Initializab
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(SCHEMA_AUTHORITY_ROLE, msg.sender);
     }
 
@@ -181,7 +189,7 @@ contract SchemaRegistry is AccessControl, ReentrancyGuard, Pausable, Initializab
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 

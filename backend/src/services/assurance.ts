@@ -10,6 +10,7 @@
  */
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { withPythonSlot } from "./python-limiter.js";
 
 const BRIDGE_SCRIPT = fileURLToPath(new URL("../../scripts/run_assurance.py", import.meta.url));
 
@@ -37,6 +38,14 @@ function pythonBinary(): string {
 export async function runAssurance(
   payload: AssuranceRequest,
   script = BRIDGE_SCRIPT,
+): Promise<Record<string, unknown>> {
+  // QT-21: share the global Python worker cap with scans/GPU bridge.
+  return withPythonSlot(() => spawnAssurance(payload, script));
+}
+
+function spawnAssurance(
+  payload: AssuranceRequest,
+  script: string,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const child = spawn(pythonBinary(), [script], {

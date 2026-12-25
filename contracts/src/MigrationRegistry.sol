@@ -9,6 +9,7 @@ import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "./AssetRegistry.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title MigrationRegistry — records each PQC migration step
@@ -27,6 +28,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
     error ZeroAssetRegistry();
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     event MigrationRecorded(
         bytes32 indexed migrationId,
@@ -62,6 +64,13 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
     bytes32[] private _allMigrationIds;
 
     bytes32 public constant MIGRATOR_ROLE = keccak256("MIGRATOR_ROLE");
+
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
     bytes32 public constant AUDITOR_ROLE = keccak256("AUDITOR_ROLE");
 
     /// @notice The AssetRegistry this registry validates against.
@@ -71,7 +80,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
     bytes32 private constant _MIGRATION_RECORDING_TYPEHASH =
         keccak256(
             "MigrationRecording(bytes32 migrationId,bytes32 assetId,string fromAlgorithm,"
-            "string toAlgorithm,bytes32 evidenceHash,string evidenceURI,uint256 nonce)"
+            "string toAlgorithm,bytes32 evidenceHash,string evidenceURI,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -94,17 +103,16 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         if (assetRegistry_ == address(0)) revert ZeroAssetRegistry();
         assetRegistry = AssetRegistry(assetRegistry_);
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(MIGRATOR_ROLE, msg.sender);
         _grantRole(AUDITOR_ROLE, msg.sender);
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustMigrationRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustMigrationRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -117,14 +125,12 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustMigrationRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustMigrationRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -149,7 +155,8 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         string calldata toAlgorithm,
         bytes32 evidenceHash,
         string calldata evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -164,7 +171,8 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
                         keccak256(abi.encodePacked(toAlgorithm)),
                         evidenceHash,
                         keccak256(abi.encodePacked(evidenceURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -182,19 +190,24 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         bytes32 evidenceHash,
         string calldata evidenceURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 recordedMigrationId) {
         address signer = _recoverMigrationSigner(
             migrationId, assetId, fromAlgorithm, toAlgorithm,
-            evidenceHash, evidenceURI, nonce, signature
+            evidenceHash, evidenceURI, nonce, deadline, signature
         );
-        if (signer == address(0)) revert InvalidSignature();
         // The signature proves intent, not authority: the signer must hold
         // MIGRATOR_ROLE exactly like the direct path requires.
         if (!hasRole(MIGRATOR_ROLE, signer)) revert NotMigrator(signer);
         if (nonces[signer] != nonce) {
             revert InvalidNonce(signer, nonce, nonces[signer]);
         }
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[signer] = nonce + 1;
 
@@ -210,6 +223,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         bytes32 evidenceHash,
         string calldata evidenceURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -226,7 +240,8 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
                         keccak256(abi.encodePacked(toAlgorithm)),
                         evidenceHash,
                         keccak256(abi.encodePacked(evidenceURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -312,7 +327,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -349,8 +364,7 @@ contract MigrationRegistry is AccessControl, ReentrancyGuard, Pausable, Initiali
         bytes32[] storage ids = _migrationsByOrg[orgDid];
         total = ids.length;
         if (offset >= total || limit == 0) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {

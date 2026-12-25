@@ -62,6 +62,13 @@ contract TrustAnchorRegistry is AccessControl, ReentrancyGuard, Pausable, Initia
     bytes32 public constant GOVERNANCE_ROLE = keccak256("GOVERNANCE_ROLE");
 
 
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
+
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         // Prevent initialization of the raw implementation (UUPS best practice).
@@ -70,6 +77,7 @@ contract TrustAnchorRegistry is AccessControl, ReentrancyGuard, Pausable, Initia
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(GOVERNANCE_ROLE, msg.sender);
     }
 
@@ -143,7 +151,7 @@ contract TrustAnchorRegistry is AccessControl, ReentrancyGuard, Pausable, Initia
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -181,8 +189,7 @@ contract TrustAnchorRegistry is AccessControl, ReentrancyGuard, Pausable, Initia
     {
         total = _allAccreditedIssuers.length;
         if (offset >= total || limit == 0) return (new address[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new address[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {

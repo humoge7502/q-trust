@@ -18,7 +18,7 @@ contract AssetRegistryTest is Test {
 
     bytes32 private constant _CBOM_REGISTRATION_TYPEHASH =
         keccak256(
-            "CBOMRegistration(bytes32 cbomHash,string metadataURI,uint256 nonce)"
+            "CBOMRegistration(bytes32 cbomHash,string metadataURI,uint256 nonce,uint256 deadline)"
         );
 
     function _sign(
@@ -26,14 +26,16 @@ contract AssetRegistryTest is Test {
         uint256 sk,
         bytes32 cbomHash,
         string memory metadataURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
                 _CBOM_REGISTRATION_TYPEHASH,
                 cbomHash,
                 keccak256(abi.encodePacked(metadataURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         bytes32 digest = keccak256(
@@ -195,9 +197,9 @@ contract AssetRegistryTest is Test {
         vm.chainId(999);
         assertFalse(registry.domainSeparator() == sepBefore, "separator must re-derive on new chainid");
 
-        bytes memory sig = _sign(orgSigner, orgSk, CBOM_HASH, METADATA_URI, 0);
+        bytes memory sig = _sign(orgSigner, orgSk, CBOM_HASH, METADATA_URI, 0, block.timestamp + 365 days);
         vm.prank(relayer);
-        bytes32 assetId = registry.registerCBOMSigned(CBOM_HASH, METADATA_URI, 0, sig);
+        bytes32 assetId = registry.registerCBOMSigned(CBOM_HASH, METADATA_URI, 0, block.timestamp + 365 days,  sig);
 
         assertTrue(assetId != bytes32(0), "signed registration must verify on the forked chain");
         assertEq(registry.nonces(orgSigner), 1);
@@ -212,11 +214,11 @@ contract AssetRegistryTest is Test {
         // The signed path requires the signer to hold REGISTRAR_ROLE
         // (role-bypass fix) — grant it so validation reaches the URI check.
         registry.grantRole(registry.REGISTRAR_ROLE(), orgSigner);
-        bytes memory sig = _sign(orgSigner, orgSk, hash, longURI, 0);
+        bytes memory sig = _sign(orgSigner, orgSk, hash, longURI, 0, block.timestamp + 365 days);
 
         vm.prank(relayer);
         vm.expectRevert(abi.encodeWithSelector(StringBounds.StringTooLong.selector, 513, 512));
-        registry.registerCBOMSigned(hash, longURI, 0, sig);
+        registry.registerCBOMSigned(hash, longURI, 0, block.timestamp + 365 days,  sig);
     }
 
     function test_RevertWhen_SignerLacksRegistrarRole_SignedPath() public {
@@ -224,10 +226,24 @@ contract AssetRegistryTest is Test {
         // an EOA WITHOUT REGISTRAR_ROLE must be rejected.
         uint256 outsiderSk = 0x0A6D1;
         address outsider = vm.addr(outsiderSk);
-        bytes memory sig = _sign(outsider, outsiderSk, CBOM_HASH, METADATA_URI, 0);
+        bytes memory sig = _sign(outsider, outsiderSk, CBOM_HASH, METADATA_URI, 0, block.timestamp + 365 days);
 
         vm.prank(relayer);
         vm.expectRevert(abi.encodeWithSelector(AssetRegistry.NotRegistrar.selector, outsider));
-        registry.registerCBOMSigned(CBOM_HASH, METADATA_URI, 0, sig);
+        registry.registerCBOMSigned(CBOM_HASH, METADATA_URI, 0, block.timestamp + 365 days,  sig);
+    }
+
+    // QT-25: a signature whose deadline has passed must be rejected, and must
+    // not burn the vendor's nonce slot.
+    function test_RevertWhen_SignatureExpired() public {
+        uint256 sk = 0x0A6C1;
+        address signer = vm.addr(sk);
+        registry.grantRole(registry.REGISTRAR_ROLE(), signer);
+        vm.warp(1_000_000);
+        bytes memory sig = _sign(signer, sk, CBOM_HASH, METADATA_URI, 0, 999_000);
+        vm.prank(relayer);
+        vm.expectRevert(abi.encodeWithSelector(AssetRegistry.SignatureExpired.selector, 999_000));
+        registry.registerCBOMSigned(CBOM_HASH, METADATA_URI, 0, 999_000, sig);
+        assertEq(registry.nonces(signer), 0, "expired signature must not consume the nonce");
     }
 }

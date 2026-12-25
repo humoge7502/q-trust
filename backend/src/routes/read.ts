@@ -13,7 +13,7 @@ import {
   getOrgSummary,
   verifyTransactionHash,
 } from "../services/verify.js";
-import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, publicClient, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
+import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, PROTOCOL_CONTRACT_COUNT, publicClient, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
 import { requireApiKey } from "../middleware/auth.js"; // REG-18: prevent unauthenticated compute amplification
 import { fetchWithRetry } from "../services/upstream.js";
 import {
@@ -26,7 +26,8 @@ import {
 import { runPqcBenchmarkSuite, runPqcVerifyDemo, type PqcLabAlgorithm } from "../services/pqc-lab.js";
 import { buildPassportFromScan, getOrgPassport, type PassportAssetInput } from "../services/passport.js";
 import { generateMigrationAdvice, type AdvisorFindingInput } from "../services/advisor.js";
-import { evidenceStore, verifyChain } from "../services/evidence-store.js";
+import { evidenceStore, projectLedgerEntryForPublic, verifyChainCached } from "../services/evidence-store.js";
+import { AdviseSchema, PassportCreateSchema } from "../schemas/index.js";
 import { scanHistoryStore } from "../services/scan-history-store.js";
 import {
   certificationIssuerIdentity,
@@ -111,22 +112,32 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/v1/passport", {
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
-  }, async (request, reply) => {
+    schema: { body: PassportCreateSchema },
+  }, async (request) => {
     const body = request.body as {
       project_name?: string;
       org_did?: string | null;
       cbom_hash?: string;
-      assets?: PassportAssetInput[];
+      assets: PassportAssetInput[];
     };
-    if (!body || !Array.isArray(body.assets) || body.assets.length === 0 || body.assets.length > 500) {
-      return reply.status(400).send({ error: "assets (1..500 items) is required" });
-    }
-    return buildPassportFromScan({
+    const passport = buildPassportFromScan({
       project_name: body.project_name,
       org_did: body.org_did ?? null,
       cbom_hash: body.cbom_hash,
       assets: body.assets,
     });
+    // QT-44: make the trust level unmissable in-machine — this response is
+    // built from caller-supplied assets and anchored nowhere; it is NOT a
+    // signed platform attestation (contrast GET /v1/passport/:did, whose
+    // verified counts come from chain reads).
+    return {
+      ...passport,
+      signed: false,
+      verified: false,
+      verification_status: "unsigned_unverified",
+      trust_note:
+        "Unsigned passport computed from caller-supplied assets. Treat readiness metrics as self-reported until assets are anchored on-chain.",
+    };
   });
 
   app.get("/v1/pqc/benchmark", {
@@ -170,14 +181,12 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/v1/advise", {
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
-  }, async (request, reply) => {
+    schema: { body: AdviseSchema },
+  }, async (request) => {
     const body = request.body as {
-      assets?: AdvisorFindingInput[];
+      assets: AdvisorFindingInput[];
       deps?: { edges?: Array<[number, number]> };
     };
-    if (!body || !Array.isArray(body.assets) || body.assets.length === 0 || body.assets.length > 100) {
-      return reply.status(400).send({ error: "assets (1..100 items) is required" });
-    }
     return generateMigrationAdvice({
       assets: body.assets,
       deps: body.deps,
@@ -329,6 +338,14 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     if (!body?.cbom || !Array.isArray((body.cbom as any).assets) || !(body.cbom as any).assets.length) {
       return reply.status(400).send({ error: "cbom.assets (non-empty array) is required" });
     }
+    // QT-14: numeric inputs must be finite — NaN/negative daily_rate or
+    // beam_width previously flowed into cost computations unchecked.
+    if (body.daily_rate !== undefined && (!Number.isFinite(body.daily_rate) || body.daily_rate < 0)) {
+      return reply.status(400).send({ error: "daily_rate must be a non-negative finite number" });
+    }
+    if (body.beam_width !== undefined && (!Number.isFinite(body.beam_width) || body.beam_width < 1)) {
+      return reply.status(400).send({ error: "beam_width must be a positive finite number" });
+    }
     const payload = {
       cbom: body.cbom,
       deps: body.deps,
@@ -392,14 +409,19 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
       latest_entries: [],
     };
     try {
-      const entries = await evidenceStore.list();
-      const check = verifyChain(entries);
+      // QT-05: public snapshot — paginated tail read + cached verification,
+      // and latest_entries is the hash/count projection (never raw entry
+      // data with other tenants' scan targets / risk summaries).
+      const [recent, check] = await Promise.all([
+        evidenceStore.listRecent(20),
+        verifyChainCached(),
+      ]);
       evidenceChain = {
         mode: evidenceStore.mode,
-        length: entries.length,
+        length: check.chainLength,
         valid: check.valid,
         reason: check.reason ?? null,
-        latest_entries: entries.slice(-20).reverse(),
+        latest_entries: [...recent].reverse().map(projectLedgerEntryForPublic),
       };
     } catch {
       evidenceChain.valid = false;
@@ -427,7 +449,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
         explorer_url: explorerUrl,
       },
       contracts: {
-        total_protocol_contracts: 11,
+        total_protocol_contracts: PROTOCOL_CONTRACT_COUNT,
         app_wired_contracts: contractEntries.length,
         configured_count: configuredCount,
         registries: contractEntries,
@@ -486,7 +508,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.get("/v1/policies/:policyId/versions/:version", async (request, reply) => {
+  app.get("/v1/policies/:policyId/versions/:version", async (request, _reply) => {
     const { policyId, version } = request.params as { policyId: string; version: string };
     if (isZeroAddress(CONTRACTS.policyCommitment)) {
       return { policy_id: policyId, version: Number(version), configured: false, note: "PolicyCommitment contract not configured" };
@@ -513,7 +535,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.get("/v1/schemas/:schemaId", async (request, reply) => {
+  app.get("/v1/schemas/:schemaId", async (request, _reply) => {
     const schemaId = (request.params as { schemaId: string }).schemaId;
     if (isZeroAddress(CONTRACTS.schemaRegistry)) {
       return { schema_id: schemaId, configured: false, note: "SchemaRegistry contract not configured" };

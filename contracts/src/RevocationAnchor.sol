@@ -8,6 +8,7 @@ import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title RevocationAnchor — on-chain Merkle root for credential revocation
@@ -24,6 +25,7 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
     error IssuerAlreadyRegistered(address issuer);
     error EmptyRoot();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
     error InvalidSignature();
 
     event RevocationRootUpdated(
@@ -56,10 +58,17 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     bytes32 public constant ISSUER_ADMIN_ROLE = keccak256("ISSUER_ADMIN_ROLE");
 
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
     // ==================== EIP-712 (gasless root update) ====================
     bytes32 private constant _ROOT_UPDATE_TYPEHASH =
         keccak256(
-            "RevocationRootUpdate(address issuer,bytes32 newRoot,uint256 nonce)"
+            "RevocationRootUpdate(address issuer,bytes32 newRoot,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -80,16 +89,15 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(ISSUER_ADMIN_ROLE, msg.sender);
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustRevocationAnchor"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustRevocationAnchor",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -102,14 +110,12 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustRevocationAnchor"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustRevocationAnchor",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -130,7 +136,8 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
     function hashTypedRootUpdate(
         address issuer,
         bytes32 newRoot,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -141,7 +148,8 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
                         _ROOT_UPDATE_TYPEHASH,
                         issuer,
                         newRoot,
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -153,16 +161,22 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
         address issuer,
         bytes32 newRoot,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 previousRoot) {
         address signer = ECDSA.recover(
-            hashTypedRootUpdate(issuer, newRoot, nonce),
+            hashTypedRootUpdate(issuer, newRoot, nonce, deadline),
             signature
         );
         if (signer != issuer) revert InvalidSignature();
         if (nonces[issuer] != nonce) {
             revert InvalidNonce(issuer, nonce, nonces[issuer]);
         }
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[issuer] = nonce + 1;
 
@@ -193,10 +207,9 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
             lastUpdated: block.timestamp,
             active: true
         });
-        // REG-21: dedupe _allIssuers (was duplicated on reactivate)
-        bool already = false;
-        for (uint256 i = 0; i < _allIssuers.length; i++) if (_allIssuers[i] == issuer) { already = true; break; }
-        if (!already) _allIssuers.push(issuer);
+        // QT-26: re-registration is rejected above (IssuerAlreadyRegistered),
+        // so the old O(n) dedupe scan was dead code — push directly.
+        _allIssuers.push(issuer);
 
         emit IssuerRegistered(issuer, issuerDid, block.timestamp);
     }
@@ -239,7 +252,7 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -279,8 +292,7 @@ contract RevocationAnchor is AccessControl, ReentrancyGuard, Pausable, Initializ
     {
         total = _allIssuers.length;
         if (offset >= total || limit == 0) return (new address[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new address[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {

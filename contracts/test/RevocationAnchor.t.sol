@@ -17,17 +17,18 @@ contract RevocationAnchorTest is Test {
     address issuer1;
     address issuer2;
     bytes32 private constant _ROOT_UPDATE_TYPEHASH =
-        keccak256("RevocationRootUpdate(address issuer,bytes32 newRoot,uint256 nonce)");
+        keccak256("RevocationRootUpdate(address issuer,bytes32 newRoot,uint256 nonce,uint256 deadline)");
 
     function _signRootUpdate(
         address signer,
         uint256 sk,
         address issuer,
         bytes32 newRoot,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
-            abi.encode(_ROOT_UPDATE_TYPEHASH, issuer, newRoot, nonce)
+            abi.encode(_ROOT_UPDATE_TYPEHASH, issuer, newRoot, nonce, deadline)
         );
         bytes32 digest = keccak256(
             abi.encodePacked("\x19\x01", anchor.domainSeparator(), structHash)
@@ -86,8 +87,8 @@ contract RevocationAnchorTest is Test {
 
     function test_UpdateRoot_EIP712() public {
         bytes32 root = keccak256("merkle-root-eip712");
-        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 0);
-        bytes32 prev = anchor.updateRootSigned(issuer1, root, 0, sig);
+        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 0, block.timestamp + 365 days);
+        bytes32 prev = anchor.updateRootSigned(issuer1, root, 0, block.timestamp + 365 days,  sig);
 
         assertEq(prev, bytes32(0));
         assertEq(anchor.getRevocationRoot(issuer1), root);
@@ -97,11 +98,11 @@ contract RevocationAnchorTest is Test {
         bytes32 root1 = keccak256("root-1");
         bytes32 root2 = keccak256("root-2");
 
-        bytes memory sig1 = _signRootUpdate(issuer1, issuerKey1, issuer1, root1, 0);
-        anchor.updateRootSigned(issuer1, root1, 0, sig1);
+        bytes memory sig1 = _signRootUpdate(issuer1, issuerKey1, issuer1, root1, 0, block.timestamp + 365 days);
+        anchor.updateRootSigned(issuer1, root1, 0, block.timestamp + 365 days,  sig1);
 
-        bytes memory sig2 = _signRootUpdate(issuer1, issuerKey1, issuer1, root2, 1);
-        anchor.updateRootSigned(issuer1, root2, 1, sig2);
+        bytes memory sig2 = _signRootUpdate(issuer1, issuerKey1, issuer1, root2, 1, block.timestamp + 365 days);
+        anchor.updateRootSigned(issuer1, root2, 1, block.timestamp + 365 days,  sig2);
 
         assertEq(anchor.getRevocationRoot(issuer1), root2);
         assertEq(anchor.nonces(issuer1), 2);
@@ -121,16 +122,16 @@ contract RevocationAnchorTest is Test {
 
     function test_UpdateRoot_Revert_EIP712_WrongSigner() public {
         bytes32 root = keccak256("root");
-        bytes memory sig = _signRootUpdate(nonIssuer, 0xBAD, issuer1, root, 0);
+        bytes memory sig = _signRootUpdate(nonIssuer, 0xBAD, issuer1, root, 0, block.timestamp + 365 days);
         vm.expectRevert(abi.encodeWithSelector(RevocationAnchor.InvalidSignature.selector));
-        anchor.updateRootSigned(issuer1, root, 0, sig);
+        anchor.updateRootSigned(issuer1, root, 0, block.timestamp + 365 days,  sig);
     }
 
     function test_UpdateRoot_Revert_EIP712_WrongNonce() public {
         bytes32 root = keccak256("root");
-        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 5);
+        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 5, block.timestamp + 365 days);
         vm.expectRevert(abi.encodeWithSelector(RevocationAnchor.InvalidNonce.selector, issuer1, 5, 0));
-        anchor.updateRootSigned(issuer1, root, 5, sig);
+        anchor.updateRootSigned(issuer1, root, 5, block.timestamp + 365 days,  sig);
     }
 
     // ======== Deactivation ========
@@ -153,11 +154,11 @@ contract RevocationAnchorTest is Test {
         // Same guard must hold on the EIP-712 gasless path.
         anchor.deactivateIssuer(issuer1);
         bytes32 root = keccak256("signed-root-after-deactivation");
-        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 0);
+        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 0, block.timestamp + 365 days);
 
         vm.prank(makeAddr("relayer"));
         vm.expectRevert(abi.encodeWithSelector(RevocationAnchor.IssuerInactive.selector, issuer1));
-        anchor.updateRootSigned(issuer1, root, 0, sig);
+        anchor.updateRootSigned(issuer1, root, 0, block.timestamp + 365 days,  sig);
     }
 
     // ======== Pausable ========
@@ -234,10 +235,21 @@ contract RevocationAnchorTest is Test {
 
         // A signature produced against the forked-chain separator must verify.
         bytes32 root = keccak256("fork-root");
-        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 0);
-        bytes32 prev = anchor.updateRootSigned(issuer1, root, 0, sig);
+        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 0, block.timestamp + 365 days);
+        bytes32 prev = anchor.updateRootSigned(issuer1, root, 0, block.timestamp + 365 days,  sig);
 
         assertEq(prev, bytes32(0));
         assertEq(anchor.getRevocationRoot(issuer1), root);
+    }
+
+    // QT-25: expired root-update signature reverts with SignatureExpired and
+    // leaves the issuer's nonce at zero.
+    function test_RevertWhen_SignatureExpired() public {
+        bytes32 root = keccak256("expired-root");
+        vm.warp(1_000_000);
+        bytes memory sig = _signRootUpdate(issuer1, issuerKey1, issuer1, root, 0, 999_000);
+        vm.expectRevert(abi.encodeWithSelector(RevocationAnchor.SignatureExpired.selector, 999_000));
+        anchor.updateRootSigned(issuer1, root, 0, 999_000, sig);
+        assertEq(anchor.nonces(issuer1), 0, "expired signature must not consume the nonce");
     }
 }

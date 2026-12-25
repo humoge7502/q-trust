@@ -91,7 +91,12 @@ export function buildPassportFromScan(input: {
 }): QuantumPassport {
   const normalized = input.assets.map((item, idx) => {
     const algorithm = (item.algorithm || "UNKNOWN").trim();
-    const verified = item.verified_migration === true;
+    // QT-44: caller-supplied `verified_migration` is a CLAIM, not proof.
+    // This builder has no chain evidence, so a cbom-scan passport must
+    // never count claimed migrations as verified attestations (only
+    // getOrgPassport's chain reads may). Claimed-verified assets still
+    // surface as pqc_ready/migration_candidate per their algorithm.
+    const verified = false;
     const pqcReady = item.pqc_ready === true || isPqcAlgorithmName(algorithm);
     const id = item.asset_id || `asset-${String(idx + 1).padStart(4, "0")}`;
     return {
@@ -151,7 +156,8 @@ export function buildPassportFromScan(input: {
     },
     construct_validity_note:
       "Discovered assets, predicted migration candidates, and independently verified migration attestations are strictly separated. " +
-      "A planned migration never raises verified_migration_attestations or readiness_score until attested and verified.",
+      "A planned migration never raises verified_migration_attestations or readiness_score until attested and verified. " +
+      "This cbom-scan passport is unsigned and unverified: caller-claimed verified_migration flags are ignored.",
     trust_assumptions: [
       "Private source code and sensitive CBOM contents stay off-chain; only hashes and attestations are anchored.",
       "Readiness ratio reflects scan coverage + verified transitions, not formal proof against side-channel bugs.",

@@ -25,10 +25,10 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ROOT = Path(r"C:\Users\Devesh tiwari\q-trust-projects")
-DATASETS = ROOT / "q-trust-datasets"
-REPO = ROOT / "q-trust"
-OUT = REPO / "paper" / "analysis"
+from _paths import REPO_ROOT as REPO, datasets_dir, paper_analysis_dir
+
+DATASETS = datasets_dir()
+OUT = paper_analysis_dir()
 OUT.mkdir(parents=True, exist_ok=True)
 K = 5
 MIN_LINE = 12

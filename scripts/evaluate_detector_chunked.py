@@ -17,7 +17,7 @@ Examples:
         --name v4-stable-chunked --corpus-version 4
 
     python scripts/evaluate_detector_chunked.py \
-        --checkpoint C:\\Users\\Devesh tiwari\\q-trust-projects\\q-trust-codebert \
+        --checkpoint ../q-trust-codebert \
         --name v1-clean-holdout --corpus-version 4 --no-write-metadata
 """
 from __future__ import annotations
@@ -30,10 +30,11 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from _paths import REPO_ROOT, datasets_dir, display_path
+
 sys.path.insert(0, str(REPO_ROOT))
 
-DATASETS = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets")
+DATASETS = datasets_dir()
 CORPORA = {3: DATASETS / "code_corpus_v3.json", 4: DATASETS / "code_corpus_v4.json"}
 DEFAULT_HOLDOUT = ("gnutls/gnutls", "bitcoin-core/secp256k1")
 
@@ -213,7 +214,7 @@ def main() -> None:
 
     report = {
         "name": args.name,
-        "checkpoint": str(ckpt),
+        "checkpoint": display_path(ckpt),
         "protocol": {
             "corpus_version": args.corpus_version,
             "evaluation_corpus_version": args.eval_corpus_version or args.corpus_version,

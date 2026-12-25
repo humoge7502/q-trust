@@ -16,8 +16,10 @@ import numpy as np
 from scipy.stats import kendalltau
 from sklearn.linear_model import LogisticRegression, Ridge
 
-DATA = r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets\planner\data\real_cboms"
-OUT = r"C:\Users\Devesh tiwari\q-trust-projects\q-trust\paper\analysis\transparent_baselines.json"
+from _paths import paper_analysis_dir, planner_data_dir
+
+DATA = planner_data_dir() / "real_cboms"
+OUT = paper_analysis_dir() / "transparent_baselines.json"
 CRIT = {"low":1,"medium":2,"high":3,"critical":4}
 DEFAULT_KS = {"ECC":256,"ECDSA":256,"ECDH":256,"EDDSA":256,"SHA":256}
 PQC = ("ML-KEM","ML-DSA","SLH-DSA","HQC","FALCON")
@@ -78,7 +80,7 @@ def tau(pred_score, target_pri):
     return float(kendalltau(pred_rank, t, variant="b").statistic)
 
 def main():
-    E=[estate(p) for p in sorted(glob.glob(DATA+r"\*.json"))]
+    E=[estate(p) for p in sorted(DATA.glob("*.json"))]
     for e in E: e["ceiling"]=ceiling(e["pri"])
     folds=[]
     for k,e in enumerate(E):

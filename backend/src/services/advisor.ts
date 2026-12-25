@@ -39,6 +39,12 @@ export interface MigrationAdviceResponse {
   executive_summary: string;
   plan_mode: string;
   remediations: FindingRemediation[];
+  /** QT-44: explicit data-egress disclosure for the optional LLM enrichment. */
+  data_egress: {
+    third_party_llm: boolean;
+    provider: "adaption-ai" | null;
+    note: string;
+  };
 }
 
 interface RuleRecipe {
@@ -262,5 +268,19 @@ export async function generateMigrationAdvice(input: {
     executive_summary: adaption?.summary ?? fallbackSummary,
     plan_mode: rawPlan.planner_mode,
     remediations,
+    // QT-44: when ADAPTION_API_KEY is configured, finding summaries (asset
+    // ids, algorithms, targeted PQC picks for the top-6) are sent to the
+    // Adaption-hosted endpoint. Disclose it in-band instead of burying it.
+    data_egress: adaption
+      ? {
+          third_party_llm: true,
+          provider: "adaption-ai",
+          note: "Top-6 finding summaries were sent to the configured third-party LLM endpoint (ADAPTION_BASE_URL) for executive-summary enrichment.",
+        }
+      : {
+          third_party_llm: false,
+          provider: null,
+          note: "No third-party LLM call was made; advice is fully deterministic in-process.",
+        },
   };
 }

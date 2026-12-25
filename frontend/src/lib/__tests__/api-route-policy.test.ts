@@ -166,9 +166,25 @@ describe("API route policy", () => {
       ["/v1/gpu/quantum/estimate/2048", "GET"],
       ["/v1/assurance/report", "POST"],
       ["/v1/stats", "GET"],
+      // CTO-A: these are requireApiKey-gated on the backend and must never be
+      // public-compute (the proxy would lend the server admin key anonymously).
+      ["/v1/ai/codebert/classify", "POST"],
+      ["/v1/ai/dependencies/analyze", "POST"],
+      ["/v1/scan/dependencies", "POST"],
     ] as Array<[string, string]>) {
       expect(endpointRequiresOperatorKey(path, method), `${method} ${path}`).toBe(true);
       expect(classifyEndpoint(path, method), `${method} ${path}`).toBe("operator");
+    }
+
+    // CTO-A companion: the genuinely backend-open Stage 2 helpers stay public.
+    for (const [path, method] of [
+      ["/v1/ai/recommendations", "POST"],
+      ["/v1/ai/migrate/assist", "POST"],
+      ["/v1/engine/identify", "POST"],
+      ["/v1/scan/dependencies/ecosystems", "GET"],
+    ] as Array<[string, string]>) {
+      expect(classifyEndpoint(path, method), `${method} ${path}`).not.toBe("operator");
+      expect(classifyEndpoint(path, method), `${method} ${path}`).not.toBe("tenant");
     }
 
     // Stateless compute for anonymous browsers (backend-open routes only).
@@ -178,9 +194,70 @@ describe("API route policy", () => {
       ["/v1/evidence/verify", "POST"],
       ["/v1/roadmap/generate", "POST"],
       ["/v1/certify/verify", "POST"],
+      ["/v1/ai/recommendations", "POST"],
+      ["/v1/ai/migrate/assist", "POST"],
     ] as Array<[string, string]>) {
       expect(endpointRequiresOperatorKey(path, method), `${method} ${path}`).toBe(false);
       expect(classifyEndpoint(path, method)).toBe("public-compute");
+    }
+    expect(classifyEndpoint("/v1/scan/dependencies/ecosystems", "GET")).toBe("public-read");
+
+    // JWT-authenticated tenant routes are a distinct class: the backend
+    // enforces Bearer JWT + RBAC, so the proxy must forward Authorization
+    // and never attach the server-side admin API key.
+    for (const [path, method] of [
+      ["/v1/enterprise/projects", "GET"],
+      ["/v1/enterprise/projects", "POST"],
+      ["/v1/enterprise/auth/login", "POST"],
+      ["/v1/billing/onboard", "POST"],
+      ["/v1/billing/checkout", "POST"],
+      ["/v1/billing/subscription", "GET"],
+    ] as Array<[string, string]>) {
+      expect(classifyEndpoint(path, method), `${method} ${path}`).toBe("tenant");
+      expect(endpointRequiresOperatorKey(path, method), `${method} ${path}`).toBe(false);
+    }
+  });
+
+  it("invariant #1: every backend requireApiKey route is proxy-classified operator", () => {
+    // CTO-H: the policy test above checks a manual list + UI-referenced paths.
+    // That is how the Stage-1/2 routes slipped through as `public-compute` while
+    // the backend gated them with `requireApiKey`. Scan the backend route
+    // registrations directly so the two sides cannot drift again.
+    const routesDir = join(process.cwd(), "..", "backend", "src", "routes");
+    const files = readdirSync(routesDir).filter((f) => f.endsWith(".ts"));
+    const requireApiKeyRoutes: [string, string, string][] = [];
+    for (const file of files) {
+      const raw = readFileSync(join(routesDir, file), "utf8");
+      // Strip comments so doc prose mentioning requireApiKey cannot create a
+      // false positive for a neighbouring route.
+      const code = raw
+        .replace(/\/\*[\s\S]*?\*\//g, " ")
+        .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+      const re = /app\.(get|post|put|patch|delete)\(\s*"(\/[^"]+)"/g;
+      const hits: Array<{ start: number; end: number; method: string; path: string }> = [];
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(code))) {
+        hits.push({ start: m.index, end: re.lastIndex, method: m[1].toUpperCase(), path: m[2] });
+      }
+      for (let i = 0; i < hits.length; i++) {
+        const chunk = code.slice(hits[i].end, i + 1 < hits.length ? hits[i + 1].start : hits[i].end + 2500);
+        const head = chunk.slice(0, 1200);
+        if (/preHandler:\s*(requireApiKey\b|\[requireApiKey\b|requireApiKeyOrEnterprise\b|\[requireApiKeyOrEnterprise\b|operatorWrite\b)/.test(head)) {
+          requireApiKeyRoutes.push([hits[i].path, hits[i].method, file]);
+        }
+      }
+    }
+    expect(requireApiKeyRoutes.length).toBeGreaterThan(20);
+    for (const [path, method, file] of requireApiKeyRoutes) {
+      const cls = classifyEndpoint(path, method);
+      // `operator` is the required class; `null` is acceptable ONLY as
+      // default-deny (deliberately unproxied, e.g. the retired GET /v1/plans/:did).
+      // A `public-*` or `tenant` class would lend the server admin key to a
+      // protected route — the exact CTO-A bug.
+      expect(
+        cls === "operator" || cls === null,
+        `${method} ${path} (${file}) is requireApiKey-gated but proxy-classified ${String(cls)}`,
+      ).toBe(true);
     }
   });
 

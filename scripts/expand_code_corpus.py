@@ -44,8 +44,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DATASETS = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets")
+from _paths import datasets_dir
+
+DATASETS = datasets_dir()
 CORPUS_V1 = DATASETS / "code_corpus.json"
 CORPUS_V2 = DATASETS / "code_corpus_v2.json"
 

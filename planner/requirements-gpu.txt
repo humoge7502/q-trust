@@ -5,7 +5,7 @@
 # Ceiling matches planner/requirements.txt: torch 2.16 removed `torch.jit.script`,
 # which torch-geometric 2.8.1 calls at import time. Raise both together.
 torch>=2.14.0,<2.16
-torch-geometric>=2.5.0,<2.9
+torch-geometric>=2.8.1,<2.9
 
 # Quantum simulation
 # NOTE: the legacy `qiskit-aer-gpu` package stopped at Python 3.12 wheels.
@@ -24,7 +24,7 @@ scipy>=1.12.0
 # no gymnasium dependency required.
 
 # Anomaly detection
-scikit-learn>=1.9.0
+scikit-learn>=1.10.0
 
 # Parallel scanning
-aiohttp>=3.14.3
+aiohttp>=3.14.5

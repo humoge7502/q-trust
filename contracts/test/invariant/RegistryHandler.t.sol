@@ -141,15 +141,15 @@ contract RegistryHandler is Test {
         if (_seenCbomHash[cbomHash]) return;
 
         uint256 nonce = assets.nonces(actor);
-        bytes memory sig = _signCBOM(actor, cbomHash, uri, nonce);
+        bytes memory sig = _signCBOM(actor, cbomHash, uri, nonce, block.timestamp + 365 days);
 
         if (assets.paused()) {
             vm.expectRevert();
-            assets.registerCBOMSigned(cbomHash, uri, nonce, sig);
+            assets.registerCBOMSigned(cbomHash, uri, nonce, block.timestamp + 365 days,  sig);
             return;
         }
 
-        bytes32 assetId = assets.registerCBOMSigned(cbomHash, uri, nonce, sig);
+        bytes32 assetId = assets.registerCBOMSigned(cbomHash, uri, nonce, block.timestamp + 365 days,  sig);
         _seenCbomHash[cbomHash] = true;
         _lastNonceAssets[actor] = assets.nonces(actor);
         if (!seenAssetId[assetId]) {
@@ -189,16 +189,16 @@ contract RegistryHandler is Test {
         if (_seenProductKey[dedupKey]) return;
 
         uint256 nonce = vendors.nonces(actor);
-        bytes memory sig = _signAttestation(actor, pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce);
+        bytes memory sig = _signAttestation(actor, pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, block.timestamp + 365 days);
 
         if (vendors.paused()) {
             vm.expectRevert();
-            vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, sig);
+            vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, block.timestamp + 365 days, sig);
             return;
         }
 
         bytes32 attestationId =
-            vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, sig);
+            vendors.attestProductSigned(pid, "1.0", "ML-KEM-512", true, "ipfs://QmE", nonce, block.timestamp + 365 days, sig);
         _seenProductKey[dedupKey] = true;
         _lastNonceVendors[actor] = vendors.nonces(actor);
         if (!seenAttestationId[attestationId]) {
@@ -245,20 +245,20 @@ contract RegistryHandler is Test {
         bytes memory sig = _signMigration(
             actor, migrationId, assetId, "RSA-2048", "SLH-DSA-128s",
             keccak256("evd-signed"), "ipfs://QmEvS", nonce
-        );
+        , block.timestamp + 365 days);
 
         if (migrations.paused()) {
             vm.expectRevert();
             migrations.recordMigrationSigned(
                 migrationId, assetId, "RSA-2048", "SLH-DSA-128s",
-                keccak256("evd-signed"), "ipfs://QmEvS", nonce, sig
+                keccak256("evd-signed"), "ipfs://QmEvS", nonce, block.timestamp + 365 days,  sig
             );
             return;
         }
 
         migrations.recordMigrationSigned(
             migrationId, assetId, "RSA-2048", "SLH-DSA-128s",
-            keccak256("evd-signed"), "ipfs://QmEvS", nonce, sig
+            keccak256("evd-signed"), "ipfs://QmEvS", nonce, block.timestamp + 365 days,  sig
         );
         _seenMigrationId[migrationId] = true;
         _lastNonceMigrations[actor] = migrations.nonces(actor);
@@ -334,14 +334,16 @@ contract RegistryHandler is Test {
         address signer,
         bytes32 cbomHash,
         string memory metadataURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
-                keccak256("CBOMRegistration(bytes32 cbomHash,string metadataURI,uint256 nonce)"),
+                keccak256("CBOMRegistration(bytes32 cbomHash,string metadataURI,uint256 nonce,uint256 deadline)"),
                 cbomHash,
                 keccak256(bytes(metadataURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         return _signRaw(signer, assets.domainSeparator(), structHash);
@@ -354,20 +356,22 @@ contract RegistryHandler is Test {
         string memory algorithm,
         bool supported,
         string memory evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
                     "ProductAttestation(string productId,string version,string algorithm,"
-                    "bool supported,string evidenceURI,uint256 nonce)"
+                    "bool supported,string evidenceURI,uint256 nonce,uint256 deadline)"
                 ),
                 keccak256(bytes(productId)),
                 keccak256(bytes(version)),
                 keccak256(bytes(algorithm)),
                 supported,
                 keccak256(bytes(evidenceURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         return _signRaw(signer, vendors.domainSeparator(), structHash);
@@ -381,13 +385,14 @@ contract RegistryHandler is Test {
         string memory toAlgorithm,
         bytes32 evidenceHash,
         string memory evidenceURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
                     "MigrationRecording(bytes32 migrationId,bytes32 assetId,string fromAlgorithm,"
-                    "string toAlgorithm,bytes32 evidenceHash,string evidenceURI,uint256 nonce)"
+                    "string toAlgorithm,bytes32 evidenceHash,string evidenceURI,uint256 nonce,uint256 deadline)"
                 ),
                 migrationId,
                 assetId,
@@ -395,7 +400,8 @@ contract RegistryHandler is Test {
                 keccak256(bytes(toAlgorithm)),
                 evidenceHash,
                 keccak256(bytes(evidenceURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         return _signRaw(signer, migrations.domainSeparator(), structHash);

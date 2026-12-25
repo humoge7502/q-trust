@@ -20,7 +20,7 @@ about winning a demo — the demo matters in January.
 | Criterion | Score | Basis |
 |---|---|---|
 | Innovation and originality | **Strong** | Validity-gated attestation has no commercial equivalent; the refusal-to-sign is the novel mechanic |
-| Technical complexity | **Very strong** | 227 inspector tests + 242 contract test functions, dual-implementation verifier, GNN planner, 13 compliance frameworks |
+| Technical complexity | **Very strong** | 227 inspector tests + 246 contract test functions, dual-implementation verifier, GNN planner, 13 compliance frameworks |
 | Feasibility | **Strong** | Live on Vercel, 8 registries with real state on Base Sepolia, one-command offline demo |
 | Real-world impact | **Strong** | Fixed regulatory deadlines (NIST IR 8547, CNSA 2.0, OMB M-26-15) create compulsory demand |
 | Scalability and sustainability | **Adequate → Strong** | Unit economics now modelled; the weakness is zero revenue, not margin |

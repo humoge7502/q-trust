@@ -34,13 +34,14 @@ Independent Verification → Revocation/Supersession → Updated Trust Passport`
 ## Build & test commands
 
 ```bash
-# Backend (470 passed expected)
+# Backend (685 passed, 2 skipped expected)
 npm --prefix backend test
-# Frontend (339 passed expected)
+# Frontend (348 passed expected)
 npm --prefix frontend test
-# Contracts (233/233 expected) — forge is NOT on PATH by default
+# Contracts (249/249 expected) — forge is NOT on PATH by default
 export PATH="$HOME/.foundry/bin:$PATH" && forge test --root contracts
-# Python (521 passed, 15 skipped expected)
+# Python (509 passed, 18 skipped on a torch-less host; 521/15 with the optional
+# deps installed. The delta is collection-time import guards, not a regression.
 python -m pytest qtrust_ai scanner-service inspector sdk -q
 # Zero-config demo stack (no .env needed)
 docker compose -f docker-compose.demo.yml up -d --build
@@ -54,7 +55,9 @@ Counts drift legitimately when tests are added — update this file when they do
    `public-*` only if the backend leaves it open (no `requireApiKey`).
    Every `requireApiKey` route must be `operator` in
    `frontend/src/lib/api-route-policy.ts`. The proxy never lends the server
-   admin key anonymously. Classes: `public-read`, `public-compute`, `operator`.
+   admin key anonymously. Classes: `public-read`, `public-compute`,
+   `tenant` (backend Bearer-JWT + RBAC routes; proxy forwards `Authorization`
+   and never attaches the server admin key), `operator`.
 2. **AJV coercion trap (Fastify v5).** `ajv.coerceTypes` at top level is
    silently IGNORED. The working form is
    `ajv: { customOptions: { coerceTypes: false } }` in `backend/src/server.ts`.

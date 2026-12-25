@@ -43,11 +43,12 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from _paths import REPO_ROOT, datasets_dir
+
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-DATASETS = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets")
+DATASETS = datasets_dir()
 CORPUS_V3 = DATASETS / "code_corpus_v3.json"
 CORPUS_V4 = DATASETS / "code_corpus_v4.json"
 CHECKPOINT = REPO_ROOT / "qtrust_ai" / "artifacts" / "crypto_codebert_v4"
@@ -207,7 +208,7 @@ def main() -> int:
         "checkpoint": str(checkpoint.relative_to(REPO_ROOT))
         if checkpoint.is_relative_to(REPO_ROOT) else str(checkpoint),
         "gate": args.gate,
-        "corpus": str(CORPUS_V4),
+        "corpus": CORPUS_V4.name,
         "split": "pinned digest split of corpus v3 (seed 42), repo-disjoint",
         "duplicates": {
             "raw_records": len(raw),

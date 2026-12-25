@@ -31,6 +31,15 @@ export interface LedgerEntry {
 
 export const GENESIS_HASH = "0".repeat(64);
 
+/**
+ * Ledger format version. `1.1` includes `version` in the integrity hash (D-12);
+ * `1.0` entries written before that change were hashed without it and remain
+ * verifiable through `matchesIntegrityHash` only under the `1.0` marker, so
+ * editing `version` on a legacy entry is still detected.
+ */
+export const CURRENT_LEDGER_VERSION = "1.1";
+export const LEGACY_LEDGER_VERSION = "1.0";
+
 /** Hard cap on the JSONL fallback chain length; Postgres keeps full history. */
 const MAX_EVIDENCE_CHAIN_LENGTH = 10_000;
 
@@ -47,7 +56,20 @@ export interface EvidenceStore {
   readonly mode: EvidenceStoreMode;
   append(data: unknown): Promise<LedgerEntry>;
   list(): Promise<LedgerEntry[]>;
+  /** Tail entries in ascending chain order (QT-05: paginated reads). */
+  listRecent(limit: number): Promise<LedgerEntry[]>;
+  /** Total retained entries (QT-05: cache key / chain length without loading all rows). */
+  count(): Promise<number>;
   find(chainIndex: number): Promise<LedgerEntry | null>;
+  /**
+   * Chain head as (chainIndex, integrityHash), or null when empty (QT-20).
+   *
+   * Returns the INDEX, not the retained-row count: the JSONL backend evicts
+   * its oldest entry past MAX_EVIDENCE_CHAIN_LENGTH while chainIndex keeps
+   * climbing, so a count-keyed anchor would drift after eviction and match a
+   * rewritten chain.
+   */
+  head(): Promise<{ chainIndex: number; integrityHash: string } | null>;
 }
 
 /**
@@ -74,12 +96,122 @@ export function computeIntegrityHash(entry: Omit<LedgerEntry, "integrityHash">):
   return createHash("sha256")
     .update(
       JSON.stringify({
+        version: entry.version,
         data: canonicalize(entry.data),
         previousHash: entry.previousHash,
         chainIndex: entry.chainIndex,
       }),
     )
     .digest("hex");
+}
+
+/** Pre-D-12 hash (version 1.0 entries only); excludes `version`. */
+function computeLegacyIntegrityHash(entry: Omit<LedgerEntry, "integrityHash">): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        data: canonicalize(entry.data),
+        previousHash: entry.previousHash,
+        chainIndex: entry.chainIndex,
+      }),
+    )
+    .digest("hex");
+}
+
+/**
+ * Return the formula hash that matches `expectedHash`, or null when neither
+ * the current nor the legacy (1.0) formula matches. Current entries hash
+ * `version`; legacy `1.0` entries keep verifying via the old formula, but that
+ * formula is only accepted while the entry still declares `1.0`, so tampering
+ * with the version field cannot fall back to it.
+ */
+export function matchedIntegrityHash(
+  entry: Omit<LedgerEntry, "integrityHash">,
+  expectedHash: string,
+): string | null {
+  const current = computeIntegrityHash(entry);
+  if (current === expectedHash) return current;
+  if (entry.version === LEGACY_LEDGER_VERSION) {
+    const legacy = computeLegacyIntegrityHash(entry);
+    if (legacy === expectedHash) return legacy;
+  }
+  return null;
+}
+
+export function matchesIntegrityHash(
+  entry: Omit<LedgerEntry, "integrityHash">,
+  expectedHash: string,
+): boolean {
+  return matchedIntegrityHash(entry, expectedHash) !== null;
+}
+
+/**
+ * Public projection of a ledger entry (QT-05). The evidence ledger is a
+ * public-read surface, but entry `data` carries caller-supplied scan targets
+ * and risk summaries belonging to other tenants. The public view keeps only
+ * the fields that are safe to publish — chain metadata, the scan result
+ * hash, finding count, and timestamp — and drops everything else.
+ */
+export interface PublicLedgerEntry {
+  version: string;
+  chainIndex: number;
+  integrityHash: string;
+  previousHash: string;
+  data: {
+    scanResultHash?: string;
+    findingsCount?: number;
+    timestamp?: string;
+  };
+}
+
+export function projectLedgerEntryForPublic(entry: LedgerEntry): PublicLedgerEntry {
+  const data = (entry.data ?? {}) as Record<string, unknown>;
+  const projected: PublicLedgerEntry["data"] = {};
+  if (typeof data.scanResultHash === "string") projected.scanResultHash = data.scanResultHash;
+  if (typeof data.findingsCount === "number") projected.findingsCount = data.findingsCount;
+  if (typeof data.timestamp === "string") projected.timestamp = data.timestamp;
+  return {
+    version: entry.version,
+    chainIndex: entry.chainIndex,
+    integrityHash: entry.integrityHash,
+    previousHash: entry.previousHash,
+    data: projected,
+  };
+}
+
+export type ChainVerification = { valid: boolean; reason?: string; failedIndex?: number };
+
+const CHAIN_VERIFY_CACHE_TTL_MS = 30_000;
+let chainVerifyCache: { key: string; result: ChainVerification; at: number } | null = null;
+
+/**
+ * verifyChain with a short-lived cache (QT-05). The public ledger endpoints
+ * previously re-loaded and re-hashed the entire chain on every anonymous
+ * request — O(n) CPU/DB per call, amplifiable by anyone. The cache key is
+ * (entry count, head hash), so any append invalidates immediately; the TTL
+ * only bounds how long a mid-chain tamper (which changes neither count nor
+ * head) can go unnoticed by these read endpoints. /v1/evidence/verify does
+ * NOT use this cache and always re-verifies fully.
+ */
+export async function verifyChainCached(
+  store: EvidenceStore = evidenceStore,
+): Promise<ChainVerification & { chainLength: number }> {
+  const [chainLength, tail] = await Promise.all([store.count(), store.listRecent(1)]);
+  const headHash = tail.length > 0 ? tail[tail.length - 1].integrityHash : GENESIS_HASH;
+  const key = `${chainLength}:${headHash}`;
+  const now = Date.now();
+  if (chainVerifyCache && chainVerifyCache.key === key && now - chainVerifyCache.at < CHAIN_VERIFY_CACHE_TTL_MS) {
+    return { ...chainVerifyCache.result, chainLength };
+  }
+  const entries = await store.list();
+  const result = verifyChain(entries);
+  chainVerifyCache = { key, result, at: now };
+  return { ...result, chainLength: entries.length };
+}
+
+/** Test seam: drop the cached chain verification. */
+export function clearChainVerifyCacheForTests(): void {
+  chainVerifyCache = null;
 }
 
 /** Re-compute every hash and validate the whole chain. Returns a reason on any mismatch/tamper. */
@@ -110,8 +242,7 @@ export function verifyChain(entries: LedgerEntry[]): {
     if (i > 0 && entry.chainIndex !== entries[i - 1].chainIndex + 1) {
       return { valid: false, reason: "chain_index_mismatch", failedIndex: entry.chainIndex };
     }
-    const recomputed = computeIntegrityHash(entry);
-    if (recomputed !== entry.integrityHash) {
+    if (!matchesIntegrityHash(entry, entry.integrityHash)) {
       return { valid: false, reason: "integrity_hash_mismatch", failedIndex: entry.chainIndex };
     }
   }
@@ -178,6 +309,40 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
                created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
              )`,
           );
+          // QT-20: append-only enforcement. The chain is tamper-EVIDENT (each
+          // row hashes its predecessor) but not tamper-PROOF: a DB-level
+          // principal could rewrite a row or delete the tail, and append()
+          // would accept the forged state as the new head because it derives
+          // the next index from the highest existing row.
+          //
+          // These live in the same advisory-locked critical section as the
+          // CREATE TABLE so concurrent cold starts cannot race them.
+          //
+          // TRUNCATE needs a statement-level trigger: row-level BEFORE DELETE
+          // does not fire for it, and TRUNCATE is the cheapest way to wipe
+          // history.
+          await client.query(
+            `CREATE OR REPLACE FUNCTION ${table}_append_only() RETURNS trigger AS $$
+             BEGIN
+               RAISE EXCEPTION '% is append-only (QT-20)', TG_TABLE_NAME;
+             END;
+             $$ LANGUAGE plpgsql`,
+          );
+          await client.query(`DROP TRIGGER IF EXISTS ${table}_no_update ON ${table}`);
+          await client.query(
+            `CREATE TRIGGER ${table}_no_update BEFORE UPDATE ON ${table}
+               FOR EACH ROW EXECUTE FUNCTION ${table}_append_only()`,
+          );
+          await client.query(`DROP TRIGGER IF EXISTS ${table}_no_delete ON ${table}`);
+          await client.query(
+            `CREATE TRIGGER ${table}_no_delete BEFORE DELETE ON ${table}
+               FOR EACH ROW EXECUTE FUNCTION ${table}_append_only()`,
+          );
+          await client.query(`DROP TRIGGER IF EXISTS ${table}_no_truncate ON ${table}`);
+          await client.query(
+            `CREATE TRIGGER ${table}_no_truncate BEFORE TRUNCATE ON ${table}
+               FOR EACH STATEMENT EXECUTE FUNCTION ${table}_append_only()`,
+          );
         } finally {
           // Unlock on every path; a dropped connection releases it anyway.
           await client
@@ -208,7 +373,7 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
         const last = rows[0] ?? null;
         const chainIndex = last ? Number(last.chain_index) + 1 : 0;
         const entry: Omit<LedgerEntry, "integrityHash"> = {
-          version: "1.0",
+          version: CURRENT_LEDGER_VERSION,
           data,
           previousHash: last ? last.integrity_hash : GENESIS_HASH,
           chainIndex,
@@ -238,6 +403,24 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
       return rows.map(rowToEntry);
     },
 
+    async listRecent(limit) {
+      await ensureSchema();
+      const bounded = Math.max(0, Math.floor(limit));
+      if (bounded === 0) return [];
+      const { rows } = await pool.query<EvidenceRow>(
+        `SELECT chain_index, version, data, previous_hash, integrity_hash
+         FROM ${table} ORDER BY chain_index DESC LIMIT $1`,
+        [bounded],
+      );
+      return rows.map(rowToEntry).reverse();
+    },
+
+    async count() {
+      await ensureSchema();
+      const { rows } = await pool.query<{ n: string }>(`SELECT COUNT(*) AS n FROM ${table}`);
+      return Number(rows[0]?.n ?? 0);
+    },
+
     async find(chainIndex) {
       await ensureSchema();
       const { rows } = await pool.query<EvidenceRow>(
@@ -246,6 +429,16 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
         [chainIndex],
       );
       return rows[0] ? rowToEntry(rows[0]) : null;
+    },
+
+    async head() {
+      await ensureSchema();
+      const { rows } = await pool.query<{ chain_index: string; integrity_hash: string }>(
+        `SELECT chain_index, integrity_hash FROM ${table} ORDER BY chain_index DESC LIMIT 1`,
+      );
+      const row = rows[0];
+      if (!row) return null;
+      return { chainIndex: Number(row.chain_index), integrityHash: row.integrity_hash };
     },
   };
 }
@@ -333,7 +526,7 @@ function createJsonlStore(): EvidenceStore {
     async append(data) {
       const last = chain.length ? chain[chain.length - 1] : null;
       const entry: Omit<LedgerEntry, "integrityHash"> = {
-        version: "1.0",
+        version: CURRENT_LEDGER_VERSION,
         data,
         previousHash: last ? last.integrityHash : GENESIS_HASH,
         chainIndex: last ? last.chainIndex + 1 : 0,
@@ -346,8 +539,19 @@ function createJsonlStore(): EvidenceStore {
     async list() {
       return [...chain];
     },
+    async listRecent(limit) {
+      const bounded = Math.max(0, Math.floor(limit));
+      return bounded === 0 ? [] : chain.slice(-bounded);
+    },
+    async count() {
+      return chain.length;
+    },
     async find(chainIndex) {
       return chain.find((entry) => entry.chainIndex === chainIndex) ?? null;
+    },
+    async head() {
+      const last = chain.length ? chain[chain.length - 1] : null;
+      return last ? { chainIndex: last.chainIndex, integrityHash: last.integrityHash } : null;
     },
   };
 }

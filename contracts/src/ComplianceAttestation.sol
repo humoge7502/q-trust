@@ -8,6 +8,7 @@ import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title ComplianceAttestation — compliance attestation results from scanner evaluations
@@ -28,6 +29,7 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
     error AlreadyRevoked(bytes32 attestationId);
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     event ComplianceAttested(
         bytes32 indexed attestationId,
@@ -63,10 +65,17 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
 
     bytes32 public constant ATTESTER_ROLE = keccak256("ATTESTER_ROLE");
 
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
     // ==================== EIP-712 (gasless compliance attestation) ====================
     bytes32 private constant _ATTESTATION_TYPEHASH =
         keccak256(
-            "AttestCompliance(string framework,uint256 score,uint256 totalRules,uint256 compliantCount,uint256 nonCompliantCount,bytes32 evidenceHash,uint256 validityDays,uint256 nonce)"
+            "AttestCompliance(string framework,uint256 score,uint256 totalRules,uint256 compliantCount,uint256 nonCompliantCount,bytes32 evidenceHash,uint256 validityDays,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -106,6 +115,12 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
 
     mapping(bytes32 => ManifestBinding) private _manifestBindings;
 
+    // QT-26: O(1) supersession index — successor attestationId for each
+    // superseded attestationId (zero = not superseded). Appended AFTER all
+    // prior storage so the UUPS layout (incl. slot-9 ManifestBinding) is
+    // unchanged.
+    mapping(bytes32 => bytes32) private _supersededBy;
+
     enum AssessmentStatus { Unknown, Active, Expired, Revoked, Superseded }
 
     event AssessmentBound(
@@ -124,16 +139,15 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(ATTESTER_ROLE, msg.sender);
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustComplianceAttestation"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustComplianceAttestation",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -146,14 +160,12 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustComplianceAttestation"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustComplianceAttestation",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -179,7 +191,8 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
         uint256 nonCompliantCount,
         bytes32 evidenceHash,
         uint256 validityDays,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -195,7 +208,8 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
                         nonCompliantCount,
                         evidenceHash,
                         validityDays,
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -214,19 +228,24 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
         bytes32 evidenceHash,
         uint256 validityDays,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 attestationId) {
         address signer = _recoverAttestationSigner(
             framework, score, totalRules, compliantCount, nonCompliantCount,
-            evidenceHash, validityDays, nonce, signature
+            evidenceHash, validityDays, nonce, deadline, signature
         );
-        if (signer == address(0)) revert InvalidSignature();
         // The signature proves intent, not authority: the signer must hold
         // ATTESTER_ROLE exactly like the direct path requires.
         if (!hasRole(ATTESTER_ROLE, signer)) revert NotAttester(signer);
         if (nonces[signer] != nonce) {
             revert InvalidNonce(signer, nonce, nonces[signer]);
         }
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[signer] = nonce + 1;
 
@@ -246,6 +265,7 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
         bytes32 evidenceHash,
         uint256 validityDays,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -263,7 +283,8 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
                         nonCompliantCount,
                         evidenceHash,
                         validityDays,
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -389,7 +410,7 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -428,8 +449,7 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
         bytes32[] storage ids = _attestationsByOrg[orgDid];
         total = ids.length;
         if (offset >= total || limit == 0) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {
@@ -505,12 +525,10 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
             if (prev.orgDid == address(0)) revert AttestationNotFound(supersedes);
             if (prev.revoked) revert SupersedesRevoked(supersedes);
             if (prev.orgDid != att.orgDid) revert SupersedesOrgMismatch(att.orgDid, prev.orgDid);
-            // A record may be superseded at most once (no branching chains).
-            bytes32[] storage ids = _attestationsByOrg[att.orgDid];
-            for (uint256 i = 0; i < ids.length; i++) {
-                if (_manifestBindings[ids[i]].bound && _manifestBindings[ids[i]].supersedes == supersedes) {
-                    revert SupersedesMismatch(supersedes, ids[i]);
-                }
+            // A record may be superseded at most once (no branching chains) —
+            // QT-26: O(1) via _supersededBy instead of scanning all org ids.
+            if (_supersededBy[supersedes] != bytes32(0)) {
+                revert SupersedesMismatch(supersedes, _supersededBy[supersedes]);
             }
         }
         StringBounds.checkID(repository);
@@ -526,6 +544,10 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
             supersedes: supersedes,
             bound: true
         });
+        // QT-26: record the supersession edge in the O(1) index.
+        if (supersedes != bytes32(0)) {
+            _supersededBy[supersedes] = attestationId;
+        }
 
         emit AssessmentBound(attestationId, repository, commitSha, manifestDigest, supersedes);
     }
@@ -551,16 +573,8 @@ contract ComplianceAttestation is AccessControl, ReentrancyGuard, Pausable, Init
     }
 
     /// @dev True when a bound successor names this attestation as superseded.
-    ///      Bounded scan of the org's attestations (bindings are rare;
-    ///      attestations per org are operator-controlled).
+    ///      QT-26: O(1) lookup in the append-only supersession index.
     function _isSuperseded(bytes32 attestationId) internal view returns (bool) {
-        Attestation storage att = _attestations[attestationId];
-        bytes32[] storage ids = _attestationsByOrg[att.orgDid];
-        for (uint256 i = 0; i < ids.length; i++) {
-            if (_manifestBindings[ids[i]].bound && _manifestBindings[ids[i]].supersedes == attestationId) {
-                return true;
-            }
-        }
-        return false;
+        return _supersededBy[attestationId] != bytes32(0);
     }
 }

@@ -1,5 +1,5 @@
 {
-  "checkpoint": "C:\\Users\\Devesh tiwari\\q-trust-projects\\q-trust-codebert",
+  "checkpoint": "q-trust-codebert",
   "split": {
     "train": 11558,
     "eval": 2415,

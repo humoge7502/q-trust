@@ -40,6 +40,12 @@ paths = [
   # known message. The key is a throwaway test key; the bundle is regenerated
   # deterministically in CI and byte-diffed, so it is not a live credential.
   '''sdk/tests/fixtures/''',
+  # Org-scope relay test fixture: an in-process Fastify test key literal
+  # (`org13-operator-key-...`) that only exists to name the QTRUST_API_KEYS
+  # entry in the unit test; it is never a deployed credential. The literal
+  # stays in the earlier commit of this PR so allowlisting the test file is
+  # required for the branch-range scan.
+  '''backend/tests/org-scoped-relay\.test\.ts$''',
 ]
 regexes = [
   # Anvil/Foundry deterministic dev accounts #0, #1, #2 (published by the
