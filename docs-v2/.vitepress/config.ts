@@ -4,11 +4,11 @@
 // is edited, per the runbook.
 import { defineConfig } from 'vitepress'
 import { withMermaid } from 'vitepress-plugin-mermaid'
+import referencePages from '../reference-pages.json'
 
-// TODO(owner): after switching production to docs-v2, copy og-github.png into
-// docs-v2/public/ so the og:image URL is also served from this site (the
-// design kit assets already provide the file — see docs-v2/README.md).
-const OG_IMAGE = 'https://humoge7502.github.io/q-trust/og-github.png'
+// The compatibility candidate uses a separate base so legacy URLs remain intact.
+const base = process.env.QTRUST_DOCS_COMPAT === '1' ? '/q-trust/next/' : '/q-trust/'
+const OG_IMAGE = `https://humoge7502.github.io${base}og-github.png`
 
 export default withMermaid(
   defineConfig({
@@ -18,7 +18,8 @@ export default withMermaid(
       'Post-quantum cryptography migration & attestation protocol — CBOM scanning, GNN planning, Base L2 anchoring',
 
     // GitHub Pages project site lives under /q-trust/
-    base: '/q-trust/',
+    base,
+    srcExclude: ['README.md', 'MIGRATION.md'],
 
     // "Last updated" timestamps come from the git history of the file —
     // rebases and amended commits will shift displayed dates.
@@ -44,10 +45,17 @@ export default withMermaid(
         { text: 'Architecture', link: '/architecture/overview', activeMatch: '/architecture/' },
         { text: 'Security', link: '/security/overview', activeMatch: '/security/' },
         { text: 'Packages', link: '/packages/sdk', activeMatch: '/packages/' },
+        { text: 'Reference', link: '/reference/ARCHITECTURE', activeMatch: '/reference/' },
         { text: 'GitHub', link: 'https://github.com/humoge7502/q-trust' },
       ],
 
       sidebar: {
+        '/reference/': referencePages.map(section => ({
+          text: section.text,
+          items: section.items.map(item => ({
+            text: item.text, link: '/reference/' + item.path.replace(/\.md$/, ''),
+          })),
+        })),
         '/guide/': [
           {
             text: 'Guide',
