@@ -303,3 +303,6 @@ hackathon/demo/estate/
 # manifest beside it is covered by the directory rule.
 backups/
 *.dump
+
+# Local scratch space for audit reproductions (never committed)
+.audit-tmp/

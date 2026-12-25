@@ -528,40 +528,85 @@ def _property_map(component: dict[str, Any]) -> dict[str, str]:
 def _from_cyclonedx(component: dict[str, Any]) -> AssetFinding:
     """Map one CycloneDX 1.7 ``cryptographic-asset`` component.
 
-    This is the shape the scanner actually emits, so it is the shape the
-    passport has to read. Fields are read defensively: a CBOM produced by a
-    different tool will be missing most of them, and a missing field should
-    degrade the finding, not abort the build.
+    Fields are read defensively. A CBOM produced by a different tool will be
+    missing most of them, and a missing field should degrade the finding, not
+    abort the build. Both the spec-native location and the legacy Q-Trust
+    location are accepted, so passports keep working against CBOMs emitted
+    before the conformance fix.
     """
     crypto = component.get("cryptoProperties") or {}
     algo = crypto.get("algorithmProperties") or {}
-    certificates = crypto.get("certificates") or []
-    certificate = certificates[0] if certificates and isinstance(certificates[0], dict) else {}
+
+    # Certificate details: spec-native ``certificateProperties`` first, then
+    # the legacy ``certificates[0]`` array shape.
+    cert_props = crypto.get("certificateProperties") or {}
+    if not cert_props:
+        legacy_certs = crypto.get("certificates") or []
+        if legacy_certs and isinstance(legacy_certs[0], dict):
+            cert_props = legacy_certs[0]
+
+    material = crypto.get("relatedCryptoMaterialProperties") or {}
     props = _property_map(component)
 
     hashes = component.get("hashes") or []
     fingerprint = hashes[0].get("content") if hashes and isinstance(hashes[0], dict) else None
 
-    subject = certificate.get("subject")
-    host = subject or str(component.get("name") or "unknown")
+    subject = cert_props.get("subjectName") or cert_props.get("subject")
+    issuer = cert_props.get("issuerName") or cert_props.get("issuer")
+    not_after = cert_props.get("notValidAfter") or cert_props.get("notAfter")
+    host = subject or material.get("id") or str(component.get("name") or "unknown")
+
+    # Algorithm name: the spec identifies an algorithm by ``algorithmFamily``
+    # plus ``parameterSetIdentifier``; the legacy shape used ``name``.
+    family = algo.get("algorithmFamily") or algo.get("name") or algo.get("scheme")
+    parameter_set = algo.get("parameterSetIdentifier")
+    algorithm = family
+    if family and parameter_set:
+        algorithm = f"{family}-{parameter_set}"
+
+    # ``quantumSafe`` is not a spec field; the verdict lives in the namespaced
+    # property. Fall back to the legacy location for older CBOMs.
+    declared_quantum_safe = props.get("qtrust:quantumSafe")
+    if declared_quantum_safe is not None:
+        quantum_safe: bool | None = declared_quantum_safe == "true"
+    else:
+        legacy = crypto.get("quantumSafe", component.get("quantumSafe"))
+        quantum_safe = legacy if isinstance(legacy, bool) else None
+
+    expired_prop = props.get("qtrust:expired")
+    expired: bool | None
+    if expired_prop is not None:
+        expired = expired_prop == "true"
+    else:
+        legacy_expired = cert_props.get("expired")
+        expired = legacy_expired if isinstance(legacy_expired, bool) else None
+
+    key_size = _int_or_none(algo.get("classicalSecurityLevel"))
+    if key_size is None:
+        key_size = _int_or_none(parameter_set)
+    if key_size is None:
+        key_size = _int_or_none(material.get("size"))
+    if key_size is None:
+        key_size = _int_or_none(algo.get("strength"))
 
     return AssetFinding(
         asset_type=str(crypto.get("assetType") or component.get("type") or "unknown"),
         host=host,
-        algorithm=algo.get("name") or algo.get("scheme"),
-        key_type=algo.get("scheme"),
-        key_size=_int_or_none(algo.get("strength")),
+        port=_int_or_none(props.get("qtrust:port")),
+        algorithm=algorithm,
+        key_type=material.get("type") or algo.get("scheme"),
+        key_size=key_size,
         criticality=props.get("qtrust:criticality", "medium"),
         fingerprint_sha256=fingerprint,
-        expired=certificate.get("expired"),
-        not_after=certificate.get("notAfter"),
-        issuer=certificate.get("issuer"),
+        expired=expired,
+        not_after=not_after,
+        issuer=issuer,
         subject=subject,
-        serial_number=certificate.get("serialNumber"),
+        serial_number=cert_props.get("serialNumber"),
         metadata={
             "component_name": component.get("name"),
             "declared_risk_score": props.get("qtrust:risk_score"),
-            "quantum_safe": crypto.get("quantumSafe", component.get("quantumSafe")),
+            "quantum_safe": quantum_safe,
         },
     )
 
