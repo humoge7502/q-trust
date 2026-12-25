@@ -5,9 +5,13 @@ kendalltau was called on the two *order sequences* (node IDs per position)
 instead of on per-node ranks — silently understating tau for imperfect
 models (see CHANGELOG v2.1).
 """
-import torch
+import pytest
 
-from qtrust_planner.benchmark import score_order
+# score_order() reads torch tensors (graph.y_order / y_priority), so this
+# module genuinely needs torch. Skip cleanly instead of failing collection.
+torch = pytest.importorskip("torch")
+
+from qtrust_planner.benchmark import score_order  # noqa: E402
 
 
 class _Graph:

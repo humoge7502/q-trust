@@ -156,18 +156,18 @@ test.describe("enterprise workspace a11y", () => {
     let violations = await auditPage(page);
     expect(seriousViolations(violations), "overview tab").toEqual([]);
 
-    await page.getByRole("tab", { name: "Projects & Asset Inventory" }).click();
-    await expect(page.getByText("Tracked Cryptographic Assets (1)")).toBeVisible();
+    await page.getByRole("tab", { name: "Projects & CBOM Inventory" }).click();
+    await expect(page.getByText(/Tracked Cryptographic Assets \(\d+\/\d+\)/)).toBeVisible();
     await expect(page.getByText("TLS Ingress Certificate").first()).toBeVisible();
     violations = await auditPage(page);
     expect(seriousViolations(violations), "assets tab").toEqual([]);
 
-    await page.getByRole("tab", { name: "AI Migration Assistant" }).click();
+    await page.getByRole("tab", { name: "Migration Patch Assist" }).click();
     await expect(page.getByRole("button", { name: /Generate PQC Migration Diff/ })).toBeVisible();
     violations = await auditPage(page);
     expect(seriousViolations(violations), "ai-assist tab").toEqual([]);
 
-    await page.getByRole("tab", { name: "Tamper-Evident Audit Log" }).click();
+    await page.getByRole("tab", { name: "Audit Trail" }).click();
     await expect(page.getByText("SHA-256 Hash Chain Verified")).toBeVisible();
     violations = await auditPage(page);
     expect(seriousViolations(violations), "audit tab").toEqual([]);

@@ -237,6 +237,24 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: frontend
+      # Copyleft gate. Runs before the build so a violation is reported in
+      # seconds rather than after a full Next.js compile.
+      #
+      # Default mode, not --strict: --strict also fails on packages that are
+      # allowlisted but not yet cleared by counsel, and those cannot be fixed
+      # by engineering. A gate that is permanently red gets disabled, so the
+      # counsel-pending set is enforced at release time instead (see the
+      # "Production licence gate" step in golive-preflight below). Default
+      # mode still fails on real copyleft and on any licence that is neither
+      # recognised nor allowlisted.
+      #
+      # This exists because the shipped tree carried ua-parser-js@2.x
+      # (AGPL-3.0-or-later) via RainbowKit. Pinning to the MIT 1.0.x line
+      # fixed that instance; this step stops the next one arriving unnoticed.
+      # See reports/enterprise_mission/IP_AND_LICENSE_REVIEW.md §4.
+      - name: Licence gate (no copyleft in the production tree)
+        run: node scripts/licence-gate.mjs
+        working-directory: frontend
       - name: Frontend unit tests (D-09)
         run: npx vitest run --reporter=dot
         working-directory: frontend
@@ -525,6 +543,90 @@ jobs:
           docker logs qtrust-smoke | tail -30
           docker rm -f qtrust-smoke
 
+  backup-drill:
+    name: Backup Restore Drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      QTRUST_PG_CONTAINER: qtrust-drill-source
+      POSTGRES_USER: qtrust
+      POSTGRES_DB: qtrust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A dump that has never been restored is an assumption, not a backup.
+      # This job is the standing evidence that the backup path works: it seeds
+      # a throwaway Postgres, dumps it, restores that dump into a second
+      # throwaway container, and requires exact per-table row counts to match.
+      #
+      # The drill caught two real defects the first two times it ran by hand --
+      # the scratch container not creating the role the dump was taken as, and
+      # pg_isready reporting ready before that role existed. Neither was
+      # visible from reading the scripts. That is why this runs per PR instead
+      # of once.
+      - name: Start seeded throwaway Postgres
+        run: |
+          set -e
+          docker run -d --name "$QTRUST_PG_CONTAINER" \
+            -e POSTGRES_PASSWORD=drill-only-password \
+            -e POSTGRES_USER="$POSTGRES_USER" \
+            -e POSTGRES_DB="$POSTGRES_DB" \
+            postgres:16-alpine
+          # Authenticate as the real role. pg_isready answers before the
+          # entrypoint has created POSTGRES_USER, and a socket check passed on
+          # the run where the role did not yet exist.
+          for _ in $(seq 1 60); do
+            if docker exec "$QTRUST_PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$QTRUST_PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc 'SELECT 1' >/dev/null
+
+      - name: Apply schema, migrations and drill fixture
+        run: |
+          set -e
+          psql_in() { docker exec -i "$QTRUST_PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q; }
+          psql_in < backend/src/db/schema.sql
+          for m in backend/src/db/migrations/*.sql; do
+            echo "applying $(basename "$m")"
+            psql_in < "$m"
+          done
+          # The fixture keeps every table non-empty. Against an empty database
+          # the count comparison below would pass for a restore that dropped
+          # every row.
+          psql_in < backend/src/db/seed/drill-seed.sql
+
+      - name: Take backup
+        run: bash scripts/backup_postgres.sh --out /tmp/qtrust-backups --no-prune
+
+      - name: Restore drill (checksum, table set, exact row counts)
+        run: |
+          set -e
+          DUMP="$(find /tmp/qtrust-backups -name 'qtrust-*.dump' -type f | sort | tail -1)"
+          [ -n "$DUMP" ] || { echo "::error::no dump produced"; exit 1; }
+          bash scripts/verify_backup_restore.sh --dump "$DUMP"
+
+      - name: Drift detection fails closed
+        run: |
+          set -e
+          DUMP="$(find /tmp/qtrust-backups -name 'qtrust-*.dump' -type f | sort | tail -1)"
+          docker exec "$QTRUST_PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \
+            "INSERT INTO webhook_outbox (id, url, body) VALUES ('drift', 'https://example.test/d', '{}');"
+          # A check that has never rejected anything is indistinguishable from
+          # a broken one, so assert the failure rather than only the success.
+          if bash scripts/verify_backup_restore.sh --dump "$DUMP"; then
+            echo "::error::row drift was NOT detected -- the drill fails open"
+            exit 1
+          fi
+          echo "drift correctly rejected"
+          # And the documented escape hatch must still work on that same state,
+          # or the drill is unusable against a live database.
+          bash scripts/verify_backup_restore.sh --dump "$DUMP" --allow-row-drift
+
+      - name: Teardown
+        if: always()
+        run: docker rm -f "$QTRUST_PG_CONTAINER" || true
+
   golive-preflight:
     name: Go-live Preflight (No Placeholders)
     # Deliberately gated to release tags so day-to-day CI stays green while
@@ -540,3 +642,24 @@ jobs:
         # security@q-trust.example mailbox are acknowledged go-live blockers.
         # This gate fails until a human replaces them with real values.
         run: ./scripts/check_golive_blockers.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Production licence gate (--strict)
+        working-directory: frontend
+        # The PR-time gate in the `frontend` job runs in default mode: it fails
+        # on copyleft and on any licence that is neither recognised nor
+        # allowlisted, but tolerates the five allowlisted packages whose
+        # clearance is counsel's call. This release gate runs --strict, so
+        # those five block a tag rather than every merge.
+        #
+        # Measured on a clean tree: --strict exits 1 with 0 violations and 5
+        # reviewed exceptions. That is correct here and is exactly why it is
+        # not a PR gate -- no engineering change can clear them.
+        run: |
+          npm ci
+          node scripts/licence-gate.mjs --strict
