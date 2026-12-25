@@ -37,7 +37,7 @@ cp frontend/.env.example frontend/.env.local   # required by `next build`
 | `sdk/` | `qtrust-sdk` — on-chain client, trust/VC/DID engines | pip, pytest, ruff, mypy |
 | `planner/` | FastAPI + PyTorch Geometric migration planner | pip, pytest |
 | `docs/` + `mkdocs.yml` | current docs site | mkdocs-material |
-| `docs-v2/` | staged VitePress next-gen docs | npm, VitePress |
+| `docs-v2/` | staged VitePress guides and generated reference (edit canonical `docs/` for reference content) | npm, VitePress |
 
 ## Development environment per subsystem
 
