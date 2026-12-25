@@ -1,0 +1,54 @@
+name: Docs Migration Preview
+
+on:
+  pull_request:
+    paths:
+      - "docs/**"
+      - "docs-v2/**"
+      - "mkdocs.yml"
+      - "scripts/check_docs_migration.py"
+      - "tests/test_docs_migration.py"
+      - ".github/workflows/docs-migration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-migration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: docs-v2/package-lock.json
+      - run: pip install mkdocs mkdocs-material mkdocs-minify-plugin mike
+      - run: python -m unittest discover -s tests -p test_docs_migration.py
+      - run: mkdocs build --strict --site-dir "$RUNNER_TEMP/mkdocs-site"
+      - run: npm ci
+        working-directory: docs-v2
+      - run: npm run docs:build
+        working-directory: docs-v2
+        env:
+          QTRUST_DOCS_COMPAT: "1"
+      - name: Verify parity and assemble candidate
+        run: |
+          python scripts/check_docs_migration.py \
+            --legacy "$RUNNER_TEMP/mkdocs-site" \
+            --vitepress docs-v2/.vitepress/dist \
+            --output "$RUNNER_TEMP/docs-candidate"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: docs-migration-preview
+          path: ${{ runner.temp }}/docs-candidate
+          retention-days: 7
