@@ -14,20 +14,20 @@
 
 *                       @humoge7502
 
-/contracts/             @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug @CoolCoderKrishna @KanimozhiL16 @Gracy769
-/backend/               @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug @CoolCoderKrishna @KanimozhiL16 @Gracy769
-/.github/workflows/     @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug
-/deploy/                @humoge7502 @abhijeetmiskin1
-/docker-compose.yml     @humoge7502 @abhijeetmiskin1
-/docker-compose.demo.yml @humoge7502 @abhijeetmiskin1
+/contracts/             @humoge7502 @Gracy769
+/backend/               @humoge7502 @Gracy769
+/.github/workflows/     @humoge7502 
+/deploy/                @humoge7502 
+/docker-compose.yml     @humoge7502 
+/docker-compose.demo.yml @humoge7502 
 
-/frontend/               @humoge7502 @Gracy769 @CoolCoderKrishna
-/sdk/                   @humoge7502 @KanimozhiL16 @abhijeetmiskin1
-/inspector/             @humoge7502 @KanimozhiL16 @abhijeetmiskin1
-/scanner-service/       @humoge7502 @KanimozhiL16
-/planner/               @humoge7502 @CoolCoderKrishna @KanimozhiL16
-/qtrust_ai/             @humoge7502 @KanimozhiL16
+/frontend/               @humoge7502 
+/sdk/                   @humoge7502 
+/inspector/             @humoge7502 
+/scanner-service/       @humoge7502 
+/planner/               @humoge7502 
+/qtrust_ai/             @humoge7502
 
 /docs/                   @humoge7502 @Gracy769
-/SECURITY.md            @humoge7502 @abhijeetmiskin1
-/.gitleaks.toml         @humoge7502 @abhijeetmiskin1
+/SECURITY.md            @humoge7502 
+/.gitleaks.toml         @humoge7502 
