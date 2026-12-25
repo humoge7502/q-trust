@@ -61,9 +61,14 @@ jobs:
       # PROTECTION_PARITY_TOKEN, which carries repository Administration: read.
       # Anyone able to push a branch could add one line to the script and
       # exfiltrate that token. The script is only trusted from `main` -- the
-      # selftest above is the only thing a PR run may execute.
+      # selftest above is the only thing a PR run may execute. The step is
+      # additionally restricted to the `main` ref below, so a manual dispatch
+      # from another branch never receives the token either; moving the
+      # credential into a `main`-only GitHub Environment remains an owner
+      # action (docs/GITHUB_GOVERNANCE.md, Manual owner action 7).
       - name: Compare classic protection against the ruleset
-        if: github.event_name != 'pull_request'
+        id: live
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           PROTECTION_PARITY_TOKEN: ${{ secrets.PROTECTION_PARITY_TOKEN }}
           # Distinguishes "scheduled audit" from "a push that merely touched
@@ -93,15 +98,16 @@ jobs:
             fi
             exit 0
           fi
+          echo "ran=true" >> "$GITHUB_OUTPUT"
           python scripts/check_protection_parity.py --repo "${{ github.repository }}"
 
       - name: Summarise
         if: always()
         env:
-          PROTECTION_PARITY_TOKEN: ${{ secrets.PROTECTION_PARITY_TOKEN }}
+          LIVE_RAN: ${{ steps.live.outputs.ran }}
         run: |
-          if [ -n "${PROTECTION_PARITY_TOKEN}" ]; then
+          if [ "${LIVE_RAN}" = "true" ]; then
             echo "Live comparison ran against ${{ github.repository }}."
           else
-            echo "Live comparison skipped: no PROTECTION_PARITY_TOKEN."
+            echo "Live comparison did not run in this run (pull-request run, non-main ref, missing token, or an earlier step failed)."
           fi

@@ -233,9 +233,15 @@ Releases are tag-driven and controlled:
 3. Create a semantic version tag from `main`, for example `v2.3.0`.
 4. Push the tag.
 5. Review the tag-triggered workflows:
-   - `release.yml` builds, attests, and publishes the GitHub Release.
-   - `publish-pypi.yml` publishes `qtrust-sdk` and `qtrust-inspector` after
-     the release is published.
+   - `release.yml` is intended to build, attest, and publish the GitHub
+     Release, but its root-level `python -m build` step currently has no
+     root `pyproject.toml`/`setup.py` to build from and stops before
+     publication; build the packages from `sdk/` and `inspector/` instead
+     (see `docs/GITHUB_GOVERNANCE.md`, Release governance).
+   - `publish-pypi.yml` publishes `qtrust-sdk` and `qtrust-inspector`. A
+     release created by `release.yml` does not trigger it (it is created
+     with `GITHUB_TOKEN`, whose events do not start other workflows), so
+     dispatch it manually from the release tag.
    - `publish-docker.yml` publishes backend and planner images to GHCR on
      version tags, after pre-publish verification.
 6. Complete the relevant checks in

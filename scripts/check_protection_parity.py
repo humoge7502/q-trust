@@ -28,6 +28,7 @@ Exit status:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -133,12 +134,37 @@ def api_get(path: str, token: str) -> object:
         ) from exc
 
 
+def _ref_matches(pattern: str, branch: str) -> bool:
+    if pattern == "~DEFAULT_BRANCH":
+        return True
+    ref = f"refs/heads/{branch}"
+    return fnmatch.fnmatchcase(branch, pattern) or fnmatch.fnmatchcase(ref, pattern)
+
+
+def ruleset_applies(detail: dict, branch: str) -> bool:
+    """True when the ruleset's ref_name conditions cover `branch`.
+
+    Inclusion alone is not enough: a ruleset can include `~DEFAULT_BRANCH`
+    yet exclude the audited branch, in which case it protects nothing here
+    and comparing against it would report parity for a guard that does not
+    apply. Exclusions win.
+    """
+    ref_name = detail.get("conditions", {}).get("ref_name", {})
+    include = ref_name.get("include") or []
+    exclude = ref_name.get("exclude") or []
+    if any(_ref_matches(p, branch) for p in exclude):
+        return False
+    return any(_ref_matches(p, branch) for p in include)
+
+
 def find_default_branch_ruleset(repo: str, token: str) -> dict:
     """Return the single active branch ruleset scoped to the default branch.
 
     More than one can match. Comparing against only the first would let a
     second, weaker ruleset widen access unnoticed, so ambiguity is fatal.
     """
+    repo_detail = api_get(f"/repos/{repo}", token)
+    branch = repo_detail.get("default_branch") or "main"
     rulesets = api_get(f"/repos/{repo}/rulesets", token)
     if not isinstance(rulesets, list):
         raise ApiError(
@@ -159,8 +185,7 @@ def find_default_branch_ruleset(repo: str, token: str) -> dict:
             )
         if detail.get("enforcement") != "active":
             continue
-        include = detail.get("conditions", {}).get("ref_name", {}).get("include", [])
-        if "~DEFAULT_BRANCH" in include:
+        if ruleset_applies(detail, branch):
             candidates.append(detail)
 
     if not candidates:
@@ -235,24 +260,46 @@ def compare(protection: dict, ruleset: dict) -> list:
     # silent widening even when every other rule matches perfectly.
     classic_binds_admins = (protection.get("enforce_admins") or {}).get("enabled", False)
     ruleset_bypass = ruleset.get("bypass_actors") or []
-    # Both directions. The earlier form fired only when classic bound admins
-    # AND the ruleset carried a bypass actor, so `enforce_admins=false` against
-    # an empty `bypass_actors` list -- each side stricter in the other's
-    # direction -- produced no finding at all.
-    if classic_binds_admins == bool(ruleset_bypass):
+
+    def _actor_label(actor: dict) -> str:
+        return (
+            f"{actor.get('actor_type')}:{actor.get('actor_id')}:"
+            f"{actor.get('bypass_mode', 'always')}"
+        )
+
+    if classic_binds_admins:
         if ruleset_bypass:
-            actors = ", ".join(
-                f"{a.get('actor_type')}:{a.get('actor_id')}" for a in ruleset_bypass
-            )
+            actors = ", ".join(_actor_label(a) for a in ruleset_bypass)
             problems.append(
                 "admin bypass: classic binds admins (enforce_admins=true), "
                 f"but the ruleset lets {actors} bypass"
             )
-        else:
-            problems.append(
-                "admin bypass: the ruleset binds everyone (no bypass_actors), "
-                "but classic lets admins bypass (enforce_admins=false)"
-            )
+    elif not ruleset_bypass:
+        # Both directions matter: classic lets admins bypass while the
+        # ruleset binds everyone, so each side is stricter than the other in
+        # a different direction and a one-way check reports nothing.
+        problems.append(
+            "admin bypass: the ruleset binds everyone (no bypass_actors), "
+            "but classic lets admins bypass (enforce_admins=false)"
+        )
+    elif not (
+        len(ruleset_bypass) == 1
+        and ruleset_bypass[0].get("actor_type") == "RepositoryAdmin"
+        and ruleset_bypass[0].get("bypass_mode", "always") == "always"
+    ):
+        # enforce_admins=false maps onto exactly one full RepositoryAdmin
+        # bypass. Any other actor or mode (an integration, a team, a
+        # pull_request-only bypass) is a different policy: report it rather
+        # than declaring agreement between two things that merely both
+        # contain the word "bypass".
+        actors = ", ".join(_actor_label(a) for a in ruleset_bypass)
+        problems.append(
+            "admin bypass: classic lets admins bypass "
+            "(enforce_admins=false), but the ruleset bypass actors "
+            f"({actors}) are not the equivalent full RepositoryAdmin "
+            "bypass; the two policies cannot be mapped onto each other, "
+            "so parity is not established"
+        )
 
     # ── pull request requirements ────────────────────────────────────────────
     if bool(classic_pr) != (ruleset_pr is not None):
@@ -459,6 +506,49 @@ def _selftest() -> int:
             "was not detected",
             file=sys.stderr,
         )
+        ok = False
+
+    # Bypass-actor equivalence: only a full RepositoryAdmin bypass maps onto
+    # enforce_admins=false. Any other actor (or restricted mode) is a
+    # different policy and must produce a finding, not silent agreement.
+    equivalent = json.loads(json.dumps(ruleset))
+    equivalent["bypass_actors"] = [
+        {"actor_type": "RepositoryAdmin", "actor_id": 1, "bypass_mode": "always"}
+    ]
+    if any("admin bypass" in f for f in compare(inverse, equivalent)):
+        print(
+            "SELFTEST FAIL: a full RepositoryAdmin bypass was not recognised "
+            "as equivalent to enforce_admins=false",
+            file=sys.stderr,
+        )
+        ok = False
+    inequivalent = json.loads(json.dumps(ruleset))
+    inequivalent["bypass_actors"] = [
+        {"actor_type": "Integration", "actor_id": 9, "bypass_mode": "always"}
+    ]
+    if not any("admin bypass" in f for f in compare(inverse, inequivalent)):
+        print(
+            "SELFTEST FAIL: a non-admin bypass actor was not detected "
+            "against enforce_admins=false",
+            file=sys.stderr,
+        )
+        ok = False
+
+    # A ruleset that includes the default branch but excludes it must not be
+    # selected: exclusions win over inclusion.
+    excluded = {
+        "conditions": {
+            "ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": ["refs/heads/main"]}
+        }
+    }
+    if ruleset_applies(excluded, "main"):
+        print("SELFTEST FAIL: an excluded ruleset was treated as applicable", file=sys.stderr)
+        ok = False
+    included = {
+        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}
+    }
+    if not ruleset_applies(included, "main"):
+        print("SELFTEST FAIL: an included ruleset was treated as inapplicable", file=sys.stderr)
         ok = False
 
     # The redirect handler is the only thing keeping the bearer token on the

@@ -131,8 +131,12 @@ once it is later removed there. Neither GitHub nor any other check in this
 repository would notice.
 
 `.github/workflows/protection-parity.yml` runs
-[`scripts/check_protection_parity.py`](../scripts/check_protection_parity.py)
-weekly, on every push to `main`, and on any pull request touching either file.
+[`scripts/check_protection_parity.py`](https://github.com/humoge7502/q-trust/blob/main/scripts/check_protection_parity.py)
+weekly, on pushes to `main` that touch the workflow or the comparator, and
+on pull requests touching either file. Pull-request runs execute only the
+offline selftest: the live comparison is skipped on pull requests (and on
+any non-`main` ref) even when a token is configured, so a PR run is never a
+live protection audit.
 It compares the two configurations field by field — required contexts and their
 `app_id` bindings, strict mode, review count, stale-review dismissal,
 code-owner review, last-push approval, thread resolution, linear history,
@@ -154,9 +158,11 @@ exists, the workflow runs the selftest and then **reports parity as
 UNVERIFIED** — it does not claim the two configurations agree.
 
 `Guardrails Agree (classic + ruleset)` is deliberately **not** in the required
-list and must not be added while the secret is absent. The job exits `0` when
-`PROTECTION_PARITY_TOKEN` is missing — it reports *not verified* rather than
-failing — so requiring it today would add a context that always passes. That
+list and must not be added while the secret is absent. Without the secret a
+push to `main` exits `0` (it reports *not verified* rather than failing),
+while scheduled and manually dispatched runs exit `1`, because an audit run
+that silently passes verifies nothing. Requiring it today would add a
+context that passes on pushes without verifying anything. That
 is the one kind of gate worse than no gate: it reads as enforcement in the
 branch-protection UI while enforcing nothing. Promote it only after a run with
 a live token has reported parity; see Manual owner action 7.
@@ -249,10 +255,20 @@ Releases use semantic versioning and are tag-driven:
 2. Update `sdk/pyproject.toml` and `inspector/pyproject.toml` versions when
    those packages are part of the release.
 3. Create and push a `vX.Y.Z` tag from `main`.
-4. `release.yml` extracts the matching `CHANGELOG.md` section, builds the
-   source distribution/wheel, creates provenance attestations, and publishes
-   the GitHub Release.
-5. Publishing a GitHub Release triggers `publish-pypi.yml`. Docker images are
+4. `release.yml` is intended to extract the matching `CHANGELOG.md` section,
+   build the source distribution/wheel, create provenance attestations, and
+   publish the GitHub Release. **Known blocker:** its build step runs
+   `python -m build` at the repository root, which has no `pyproject.toml` or
+   `setup.py`, so it currently stops before attestation or publication. The
+   working alternative is to build each package from its own directory
+   (`sdk/` and `inspector/` both carry a `pyproject.toml`), as
+   `publish-pypi.yml` does.
+5. Publishing a GitHub Release does **not** start `publish-pypi.yml` when the
+   release is created by `release.yml`: that workflow supplies no token
+   replacement, so the release is created with `GITHUB_TOKEN`, and events
+   created with `GITHUB_TOKEN` do not trigger other workflows. Start PyPI
+   publishing explicitly instead: Actions → **Publish to PyPI** → Run
+   workflow, selecting the release tag as the ref. Docker images are
    published by `publish-docker.yml` only after its pre-publish verification
    job passes.
 
@@ -280,7 +296,7 @@ pointers. Agents must:
 Agents should work on isolated feature branches and submit changes through
 pull requests.
 
-These seven rules are mirrored in [`AGENTS.md`](../AGENTS.md) under
+These seven rules are mirrored in [`AGENTS.md`](https://github.com/humoge7502/q-trust/blob/main/AGENTS.md) under
 **Safety rules (non-negotiable)**, which is the canonical copy that agents
 actually load. This list and that section must be updated together — the
 rules here are a summary for reviewers, not a second source of truth. If the
@@ -316,3 +332,11 @@ changed by a workflow or by repository code. At minimum, confirm:
    it exists, `Protection Parity` runs its selftest and reports guardrail
    parity as **UNVERIFIED** — it cannot confirm the two configurations agree.
    `GITHUB_TOKEN` cannot substitute: Actions has no `administration` scope.
+   Two distinctions matter once it exists: without the secret, push runs
+   exit `0` with an UNVERIFIED report while scheduled/dispatched runs exit
+   `1` — treat that scheduled failure as the expected "not configured"
+   signal, not as a comparator finding. And move the credential out of
+   repository secrets into a GitHub Environment whose deployment branch
+   policy allows only `main`, so same-repository PR workflows can never
+   read it; until then the workflow restricts the live step to the `main`
+   ref and keeps the token out of every other step.
