@@ -3,8 +3,8 @@ name: Publish Docker Images
 # Builds and pushes the backend and planner images to GHCR on version tags.
 #
 # After the first successful run, make the packages public at:
-#   github.com/<owner>?tab=packages â†’ qtrust-backend â†’ Package settings â†’
-#   Danger Zone â†’ Change visibility â†’ Public (same for qtrust-planner)
+#   github.com/<owner>?tab=packages → qtrust-backend → Package settings →
+#   Danger Zone → Change visibility → Public (same for qtrust-planner)
 
 on:
   push:

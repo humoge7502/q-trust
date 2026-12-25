@@ -51,6 +51,41 @@ class ApiError(RuntimeError):
         self.status = status
 
 
+class NoDefaultRulesetError(RuntimeError):
+    """No single active ruleset is scoped to the default branch.
+
+    A distinct type, not an `ApiError(404)`: the repository answering fine and
+    having no default-branch ruleset is a *configuration* finding, while a 404
+    from the API usually means the token cannot see the repository. Conflating
+    them told the operator to fix their token when the real answer was "there
+    is nothing to compare against".
+    """
+
+
+class RedirectRefusedError(RuntimeError):
+    """The API answered with a redirect instead of the requested document."""
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect rather than follow it.
+
+    urllib re-sends the original headers -- including `Authorization` -- on a
+    redirect, and by default it does so across hosts. api.github.com does not
+    redirect the endpoints this script reads, so a redirect here is either a
+    misconfiguration or an attempt to move a bearer token to another host.
+    Refusing keeps the token on the host api_url() pinned.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        raise RedirectRefusedError(
+            f"refusing to follow HTTP {code} redirect from {req.full_url} to "
+            f"{newurl}; the request carries a bearer token"
+        )
+
+
+_OPENER = urllib.request.build_opener(_RefuseRedirects)
+
+
 def api_url(path: str) -> str:
     """Return an absolute api.github.com URL for `path`, or refuse.
 
@@ -87,10 +122,10 @@ def api_get(path: str, token: str) -> object:
         },
     )
     try:
-        # api_url() pins the host to api.github.com and admits no traversal or
-        # query string, so the scheme cannot be file:// and the caller cannot
-        # retarget the request. Deliberate outbound call, not an open redirect.
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+        # api_url() pins the host, and _OPENER refuses redirects, so a 30x
+        # response cannot carry the bearer token to a host the caller did not
+        # choose.
+        with _OPENER.open(req, timeout=30) as resp:  # noqa: S310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise ApiError(
@@ -105,13 +140,23 @@ def find_default_branch_ruleset(repo: str, token: str) -> dict:
     second, weaker ruleset widen access unnoticed, so ambiguity is fatal.
     """
     rulesets = api_get(f"/repos/{repo}/rulesets", token)
-    assert isinstance(rulesets, list)
+    if not isinstance(rulesets, list):
+        raise ApiError(
+            502,
+            f"/repos/{repo}/rulesets",
+            f"expected a JSON array of rulesets, got {type(rulesets).__name__}",
+        )
     candidates = []
     for summary in rulesets:
         if summary.get("target") != "branch":
             continue
         detail = api_get(f"/repos/{repo}/rulesets/{summary['id']}", token)
-        assert isinstance(detail, dict)
+        if not isinstance(detail, dict):
+            raise ApiError(
+                502,
+                f"/repos/{repo}/rulesets/{summary['id']}",
+                f"expected a JSON object, got {type(detail).__name__}",
+            )
         if detail.get("enforcement") != "active":
             continue
         include = detail.get("conditions", {}).get("ref_name", {}).get("include", [])
@@ -119,11 +164,9 @@ def find_default_branch_ruleset(repo: str, token: str) -> dict:
             candidates.append(detail)
 
     if not candidates:
-        raise ApiError(
-            404,
-            f"rulesets for {repo}",
-            "no active branch ruleset scoped to ~DEFAULT_BRANCH; classic "
-            "branch protection would be the only enforcement",
+        raise NoDefaultRulesetError(
+            f"no active branch ruleset scoped to ~DEFAULT_BRANCH in {repo}; "
+            "classic branch protection would be the only enforcement"
         )
     if len(candidates) > 1:
         names = ", ".join(f"{c['id']} ({c['name']})" for c in candidates)
@@ -192,11 +235,24 @@ def compare(protection: dict, ruleset: dict) -> list:
     # silent widening even when every other rule matches perfectly.
     classic_binds_admins = (protection.get("enforce_admins") or {}).get("enabled", False)
     ruleset_bypass = ruleset.get("bypass_actors") or []
-    if classic_binds_admins and ruleset_bypass:
-        actors = ", ".join(
-            f"{a.get('actor_type')}:{a.get('actor_id')}" for a in ruleset_bypass
-        )
-        problems.append(f"admin bypass: classic binds admins, ruleset lets {actors} bypass")
+    # Both directions. The earlier form fired only when classic bound admins
+    # AND the ruleset carried a bypass actor, so `enforce_admins=false` against
+    # an empty `bypass_actors` list -- each side stricter in the other's
+    # direction -- produced no finding at all.
+    if classic_binds_admins == bool(ruleset_bypass):
+        if ruleset_bypass:
+            actors = ", ".join(
+                f"{a.get('actor_type')}:{a.get('actor_id')}" for a in ruleset_bypass
+            )
+            problems.append(
+                "admin bypass: classic binds admins (enforce_admins=true), "
+                f"but the ruleset lets {actors} bypass"
+            )
+        else:
+            problems.append(
+                "admin bypass: the ruleset binds everyone (no bypass_actors), "
+                "but classic lets admins bypass (enforce_admins=false)"
+            )
 
     # ── pull request requirements ────────────────────────────────────────────
     if bool(classic_pr) != (ruleset_pr is not None):
@@ -390,6 +446,38 @@ def _selftest() -> int:
         print("SELFTEST FAIL: an added bypass actor was not detected", file=sys.stderr)
         ok = False
 
+    # The opposite direction, which the original one-way check could not see:
+    # classic lets admins bypass while the ruleset binds everyone. Each side is
+    # stricter than the other in a different direction, so a detector that only
+    # asks "did the ruleset add a bypass actor?" reports nothing.
+    inverse = json.loads(json.dumps(classic))
+    inverse["enforce_admins"] = {"enabled": False}
+    inverse_findings = compare(inverse, ruleset)
+    if not any("admin bypass" in f for f in inverse_findings):
+        print(
+            "SELFTEST FAIL: admin enforcement loosened on the classic side only "
+            "was not detected",
+            file=sys.stderr,
+        )
+        ok = False
+
+    # The redirect handler is the only thing keeping the bearer token on the
+    # host api_url() pinned, so its refusal is proven rather than assumed.
+    try:
+        _RefuseRedirects().redirect_request(
+            urllib.request.Request(f"{API}/repos/o/r"),
+            None,
+            302,
+            "Found",
+            {},
+            "https://evil.example/steal",
+        )
+    except RedirectRefusedError:
+        pass
+    else:
+        print("SELFTEST FAIL: a redirect was not refused", file=sys.stderr)
+        ok = False
+
     # The URL guard is security-relevant, so both directions are asserted: the
     # paths this script actually builds must pass through unchanged, and shapes
     # that a caller could use to retarget an authenticated request must not.
@@ -470,18 +558,45 @@ def main() -> int:
     try:
         protection = api_get(f"/repos/{args.repo}/branches/{args.branch}/protection", token)
         ruleset = find_default_branch_ruleset(args.repo, token)
+    except NoDefaultRulesetError as exc:
+        # A configuration finding, not a credential one: the API answered and
+        # told us there is nothing to compare against.
+        print(f"::error::{exc}", file=sys.stderr)
+        return 1
+    except RedirectRefusedError as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        return 1
     except ApiError as exc:
-        if exc.status in (401, 403, 404):
+        # 401/403 mean the token cannot read these endpoints. A 404 does not:
+        # /branches/{branch}/protection answers 404 when the branch simply has
+        # no classic protection. That is a policy finding and a legitimate
+        # state, not a reason to tell the operator to reissue their token.
+        if exc.status in (401, 403):
             print(
                 f"::error::Cannot read protection settings ({exc}). The token "
                 "needs repository Administration read.",
                 file=sys.stderr,
             )
             return 2
+        if exc.status == 404:
+            print(
+                f"::error::No classic branch protection on {args.branch!r} "
+                f"({exc}). Either the branch is unprotected -- nothing to "
+                "compare, and the ruleset is the only enforcement -- or the "
+                "token cannot see the repository.",
+                file=sys.stderr,
+            )
+            return 1
         print(f"::error::{exc}", file=sys.stderr)
         return 1
 
-    assert isinstance(protection, dict)
+    if not isinstance(protection, dict):
+        print(
+            "::error::Expected a JSON object from the protection endpoint, got "
+            f"{type(protection).__name__}",
+            file=sys.stderr,
+        )
+        return 1
     problems = compare(protection, ruleset)
 
     c_names = classic_contexts(protection)

@@ -29,5 +29,10 @@ jobs:
         uses: actions/dependency-review-action@3c4e3dcb1aa7874d2c16be7d79418e9b7efd6261 # v4.8.2
         with:
           fail-on-severity: high
-          fail-on-scopes: runtime
+          # Every dependency in docs-v2 is a devDependency, so a runtime-only
+          # scope never evaluates that package at all -- the gate looked
+          # comprehensive while structurally unable to see a third of this
+          # monorepo's npm surface. Both scopes are reviewed here; the `docs`
+          # job's `npm audit` is the backstop, not the only cover.
+          fail-on-scopes: runtime, development
           comment-summary-in-pr: on-failure

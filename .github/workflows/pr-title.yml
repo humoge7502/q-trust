@@ -26,20 +26,58 @@ jobs:
           import re
           import sys
 
-          title = os.environ.get("PR_TITLE", "")
+          # Every type accepted here must also be offered by
+          # .github/PULL_REQUEST_TEMPLATE.md and documented in
+          # docs/GIT_WORKFLOW.md §4. A type the template tells contributors to
+          # use but this check rejects is a required gate that blocks exactly
+          # the PRs the template asks for -- `security` and `deps` were both in
+          # that state. `hotfix` is deliberately absent: it is a *branch*
+          # prefix (docs/GIT_WORKFLOW.md §2, CONTRIBUTING.md), never a commit
+          # type, so accepting it would legitimise a type nothing else uses.
+          TYPES = (
+              "feat", "fix", "docs", "style", "refactor", "perf", "test",
+              "build", "ci", "chore", "revert", "security", "deps",
+          )
           pattern = re.compile(
-              r"^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
+              r"^(" + "|".join(TYPES) + r")"
               r"(\([A-Za-z0-9_./-]+\))?(!)?: .+"
           )
           # GitHub's "Revert" button generates titles like
           # `Revert "feat(backend): add tenant rate limiting"`. Those are
           # legitimate history and must not be blocked by this check.
           revert = re.compile(r'^Revert ".+"$')
+
+          # This regex is the gate, so prove it still fires before trusting it
+          # with the real title. An edit that widened the alternation -- or a
+          # typo that broke it -- would otherwise pass every PR silently.
+          CASES = [
+              ("feat(backend): add tenant rate limiting", True),
+              ("fix(contracts)!: change attestation expiry", True),
+              ("security(deps): bump axios past the advisory", True),
+              ("deps(frontend): raise the es-toolkit floor", True),
+              ("chore: regenerate the lockfile", True),
+              ('Revert "feat(backend): add tenant rate limiting"', True),
+              ("hotfix: a branch prefix is not a commit type", False),
+              ("Feature: types are lowercase", False),
+              ("feat add: missing the separator", False),
+              ("", False),
+          ]
+          for candidate, should_pass in CASES:
+              got = bool(pattern.match(candidate) or revert.match(candidate))
+              if got != should_pass:
+                  print(
+                      f"::error::title-check selftest failed: {candidate!r} "
+                      f"expected pass={should_pass}, got {got}"
+                  )
+                  sys.exit(1)
+
+          title = os.environ.get("PR_TITLE", "")
           if not (pattern.match(title) or revert.match(title)):
               print(
-                  "::error::PR title must follow Conventional Commits, for example "
+                  "::error::PR title must follow Conventional Commits, e.g. "
                   "'feat(backend): add tenant rate limiting' or "
-                  "'fix(contracts)!: change attestation expiry'."
+                  "'fix(contracts)!: change attestation expiry'. "
+                  f"Accepted types: {', '.join(TYPES)}."
               )
               sys.exit(1)
           print("Conventional PR title accepted.")

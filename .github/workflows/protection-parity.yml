@@ -56,9 +56,19 @@ jobs:
       - name: Selftest the comparator (offline)
         run: python scripts/check_protection_parity.py --selftest
 
+      # NEVER run this on a pull request. `pull_request` checks out the PR's own
+      # copy of scripts/check_protection_parity.py and this step would hand it
+      # PROTECTION_PARITY_TOKEN, which carries repository Administration: read.
+      # Anyone able to push a branch could add one line to the script and
+      # exfiltrate that token. The script is only trusted from `main` -- the
+      # selftest above is the only thing a PR run may execute.
       - name: Compare classic protection against the ruleset
+        if: github.event_name != 'pull_request'
         env:
           PROTECTION_PARITY_TOKEN: ${{ secrets.PROTECTION_PARITY_TOKEN }}
+          # Distinguishes "scheduled audit" from "a push that merely touched
+          # this file" -- only the former must be fatal.
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ -z "${PROTECTION_PARITY_TOKEN}" ]; then
             echo "::warning::PROTECTION_PARITY_TOKEN is not set, so the live comparison did NOT run."
@@ -73,6 +83,14 @@ jobs:
               echo "This run asserts nothing about whether classic branch protection"
               echo "and the \`main-protection\` ruleset agree."
             } >> "$GITHUB_STEP_SUMMARY"
+            # A scheduled audit that silently passes is indistinguishable from a
+            # healthy repository -- the same failure this workflow exists to
+            # catch. Fail those; a push that merely touched this file stays
+            # informational so an unconfigured secret cannot block main.
+            if [ "${EVENT_NAME}" = "schedule" ] || [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "::error::The ${EVENT_NAME} audit ran without PROTECTION_PARITY_TOKEN, so it verified nothing. Failing rather than reporting green."
+              exit 1
+            fi
             exit 0
           fi
           python scripts/check_protection_parity.py --repo "${{ github.repository }}"

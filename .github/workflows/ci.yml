@@ -54,6 +54,10 @@ jobs:
     timeout-minutes: 30
     # Verification only makes sense against freshly merged main deployments.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # 30m bound, not derived from PR runs because this job never runs on one.
+    # Measured across the last 12 push-to-main runs: 28-40s typical, one
+    # 5m27s outlier. 30m is ~5x the worst observed, which covers a slow
+    # Basescan API without letting a hung verification hold the run open.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -283,9 +287,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: docs-v2/package-lock.json
+      # docs-v2/.npmrc sets `min-release-age=7` as the install-time half of the
+      # dependabot cooldown. Only npm >= 11.10 recognises that key; on older npm
+      # it is accepted and ignored WITHOUT a warning, so the cooldown would
+      # silently not exist. Node 22's bundled npm qualifies, and the assertion
+      # below makes that a fact the job checks rather than an assumption -- an
+      # ignored key and an enforced one are otherwise indistinguishable.
+      - name: Verify npm honours docs-v2/.npmrc min-release-age
+        working-directory: docs-v2
+        run: |
+          set -e
+          echo "npm $(npm --version) on node $(node --version)"
+          got="$(npm config get min-release-age)"
+          echo "min-release-age resolves to: ${got}"
+          if [ "${got}" != "7" ]; then
+            echo "::error::npm is not applying min-release-age=7 from docs-v2/.npmrc (got '${got}'). The supply-chain cooldown depends on this; install npm >= 11.10 rather than dropping the key."
+            exit 1
+          fi
       # docs-v2 is the third npm package in this repo and, until this job, the
       # only one with no gate: both npm audit steps above are scoped by
       # working-directory to backend/ and frontend/, and nothing built the site.
@@ -348,8 +369,11 @@ jobs:
           # unpinned latest torch 2.16 removed torch.jit.script used by torch-geometric.
           pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
           pip install -r planner/requirements.lock
-          pip install pytest httpx
-          pip install scipy numpy
+          # pytest and httpx are deliberately not in the lockfile, so they are
+          # the only thing this line may add. scipy and numpy ARE locked; an
+          # unpinned re-install after `-r` silently floats them past the
+          # resolved versions, so pin them to what the lockfile chose.
+          pip install pytest httpx "scipy==1.18.1" "numpy==2.5.5"
       - name: Run planner tests
         run: pytest planner/tests/ -v
         env:

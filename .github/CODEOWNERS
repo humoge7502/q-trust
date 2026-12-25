@@ -1,6 +1,6 @@
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-# CODEOWNERS â€” who is requested to review changes by path. (QT-46)
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─────────────────────────────────────────────────────────────────────────────
+# CODEOWNERS — who is requested to review changes by path. (QT-46)
+# ─────────────────────────────────────────────────────────────────────────────
 # Keep exactly ONE CODEOWNERS file (.github/): GitHub uses the first found.
 # Later, more-specific rules take precedence over the "*" wildcard.
 #
@@ -10,17 +10,17 @@
 # @KanimozhiL16. Sensitive paths (contracts, relayer/backend, workflows)
 # carry the full team so a second reviewer is always requested; branch
 # protection on `main` requires a code-owner approval (see issue #218 QT-46).
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─────────────────────────────────────────────────────────────────────────────
 
 *                       @humoge7502
 
 /contracts/             @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug @CoolCoderKrishna @KanimozhiL16 @Gracy769
 /backend/               @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug @CoolCoderKrishna @KanimozhiL16 @Gracy769
+/.github/               @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug
 /.github/workflows/     @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug
 /deploy/                @humoge7502 @abhijeetmiskin1
 /docker-compose.yml     @humoge7502 @abhijeetmiskin1
 /docker-compose.demo.yml @humoge7502 @abhijeetmiskin1
-/.github/               @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug
 /docker-compose.gpu.yml @humoge7502 @abhijeetmiskin1
 
 /frontend/               @humoge7502 @Gracy769 @CoolCoderKrishna
