@@ -60,7 +60,6 @@ growth/
 hackathon/
 inspector/
 mkdocs.yml
-ml-inference/
 models.sha256
 openapi.json
 ops/
@@ -81,6 +80,7 @@ research/
 scanner-service/
 scripts/
 sdk/
+services/
 showcase/
 skills-lock.json
 tests/

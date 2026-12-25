@@ -1,0 +1,266 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "id": "frontend",
+      "kind": "app",
+      "root": "frontend",
+      "entrypoints": [
+        "package.json",
+        "package-lock.json",
+        "Dockerfile",
+        "next.config.mjs"
+      ],
+      "path_policy": "external-root",
+      "reason": "Vercel project root, npm lock and static media URLs"
+    },
+    {
+      "id": "backend",
+      "kind": "app",
+      "root": "backend",
+      "entrypoints": [
+        "package.json",
+        "package-lock.json",
+        "Dockerfile",
+        "vercel.json",
+        "src/server.ts"
+      ],
+      "path_policy": "external-root",
+      "reason": "Render/Docker root context and Vercel project root"
+    },
+    {
+      "id": "scanner",
+      "kind": "service",
+      "root": "scanner-service",
+      "entrypoints": [
+        "requirements.txt",
+        "vercel.json",
+        "api/health.py",
+        "lib/scan_core.py"
+      ],
+      "path_policy": "external-root",
+      "reason": "Vercel project root and backend image COPY consumer"
+    },
+    {
+      "id": "onnx-planner",
+      "kind": "service",
+      "root": "planner-service",
+      "entrypoints": [
+        "requirements.txt",
+        "requirements.lock",
+        "vercel.json",
+        "lib/model_real_v3.onnx",
+        "api/health.py"
+      ],
+      "path_policy": "external-root",
+      "reason": "Vercel project root and model parity paths"
+    },
+    {
+      "id": "planner",
+      "kind": "service",
+      "root": "planner",
+      "entrypoints": [
+        "Dockerfile",
+        "requirements.txt",
+        "requirements.lock",
+        "server.py",
+        "qtrust_planner/__init__.py",
+        "models.sha256"
+      ],
+      "path_policy": "external-root",
+      "reason": "Render/Docker context, Python imports and checkpoint manifest"
+    },
+    {
+      "id": "ml-inference",
+      "kind": "service",
+      "root": "services/ml-inference",
+      "entrypoints": [
+        "Dockerfile",
+        "requirements.txt",
+        "app.py",
+        "tests/test_app.py"
+      ],
+      "path_policy": "relocated",
+      "reason": "Compose-only checked-in service; stable DNS, image and API"
+    },
+    {
+      "id": "sdk",
+      "kind": "library",
+      "root": "sdk",
+      "entrypoints": [
+        "pyproject.toml",
+        "qtrust/__init__.py"
+      ],
+      "path_policy": "published-root",
+      "reason": "PyPI build path and Git subdirectory installs"
+    },
+    {
+      "id": "inspector",
+      "kind": "library",
+      "root": "inspector",
+      "entrypoints": [
+        "pyproject.toml",
+        "qtrust_inspector/__init__.py"
+      ],
+      "path_policy": "published-root",
+      "reason": "PyPI build path, Git installs and backend Docker COPY"
+    },
+    {
+      "id": "common",
+      "kind": "library",
+      "root": "qtrust_common",
+      "entrypoints": [
+        "__init__.py",
+        "algorithms.py",
+        "heuristics.py"
+      ],
+      "path_policy": "import-root",
+      "reason": "Repo-root Python imports and vendored consumers"
+    },
+    {
+      "id": "factory",
+      "kind": "research",
+      "root": "qtrust",
+      "entrypoints": [
+        "__init__.py",
+        "README.md"
+      ],
+      "path_policy": "import-root",
+      "reason": "Research commands and DVC pipeline"
+    },
+    {
+      "id": "ai",
+      "kind": "research",
+      "root": "qtrust_ai",
+      "entrypoints": [
+        "__init__.py",
+        "README.md"
+      ],
+      "path_policy": "import-root",
+      "reason": "Repo-root Python imports, tests and benchmark scripts"
+    },
+    {
+      "id": "data",
+      "kind": "research",
+      "root": "qtrust_data",
+      "entrypoints": [
+        "raw/popularity-list-top1k.csv"
+      ],
+      "path_policy": "evidence-root",
+      "reason": "DVC, dataset lineage and experiment paths"
+    },
+    {
+      "id": "benchmarks",
+      "kind": "research",
+      "root": "qtrust_bench",
+      "entrypoints": [
+        "__init__.py",
+        "README.md"
+      ],
+      "path_policy": "evidence-root",
+      "reason": "DVC output locations and research commands"
+    },
+    {
+      "id": "contracts",
+      "kind": "integration",
+      "root": "contracts",
+      "entrypoints": [
+        "foundry.toml"
+      ],
+      "path_policy": "published-root",
+      "reason": "Foundry submodules, release workflows and historic evidence"
+    },
+    {
+      "id": "cbom-action",
+      "kind": "integration",
+      "root": "cbom-action",
+      "entrypoints": [
+        "action.yml"
+      ],
+      "path_policy": "published-root",
+      "reason": "Published GitHub Action subdirectory"
+    },
+    {
+      "id": "deployment",
+      "kind": "infrastructure",
+      "root": "deploy",
+      "entrypoints": [
+        "README.md",
+        "STATUS.md"
+      ],
+      "path_policy": "external-root",
+      "reason": "Operator deployment scripts and documentation"
+    },
+    {
+      "id": "operations",
+      "kind": "infrastructure",
+      "root": "ops",
+      "entrypoints": [
+        "prometheus/prometheus.yml",
+        "loadtest/k6-stress.js"
+      ],
+      "path_policy": "external-root",
+      "reason": "Compose mounts and documented operational commands"
+    }
+  ],
+  "managed_groups": {
+    "services": {
+      "root_files": [
+        "README.md"
+      ]
+    }
+  },
+  "retired_roots": [
+    "ml-inference"
+  ],
+  "required_config_lines": {
+    "docker-compose.yml": [
+      "dockerfile: backend/Dockerfile",
+      "context: ./frontend",
+      "context: ./planner",
+      "context: ./services/ml-inference",
+      "ml-inference:",
+      "image: qtrust-ml-inference:1.0.0",
+      "- QTRUST_CODEBERT_URL=http://ml-inference:8010",
+      "- QTRUST_ML_STRICT=1"
+    ],
+    "docker-compose.demo.yml": [
+      "dockerfile: backend/Dockerfile",
+      "context: ./frontend"
+    ],
+    "render.yaml": [
+      "dockerfilePath: backend/Dockerfile",
+      "dockerContext: ./planner"
+    ],
+    ".github/workflows/ci.yml": [
+      "cache-dependency-path: backend/package-lock.json",
+      "cache-dependency-path: frontend/package-lock.json",
+      "run: pytest services/ml-inference/tests/ -v"
+    ],
+    ".github/workflows/vercel-promote.yml": [
+      "working-directory: frontend"
+    ],
+    ".github/workflows/publish-pypi.yml": [
+      "working-directory: sdk",
+      "packages-dir: sdk/dist",
+      "working-directory: inspector",
+      "packages-dir: inspector/dist"
+    ],
+    ".github/dependabot.yml": [
+      "directory: /backend",
+      "directory: /frontend",
+      "directory: /inspector",
+      "directory: /sdk",
+      "directory: /planner",
+      "directory: /services/ml-inference"
+    ],
+    "backend/Dockerfile": [
+      "COPY inspector/ /inspector/",
+      "COPY scanner-service/lib/scan_core.py ./scripts/scan_core.py",
+      "COPY planner/qtrust_planner /planner/qtrust_planner"
+    ],
+    ".dockerignore": [
+      "services/"
+    ]
+  }
+}
