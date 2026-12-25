@@ -34,6 +34,7 @@ function CloseIcon(props: React.SVGProps<SVGSVGElement>) {
  */
 const navItems = [
   { label: "Protocol", href: "/#workflow", match: null },
+  { label: "Enterprise", href: "/enterprise", match: "/enterprise" },
   { label: "Scanner", href: "/scanner", match: "/scanner" },
   { label: "Dashboard", href: "/dashboard", match: "/dashboard" },
   { label: "Vendors", href: "/vendors", match: "/vendors" },

@@ -21,6 +21,12 @@ import {
 import { tenantStore } from "../services/tenant-store.js";
 import { checkResourceQuota, onboardEnterpriseCustomer } from "../services/billing.js";
 import { evaluatePostQuantumReadiness } from "../services/pqc-readiness.js";
+import { identifyAlgorithm } from "../services/crypto-identifier.js";
+import {
+  SIMULATION_PROFILES,
+  simulateMigrationScenario,
+  type SimulationProfileId,
+} from "../services/migration-simulator.js";
 import { kmsManager } from "../services/kms-provider.js";
 import { trackAnalytics } from "../services/analytics.js";
 
@@ -42,7 +48,9 @@ const RoleEnum = Type.Union([
   Type.Literal("owner"),
   Type.Literal("admin"),
   Type.Literal("security_engineer"),
+  Type.Literal("analyst"),
   Type.Literal("auditor"),
+  Type.Literal("viewer"),
 ]);
 
 export async function registerEnterpriseRoutes(server: FastifyInstance): Promise<void> {
@@ -394,6 +402,12 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         password: string;
         role: EnterpriseRole;
       };
+      if (body.role === "owner" && claims.role !== "owner") {
+        return reply.code(403).send({
+          error: "Only an organization owner may invite another owner",
+          code: "owner_role_restricted",
+        });
+      }
       let user = tenantStore.getUserByEmail(body.email);
       if (!user) {
         user = tenantStore.createUser({
@@ -416,6 +430,95 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         membership,
         user: { id: user.id, email: user.email, fullName: user.fullName, role: body.role },
       });
+    },
+  );
+
+  server.patch(
+    "/v1/enterprise/org/members/:membershipId",
+    {
+      preHandler: requirePermission("members:manage"),
+      schema: {
+        body: Type.Object({
+          role: RoleEnum,
+        }),
+      },
+    },
+    async (request, reply) => {
+      const claims = request.enterpriseUser!;
+      const { membershipId } = request.params as { membershipId: string };
+      const { role } = request.body as { role: EnterpriseRole };
+      const existing = tenantStore.getMembershipById(claims.orgId, membershipId);
+      if (!existing) {
+        return reply.code(404).send({ error: "Membership not found" });
+      }
+      // Only an owner may assign or modify the owner role.
+      if ((role === "owner" || existing.role === "owner") && claims.role !== "owner") {
+        return reply.code(403).send({
+          error: "Only an organization owner may assign or modify the owner role",
+          code: "owner_role_restricted",
+        });
+      }
+      // Never allow demoting the last remaining owner.
+      if (existing.role === "owner" && role !== "owner" && tenantStore.countOrgOwners(claims.orgId) <= 1) {
+        return reply.code(409).send({
+          error: "Cannot demote the last organization owner",
+          code: "last_owner_protected",
+        });
+      }
+      const previousRole = existing.role;
+      const updated = tenantStore.updateMembershipRole(claims.orgId, membershipId, role);
+      if (!updated) {
+        return reply.code(404).send({ error: "Membership not found" });
+      }
+      tenantStore.appendAuditLog({
+        orgId: claims.orgId,
+        actorUserId: claims.sub,
+        actorEmail: claims.email,
+        action: "org.member_role_updated",
+        resourceType: "membership",
+        resourceId: updated.id,
+        metadata: { targetUserId: updated.userId, previousRole, newRole: role },
+      });
+      return reply.code(200).send({ membership: updated });
+    },
+  );
+
+  server.delete(
+    "/v1/enterprise/org/members/:membershipId",
+    { preHandler: requirePermission("members:manage") },
+    async (request, reply) => {
+      const claims = request.enterpriseUser!;
+      const { membershipId } = request.params as { membershipId: string };
+      const existing = tenantStore.getMembershipById(claims.orgId, membershipId);
+      if (!existing) {
+        return reply.code(404).send({ error: "Membership not found" });
+      }
+      if (existing.role === "owner" && claims.role !== "owner") {
+        return reply.code(403).send({
+          error: "Only an organization owner may remove an owner",
+          code: "owner_role_restricted",
+        });
+      }
+      if (existing.role === "owner" && tenantStore.countOrgOwners(claims.orgId) <= 1) {
+        return reply.code(409).send({
+          error: "Cannot remove the last organization owner",
+          code: "last_owner_protected",
+        });
+      }
+      const removed = tenantStore.removeMembership(claims.orgId, membershipId);
+      if (!removed) {
+        return reply.code(404).send({ error: "Membership not found" });
+      }
+      tenantStore.appendAuditLog({
+        orgId: claims.orgId,
+        actorUserId: claims.sub,
+        actorEmail: claims.email,
+        action: "org.member_removed",
+        resourceType: "membership",
+        resourceId: removed.id,
+        metadata: { targetUserId: removed.userId, removedRole: removed.role },
+      });
+      return reply.code(200).send({ removed: true, membershipId });
     },
   );
 
@@ -764,6 +867,155 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         metadata: { migrationStatus: updated.migrationStatus, algorithm: updated.algorithm },
       });
       return reply.code(200).send({ asset: updated });
+    },
+  );
+
+  server.delete(
+    "/v1/enterprise/projects/:projectId/assets/:assetId",
+    { preHandler: requirePermission("assets:write") },
+    async (request, reply) => {
+      const claims = request.enterpriseUser!;
+      const { projectId, assetId } = request.params as { projectId: string; assetId: string };
+      const deleted = tenantStore.deleteAsset(claims.orgId, projectId, assetId);
+      if (!deleted) return reply.code(404).send({ error: "Asset not found" });
+      tenantStore.appendAuditLog({
+        orgId: claims.orgId,
+        actorUserId: claims.sub,
+        actorEmail: claims.email,
+        action: "asset.deleted",
+        resourceType: "crypto_asset",
+        resourceId: assetId,
+        metadata: { projectId },
+      });
+      return reply.code(200).send({ deleted: true, assetId });
+    },
+  );
+
+  // ---- Tenant-Scoped CycloneDX 1.6 CBOM Export ----
+  server.get(
+    "/v1/enterprise/projects/:projectId/cbom",
+    { preHandler: requirePermission("assets:read") },
+    async (request, reply) => {
+      const claims = request.enterpriseUser!;
+      const { projectId } = request.params as { projectId: string };
+      const project = tenantStore.getProject(claims.orgId, projectId);
+      if (!project) return reply.code(404).send({ error: "Project not found" });
+      const org = tenantStore.getOrganization(claims.orgId);
+      const assets = tenantStore.listAssets(claims.orgId, projectId);
+      const now = new Date().toISOString();
+      const cbom = {
+        bomFormat: "CycloneDX",
+        specVersion: "1.6",
+        serialNumber: `urn:uuid:${project.id}`,
+        version: 1,
+        metadata: {
+          timestamp: now,
+          tools: {
+            components: [
+              {
+                type: "application",
+                name: "Q-Trust Enterprise CBOM Exporter",
+                version: "2.2.0",
+              },
+            ],
+          },
+          component: {
+            type: "application",
+            name: project.name,
+            group: org?.slug ?? claims.orgId,
+            description: project.description || undefined,
+          },
+        },
+        components: assets.map((asset) => {
+          const id = identifyAlgorithm(asset.algorithm);
+          return {
+            type: "cryptographic-asset",
+            "bom-ref": `crypto-${asset.id}`,
+            name: asset.name,
+            cryptoProperties: {
+              assetType: "algorithm",
+              algorithmProperties: {
+                primitive: id.primitive,
+                parameterSetIdentifier: asset.keySize ? String(asset.keySize) : undefined,
+                nistQuantumSecurityLevel: id.securityCategory ?? 0,
+              },
+            },
+            properties: [
+              { name: "qtrust:algorithm", value: asset.algorithm },
+              { name: "qtrust:canonicalAlgorithm", value: id.canonicalName },
+              { name: "qtrust:quantumCategory", value: id.quantumCategory },
+              { name: "qtrust:criticality", value: asset.criticality },
+              { name: "qtrust:migrationStatus", value: asset.migrationStatus },
+              { name: "qtrust:location", value: asset.location || "unspecified" },
+              { name: "qtrust:internetFacing", value: String(asset.internetFacing) },
+              { name: "qtrust:dataShelfLifeYears", value: String(asset.dataShelfLifeYears) },
+            ],
+          };
+        }),
+      };
+      tenantStore.appendAuditLog({
+        orgId: claims.orgId,
+        actorUserId: claims.sub,
+        actorEmail: claims.email,
+        action: "cbom.exported",
+        resourceType: "project",
+        resourceId: project.id,
+        metadata: { assetCount: assets.length, specVersion: "1.6" },
+      });
+      return reply.code(200).send(cbom);
+    },
+  );
+
+  // ---- Deterministic Migration What-If Simulator ----
+  server.post(
+    "/v1/enterprise/projects/:projectId/simulate",
+    {
+      preHandler: requirePermission("projects:read"),
+      schema: {
+        body: Type.Object({
+          profileId: Type.Union([
+            Type.Literal("hybrid_ml_kem_768"),
+            Type.Literal("pure_fips_203_204"),
+            Type.Literal("cnsa_2_0_high_assurance"),
+            Type.Literal("wave1_critical_only"),
+          ]),
+          crqcHorizonYears: Type.Optional(Type.Number({ minimum: 1, maximum: 30 })),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const claims = request.enterpriseUser!;
+      const { projectId } = request.params as { projectId: string };
+      const project = tenantStore.getProject(claims.orgId, projectId);
+      if (!project) return reply.code(404).send({ error: "Project not found" });
+      const body = request.body as {
+        profileId: SimulationProfileId;
+        crqcHorizonYears?: number;
+      };
+      const assets = tenantStore.listAssets(claims.orgId, projectId);
+      const simulation = simulateMigrationScenario({
+        assets: assets.map((a) => ({
+          id: a.id,
+          name: a.name,
+          algorithm: a.algorithm,
+          keySize: a.keySize,
+          criticality: a.criticality,
+          internetFacing: a.internetFacing,
+          dataShelfLifeYears: a.dataShelfLifeYears,
+          location: a.location,
+        })),
+        profileId: body.profileId,
+        crqcHorizonYears: body.crqcHorizonYears ?? project.crqcHorizonYears,
+      });
+      return reply.code(200).send({
+        project: { id: project.id, name: project.name, environment: project.environment },
+        availableProfiles: Object.values(SIMULATION_PROFILES).map((p) => ({
+          id: p.id,
+          label: p.label,
+          compatibilityRisk: p.compatibilityRisk,
+        })),
+        simulation,
+      });
     },
   );
 

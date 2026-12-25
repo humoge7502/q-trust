@@ -112,6 +112,7 @@ services:
       # compose stack came up without the refresh-token table and every
       # login-refresh path failed.
       - ./backend/src/db/migrations/003_enterprise_auth.sql:/docker-entrypoint-initdb.d/03_enterprise_auth.sql:ro
+      - ./backend/src/db/migrations/004_enterprise_roles_expansion.sql:/docker-entrypoint-initdb.d/04_enterprise_roles_expansion.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qtrust} -d ${POSTGRES_DB:-qtrust}"]
       interval: 5s

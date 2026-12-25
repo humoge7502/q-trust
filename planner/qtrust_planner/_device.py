@@ -10,18 +10,26 @@ where the numbers were actually produced.
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-import torch
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import torch
 
 
-def resolve_device(preferred: Optional[str] = None) -> torch.device:
+def resolve_device(preferred: Optional[str] = None) -> "torch.device":
     """Return a usable ``torch.device``.
 
     ``preferred`` wins when given. Otherwise CUDA is used only if it is both
     reported available *and* a probe allocation succeeds; any failure falls
     back to CPU.
+
+    torch is imported inside the function so that importing this module does
+    not require the optional ML extras. Callers that only need the signature
+    (e.g. module-level imports in eval scripts exercised by torch-free tests)
+    can load it without torch installed.
     """
+    import torch  # noqa: PLC0415 — lazy so this module imports without ML extras
+
     if preferred:
         return torch.device(preferred)
     if torch.cuda.is_available():

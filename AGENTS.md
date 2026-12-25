@@ -34,9 +34,9 @@ Independent Verification → Revocation/Supersession → Updated Trust Passport`
 ## Build & test commands
 
 ```bash
-# Backend (683 passed, 2 skipped expected)
+# Backend (685 passed, 2 skipped expected)
 npm --prefix backend test
-# Frontend (347 passed expected)
+# Frontend (348 passed expected)
 npm --prefix frontend test
 # Contracts (249/249 expected) — forge is NOT on PATH by default
 export PATH="$HOME/.foundry/bin:$PATH" && forge test --root contracts

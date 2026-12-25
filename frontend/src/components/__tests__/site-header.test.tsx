@@ -14,6 +14,7 @@ vi.mock("next/navigation", () => ({
 
 const destinations = [
   { label: "Protocol", href: "/#workflow" },
+  { label: "Enterprise", href: "/enterprise" },
   { label: "Scanner", href: "/scanner" },
   { label: "Dashboard", href: "/dashboard" },
   { label: "Vendors", href: "/vendors" },
