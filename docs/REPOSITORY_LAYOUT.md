@@ -63,25 +63,29 @@ review without changing or replacing existing security gates.
 - Exclude non-runtime material from root Docker build contexts. Test both
   development and production build contexts before changing their boundaries.
 
+See [Artifact management](ARTIFACT_MANAGEMENT.md) for the inventory, checksum
+policy and canonical media paths.
+
 ## Staged consolidation
 
 Phase 1 categorizes root-level reports and plans while leaving runtime package
 paths and historical mission evidence intact. It also introduces the root
 layout checker and excludes reports/staged docs from the root Docker context.
 
+Phase 2 inventories large Git objects, removes two identical rendered media
+copies, and checks future changes in CI. External storage migration remains
+subject to the owner-approved retrieval and validation gates above.
+
 Further work requires separate, reviewable pull requests:
 
-1. Inventory large artifacts by purpose and use. Move non-runtime media to
-   approved storage only after release/checkout verification. Preserve the
-   frozen hackathon materials and existing evidence.
-2. Finish the staged docs migration using `docs-v2/MIGRATION.md`. Verify content
+1. Finish the staged docs migration using `docs-v2/MIGRATION.md`. Verify content
    parity, public URLs, redirects, build and rollback before retiring MkDocs.
-3. Establish app/service/library boundaries in an architectural decision
+2. Establish app/service/library boundaries in an architectural decision
    record. For each migration update imports, lockfiles, CI paths and caches,
    Docker COPY/build contexts, Render/Vercel configs, deployed integration
    paths, scripts and published package entry points in one PR. Prove packaging,
    clean-clone reproducibility and deployment parity before merging.
-4. Separate shared scripts by lifecycle and owner. Start with an inventory of
+3. Separate shared scripts by lifecycle and owner. Start with an inventory of
    invocations; preserve documented command-line entry points during migration.
 
 The intended result is a leaner root with stable, independently testable
