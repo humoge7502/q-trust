@@ -1,0 +1,240 @@
+{
+  "threshold_bytes": 1048576,
+  "files": {
+    "backend/assets/planner/model_real_v3.onnx": {
+      "bytes": 1100975,
+      "git_blob": "9e42ea28cae1ab35e8374e4e6cc09e23518e0671",
+      "category": "packaged-model"
+    },
+    "benchmarks/external/ApacheCryptoAPI-Bench/apache_codes/meecrowave/meecrowave-core/meecrowave-core-1.2.0-SNAPSHOT-runner.jar": {
+      "bytes": 10120538,
+      "git_blob": "35e250c8c46c1dbeae0d9915be0730e804f1c454",
+      "category": "benchmark-corpus"
+    },
+    "benchmarks/external/ApacheCryptoAPI-Bench/apache_codes/spark/core/original-spark-core_2.11-2.4.0-SNAPSHOT.jar": {
+      "bytes": 11021740,
+      "git_blob": "172a9ac5102f8a18ec86f3bc112dd9bea4d72876",
+      "category": "benchmark-corpus"
+    },
+    "benchmarks/external/ApacheCryptoAPI-Bench/apache_codes/spark/core/spark-core_2.11-2.4.0-SNAPSHOT-sources.jar": {
+      "bytes": 1841692,
+      "git_blob": "82047209b086941db4f8462b79e8328cf92212cb",
+      "category": "benchmark-corpus"
+    },
+    "benchmarks/external/ApacheCryptoAPI-Bench/apache_codes/spark/core/spark-core_2.11-2.4.0-SNAPSHOT-tests.jar": {
+      "bytes": 10431151,
+      "git_blob": "5f9cda51065180d8b4910c1dd64b01f559cfd1e8",
+      "category": "benchmark-corpus"
+    },
+    "benchmarks/external/ApacheCryptoAPI-Bench/apache_codes/spark/core/spark-core_2.11-2.4.0-SNAPSHOT.jar": {
+      "bytes": 13005839,
+      "git_blob": "0e93ab919f9b83852a9d0748ad0a6cbed443192f",
+      "category": "benchmark-corpus"
+    },
+    "benchmarks/external/ApacheCryptoAPI-Bench/apache_codes/tomee/container/openejb-core/openejb-core-7.0.5-SNAPSHOT.jar": {
+      "bytes": 3206446,
+      "git_blob": "9803ff3fe36394a4748fe45ae8f8a5bfc3f073cb",
+      "category": "benchmark-corpus"
+    },
+    "benchmarks/external/ApacheCryptoAPI-Bench/apache_codes/wicket/wicket-util/wicket-util-8.0.0-SNAPSHOT-javadoc.jar": {
+      "bytes": 1410697,
+      "git_blob": "94b22473d913fc777db07478ef9843ccd9e25154",
+      "category": "benchmark-corpus"
+    },
+    "frontend/public/media/00-landing.mp4": {
+      "bytes": 2711790,
+      "git_blob": "43460213be7a4175df2bee9bedafec69056c0b16",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/00-risk.mp4": {
+      "bytes": 2959728,
+      "git_blob": "8716c8b308d12b64849204d4cc9e604e50ca3ed5",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/01-compliance.mp4": {
+      "bytes": 2525985,
+      "git_blob": "9db83c6c666cb6f6a2d3bee80d85bd79cd24d47f",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/01-verify.mp4": {
+      "bytes": 2108117,
+      "git_blob": "6116429750f7b68c10d15cadb3cb24a2b86ccb3c",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/02-roadmap.mp4": {
+      "bytes": 1308826,
+      "git_blob": "507923b0401bd3b03942b48be66d691881946da5",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/02-scan.mp4": {
+      "bytes": 2783177,
+      "git_blob": "44d77b0fbaa7696f014fc765313e1b167bc0a967",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/03-risk.mp4": {
+      "bytes": 2959462,
+      "git_blob": "c73ff568bd0f1bcd8e028805c33f7ae74e765e6c",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/04-compliance.mp4": {
+      "bytes": 2503249,
+      "git_blob": "a930feec4b961a029a90b1be348753dfe7dcf9f2",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/05-roadmap.mp4": {
+      "bytes": 2226129,
+      "git_blob": "9d3496502b51cbc48cea5f56950456e0d08adfa9",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/06-wallet.mp4": {
+      "bytes": 3320407,
+      "git_blob": "0a093d4669b89660f4152e3e4d6465a171d8ec22",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/07-vendors.mp4": {
+      "bytes": 1833696,
+      "git_blob": "396553f2db1919805ff6b06369896e82ce65e35f",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/08-outro.mp4": {
+      "bytes": 1183538,
+      "git_blob": "52c955f4e098a1306a75386e37b714044c26a5d9",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/joined.mp4": {
+      "bytes": 21619861,
+      "git_blob": "aaf80fb965d1ccec36f32dc426c6fb4b5374a8a9",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/qtrust-demo.mp4": {
+      "bytes": 5919199,
+      "git_blob": "27bc4e3815fb3dee6fd44f40caddb6affd7e7525",
+      "category": "deployed-media"
+    },
+    "frontend/public/media/qtrust-explainer.mp4": {
+      "bytes": 28821735,
+      "git_blob": "6ce265f280600fb9b6d7fc7aeda794571475526e",
+      "category": "deployed-media"
+    },
+    "inspector/data/acvp/ACVP-vectors/ECDSA-SigGen-FIPS186-5/expectedResults.json": {
+      "bytes": 1057697,
+      "git_blob": "49d3b33d0105aab2c6e6f1a9b0900e50416493b9",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ECDSA-SigGen-FIPS186-5/internalProjection.json": {
+      "bytes": 2330483,
+      "git_blob": "cb75d48da63a3d464704d46b6f21a7a93e190309",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-DSA-sigGen-FIPS204-tr1/expectedResults.json": {
+      "bytes": 5023936,
+      "git_blob": "bc66e2ac41133210152da3365fb0bcf7775f3ec2",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-DSA-sigGen-FIPS204-tr1/internalProjection.json": {
+      "bytes": 17939006,
+      "git_blob": "a509348a466eff95244d791818cf7c1b9e386212",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-DSA-sigGen-FIPS204-tr1/prompt.json": {
+      "bytes": 7288994,
+      "git_blob": "01d04c264d991ca3598c848566ed8c24f3b35c8f",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-DSA-sigGen-FIPS204/expectedResults.json": {
+      "bytes": 2511972,
+      "git_blob": "d9923ac185db3955a1a1c8e4009ded404a4eec9b",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-DSA-sigGen-FIPS204/internalProjection.json": {
+      "bytes": 8971659,
+      "git_blob": "c090942249958e2071d56bf458b19e31256ded3e",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-DSA-sigGen-FIPS204/prompt.json": {
+      "bytes": 5044293,
+      "git_blob": "d8325788fe4805a9598490f14c6adec07fe648fe",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-DSA-sigVer-FIPS204/internalProjection.json": {
+      "bytes": 4533178,
+      "git_blob": "4c8caf12220e44dfa711fefe20e0285aaad844be",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-DSA-sigVer-FIPS204/prompt.json": {
+      "bytes": 3125947,
+      "git_blob": "22b0803253f7aa24644229acd04c387d260e874a",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-KEM-encapDecap-FIPS203-tr1/internalProjection.json": {
+      "bytes": 1767711,
+      "git_blob": "bd1f2033b3d34c0108ecaa23d6864eb374003193",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/ML-KEM-encapDecap-FIPS203/internalProjection.json": {
+      "bytes": 1465634,
+      "git_blob": "73692fe52abe2f937b7884baa46475c77c68a1d3",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SHA2-384-1.0/internalProjection.json": {
+      "bytes": 5836715,
+      "git_blob": "74ad1e5800e1f6739c111dbeffa64add4edce830",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SHA2-384-1.0/prompt.json": {
+      "bytes": 5699424,
+      "git_blob": "ce4364255ba1582ef2967986d44de5b12f8f4079",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SHA2-512-1.0/internalProjection.json": {
+      "bytes": 2020454,
+      "git_blob": "dd7beb12f7d8ac7087e45c9c62336a11a3dc2caf",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SHA2-512-1.0/prompt.json": {
+      "bytes": 1847067,
+      "git_blob": "1d91c18e0b0cb91774dbfc876050b6bb9fedecca",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SHA3-256-2.0/internalProjection.json": {
+      "bytes": 1217364,
+      "git_blob": "244859d48ca4575de5cf8c9db4973a03dcdd23cf",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SHA3-256-2.0/prompt.json": {
+      "bytes": 1102048,
+      "git_blob": "7c5c1c5a4e3fb50177db7a0cc98a145aeef6f2a3",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SLH-DSA-sigGen-FIPS205/expectedResults.json": {
+      "bytes": 32595492,
+      "git_blob": "2ba5755eaf55a560992afd1d05a6c1e9fa1d4b16",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SLH-DSA-sigGen-FIPS205/internalProjection.json": {
+      "bytes": 38178342,
+      "git_blob": "5ff182bc29ae00b02a219cf68fff370d9963a12c",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SLH-DSA-sigGen-FIPS205/prompt.json": {
+      "bytes": 5512830,
+      "git_blob": "7c965055523e8dad8b6699bd2aca4c2c36f7ad32",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SLH-DSA-sigVer-FIPS205/internalProjection.json": {
+      "bytes": 30731848,
+      "git_blob": "0805107118f6d2c171f15b005e0b2bb0ec1ddcc1",
+      "category": "validation-vectors"
+    },
+    "inspector/data/acvp/ACVP-vectors/SLH-DSA-sigVer-FIPS205/prompt.json": {
+      "bytes": 30513796,
+      "git_blob": "85134f8b1fc3c6cd51378f6cf9e451efc7728e59",
+      "category": "validation-vectors"
+    },
+    "planner-service/lib/model_real_v3.onnx": {
+      "bytes": 1100975,
+      "git_blob": "9e42ea28cae1ab35e8374e4e6cc09e23518e0671",
+      "category": "packaged-model"
+    }
+  }
+}

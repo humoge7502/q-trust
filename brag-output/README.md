@@ -6,11 +6,25 @@ The Q-Trust launch film, built with the
 
 | File | What it is |
 |---|---|
-| `brag.mp4` | Rendered master — 1920x1080, 30 fps, 21.5 s, H.264 + AAC, -18.7 LUFS integrated / -3.1 dBFS true peak |
+| [`qtrust-demo.mp4`](../frontend/public/media/qtrust-demo.mp4) | Canonical rendered master — 1920x1080, 30 fps, 21.5 s, H.264 + AAC, -18.7 LUFS integrated / -3.1 dBFS true peak |
 | `brag.jpg` | Poster frame (20.2 s, the light finale) |
 | `brag-plan.md` | Creative contract: narrative, scene timing, copy, audio direction |
 | `composition-brief.md` | Implementation brief for the composition |
 | `composition/` | The HyperFrames composition (HTML + CSS + assets) |
+
+## Rendered master storage
+
+The delivered MP4s are tracked only in `frontend/public/media/`, where the
+web app already serves them. The former `brag.mp4` and `explainer.mp4`
+copies were byte-identical to these assets and are now ignored local render
+outputs. Composition sources, posters and historical evidence are unchanged.
+
+The re-render commands below intentionally still write to the local scratch
+paths. Review and validate a new render before replacing its canonical
+frontend file; update the large-artifact inventory with the reviewed change.
+For tools requiring the old filenames, copy the corresponding canonical
+file into the ignored local path. See the
+[artifact policy](../docs/ARTIFACT_MANAGEMENT.md) for checksums and workflow.
 
 ## Scenes
 
@@ -30,7 +44,7 @@ records (migration `0x014e6d93…a794fe8e`, verification tx
 
 | File | What it is |
 |---|---|
-| `explainer.mp4` | Rendered explainer - 1920x1080, 30 fps, 1:32.6, H.264 + AAC, -18.0 LUFS integrated / -2.7 dBTP |
+| [`qtrust-explainer.mp4`](../frontend/public/media/qtrust-explainer.mp4) | Canonical rendered explainer - 1920x1080, 30 fps, 1:32.6, H.264 + AAC, -18.0 LUFS integrated / -2.7 dBTP |
 | `explainer.jpg` | Poster frame (1:30.6, the finale with the live URL) |
 | `explainer/` | HyperFrames composition, VO script + audio, captions, captured UI frames |
 
