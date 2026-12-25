@@ -12,3 +12,7 @@ composition/assets/music/
 # The explainer uses the same bed (first 87.6 s) and the same rule.
 explainer/assets/music/
 explainer/.hyperframes/
+
+# Rendered masters are tracked once in frontend/public/media/.
+/brag.mp4
+/explainer.mp4
