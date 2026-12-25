@@ -14,7 +14,7 @@ First serious factory benchmark run: existing repo mapped against factory stages
 | Factory stage | Existing evidence in repo | Status |
 |---|---|---|
 | Research | research/, paper/, DATASETS.md, EXPERIMENTS.md | PASS (present) |
-| Market validation | BUSINESS_MODEL.md, GROWTH_PLAN_2026-10-23.md, growth/ | PASS (present, dated) |
+| Market validation | BUSINESS_MODEL.md, growth/GROWTH_PLAN_2026-10-23.md, growth/ | PASS (present, dated) |
 | Requirements | PRODUCT.md, DESIGN.md | PASS |
 | Architecture | docs/, docs-v2/, contracts/, openapi.json | PASS |
 | Design | frontend/, .hallmark/, DESIGN.md | PASS |

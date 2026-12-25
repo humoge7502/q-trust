@@ -51,7 +51,7 @@ cp -r .agents/skills/* .workbuddy-ai/skills/      # bridge into WorkBuddy
 |---|---|---|
 | `.hallmark/sloplint.json` | `hallmark/scripts/sloplint.mjs` | Full 194-finding Floor audit (gate, file, line, evidence, fix) |
 | `.hallmark/token-baseline.json` | `scripts/lint_tokens.mjs` | Raw-palette ratchet baseline (847) |
-| `COMPREHENSIVE_ANALYSIS_AND_ROADMAP.md` | synthesis | All findings mapped to severity/priority/effort/timeline |
+| `reports/project-history/COMPREHENSIVE_ANALYSIS_AND_ROADMAP.md` | synthesis | All findings mapped to severity/priority/effort/timeline |
 
 ## What was actually changed this pass (skill-driven)
 
