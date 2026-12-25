@@ -53,7 +53,7 @@ FORBIDDEN_PHRASES = ["outperform"]
 
 # Files whose mention of the forbidden strings is a legitimate correction note.
 ALLOW_NOTE_FILES = {
-    os.path.join(ROOT, "GAP_ANALYSIS_REPORT.md"),
+    os.path.join(ROOT, "reports", "project-history", "GAP_ANALYSIS_REPORT.md"),
     os.path.join(ROOT, "paper", "REANALYSIS.md"),
 }
 

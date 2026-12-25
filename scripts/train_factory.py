@@ -84,7 +84,7 @@ def main() -> None:
         print("\n=== Phase: Graph (synthetic→open-source→real→expert→temporal) ===")
         g = BlastRadiusGNN()
         print(g.train_phases({"synthetic": [{}] * 1000, "real": [{}] * 37}))
-    print("\nFactory complete — see qtrust/README.md and README_FACTORY.md")
+    print("\nFactory complete — see qtrust/README.md and qtrust/README_FACTORY.md")
 
 
 if __name__ == "__main__":
