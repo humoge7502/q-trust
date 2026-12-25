@@ -229,6 +229,52 @@ function tenantKeyPepper(): string {
   return "qtrust-tenant-key-pepper-dev-only";
 }
 
+/**
+ * Canonical JSON: object keys sorted recursively.
+ *
+ * QT-53 — the audit chain used to hash `JSON.stringify(metadata)` in insertion
+ * order. Postgres JSONB does NOT preserve key order (it returns keys ordered
+ * by length then bytes), so after a hydrate the recomputed hash differed and
+ * every existing chain reported `chainVerified: false` — a permanent false
+ * integrity alarm that makes real tampering indistinguishable. Hashing a
+ * canonical form makes the digest depend on the values only. Same fix as
+ * `evidence-store.ts`, which hit this first.
+ */
+function canonicalizeJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeJson);
+  if (value && typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(source).sort()) sorted[key] = canonicalizeJson(source[key]);
+    return sorted;
+  }
+  return value;
+}
+
+function auditHashInput(
+  entry: {
+    orgId: string;
+    actorEmail: string;
+    action: string;
+    resourceType: string;
+    resourceId: string;
+    prevHash: string;
+    createdAt: string;
+  },
+  metadata: unknown,
+): string {
+  return JSON.stringify({
+    orgId: entry.orgId,
+    actorEmail: entry.actorEmail,
+    action: entry.action,
+    resourceType: entry.resourceType,
+    resourceId: entry.resourceId,
+    metadata,
+    prevHash: entry.prevHash,
+    createdAt: entry.createdAt,
+  });
+}
+
 function hashAuditEntry(entry: {
   orgId: string;
   actorEmail: string;
@@ -239,20 +285,31 @@ function hashAuditEntry(entry: {
   prevHash: string;
   createdAt: string;
 }): string {
-  const canonical = JSON.stringify({
-    orgId: entry.orgId,
-    actorEmail: entry.actorEmail,
-    action: entry.action,
-    resourceType: entry.resourceType,
-    resourceId: entry.resourceId,
-    metadata: entry.metadata,
-    prevHash: entry.prevHash,
-    createdAt: entry.createdAt,
-  });
   // Integrity digest of the audit hash chain over public event fields — not
   // a password hash.
   // codeql[js/insufficient-password-hash]
-  return createHash("sha256").update(canonical).digest("hex");
+  return createHash("sha256")
+    .update(auditHashInput(entry, canonicalizeJson(entry.metadata)))
+    .digest("hex");
+}
+
+/**
+ * Pre-QT-53 digest, retained ONLY so chains written before the canonical fix
+ * still verify instead of turning into a false integrity alarm on upgrade.
+ * New entries are always written with `hashAuditEntry`.
+ */
+function hashAuditEntryLegacy(entry: {
+  orgId: string;
+  actorEmail: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  metadata: Record<string, unknown>;
+  prevHash: string;
+  createdAt: string;
+}): string {
+  // codeql[js/insufficient-password-hash]
+  return createHash("sha256").update(auditHashInput(entry, entry.metadata)).digest("hex");
 }
 
 export interface TenantStoreSnapshot {
@@ -991,8 +1048,24 @@ export class TenantStore {
         createdAt: e.createdAt,
       });
       if (recomputed !== e.entryHash) {
-        chainVerified = false;
-        break;
+        // QT-53: entries written before the canonical-hash fix hashed
+        // metadata in insertion order. Accept that digest too so an upgrade
+        // does not report every existing chain as tampered. New entries are
+        // always written with the canonical form above.
+        const legacy = hashAuditEntryLegacy({
+          orgId: e.orgId,
+          actorEmail: e.actorEmail,
+          action: e.action,
+          resourceType: e.resourceType,
+          resourceId: e.resourceId,
+          metadata: e.metadata,
+          prevHash: e.prevHash,
+          createdAt: e.createdAt,
+        });
+        if (legacy !== e.entryHash) {
+          chainVerified = false;
+          break;
+        }
       }
     }
     const capped = Math.max(1, Math.min(500, limit));

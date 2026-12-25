@@ -416,6 +416,18 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           passwordHash: hashPassword(body.password),
         });
       }
+      // QT-49: adding a member who already belongs to this organisation must
+      // not silently overwrite their role. PATCH is the only route that may
+      // change a role (it enforces owner restrictions and last-owner
+      // protection); POST is for new memberships only.
+      const existingMembership = tenantStore.getMembershipForUser(user.id, claims.orgId);
+      if (existingMembership) {
+        return reply.code(409).send({
+          error: "This user is already a member of the organization",
+          code: "membership_exists",
+          membershipId: existingMembership.id,
+        });
+      }
       const membership = tenantStore.addMembership(claims.orgId, user.id, body.role);
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
@@ -672,9 +684,16 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         environment?: "production" | "staging" | "development";
         crqcHorizonYears?: number;
       };
+      // QT-51: never spread the request body into the record — a client-sent
+      // `orgId` would otherwise override the caller's tenant. Fields are
+      // picked explicitly by allowlist so unknown keys cannot mass-assign.
       const project = tenantStore.createProject({
         orgId: claims.orgId,
-        ...body,
+        name: body.name,
+        description: body.description,
+        repositoryRef: body.repositoryRef,
+        environment: body.environment,
+        crqcHorizonYears: body.crqcHorizonYears,
         createdBy: claims.sub,
       });
       tenantStore.appendAuditLog({

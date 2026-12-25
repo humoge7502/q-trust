@@ -234,10 +234,13 @@ async function sessionIssuerStillValid(session: {
   for (const k of keys) {
     if (safeEquals(keyFingerprint(k.key), session.keyFingerprint)) return true;
   }
-  if (session.org?.kind === 'did' && session.org.did.startsWith('did:qtrust:org:')) {
-    const orgId = session.org.did.slice('did:qtrust:org:'.length);
-    return tenantStore.getOrganization(orgId) !== null;
-  }
+  // QT-50: there is deliberately NO organisation fall-through here. Sessions
+  // are minted only by `requireStaticApiKey` from a static key in
+  // QTRUST_API_KEYS, so the fingerprint must match a currently-configured key.
+  // A branch that accepted "the organisation still exists" would let a
+  // session minted by a key that has since been rotated out keep working for
+  // the full absolute session cap — exactly the key-rotation bypass this
+  // function exists to prevent.
   if (keys.length === 0 && process.env.NODE_ENV !== 'production') return true;
   return false;
 }
