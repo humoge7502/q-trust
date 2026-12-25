@@ -803,6 +803,8 @@ Found a security issue? Follow the [responsible-disclosure policy](SECURITY.md) 
 |---|---|
 | [Whitepaper](docs/WHITEPAPER.md) | Protocol specification and threat model |
 | [Architecture](docs/ARCHITECTURE.md) | System design, data flow, trust model |
+| [Repository layout](docs/REPOSITORY_LAYOUT.md) | Directory conventions, artifact policy and staged cleanup |
+| [Project history](reports/project-history/README.md) | Dated engineering reports, roadmaps and scorecard |
 | [ADRs](docs/adr/) | All 7 architecture decision records |
 | [Deployment guides](docs/deployment/) | Base Sepolia, multi-chain, go-live checklist |
 | [Runbooks](docs/runbook/) | Incident response, backup & restore |
@@ -819,7 +821,7 @@ Found a security issue? Follow the [responsible-disclosure policy](SECURITY.md) 
 
 > **Stop thinking "How do I train my GNN on more data?" → Start thinking "How do I build a trustworthy labeled dataset?"**
 
-Q-Trust's **64-section ML strategy** is laid out in `README_FACTORY.md` and `qtrust/`. Each item below names the module that exists for it. This is a plan with code behind parts of it, not a completed programme — see [PROJECT_SCORECARD.md](PROJECT_SCORECARD.md) for what has been measured:
+Q-Trust's **64-section ML strategy** is laid out in the [ML Factory strategy](qtrust/README_FACTORY.md) and `qtrust/`. Each item below names the module that exists for it. This is a plan with code behind parts of it, not a completed programme — see [PROJECT_SCORECARD.md](reports/project-history/PROJECT_SCORECARD.md) for what has been measured:
 
 ```
                          Q-TRUST ML
@@ -849,7 +851,7 @@ python -m qtrust.evaluation.run_all --splits qtrust_data/splits --out qtrust_ben
 
 **What exists today (not a comparison with other vendors):** TLS inventories from 277 public endpoints (42 host-disjoint CBOMs), a source-disjoint code corpus (17,171 files from 58 sources), **F1 0.9205** clean code detector (0 % train/eval path overlap), doctrine-labeled ranking (the expert pairwise-label loop is the open roadmap item, not a shipped claim), LayerNorm GNN **τ 0.97 on the synthetic-scale suite** (real-estate LOO τ-b 0.7263 — a tie with the doctrine heuristic), side-channel detector on real liboqs traces, and closed-loop twin feeding outcomes back to training (§48). Dataset > architecture.
 
-See `qtrust/README.md` and `README_FACTORY.md` for the full 64-section plan and its status.
+See `qtrust/README.md` and the [ML Factory strategy](qtrust/README_FACTORY.md) for the full 64-section plan and its status.
 
 ---
 

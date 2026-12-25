@@ -1,6 +1,6 @@
 # Q-Trust Factory
 
-See `../README_FACTORY.md` for full 64-section strategy.
+See [the ML Factory strategy](README_FACTORY.md) for full 64-section strategy.
 
 Quick start:
 ```bash

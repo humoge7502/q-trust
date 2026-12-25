@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One-off consistency fix: correct the stale discovery F1 0.9525 -> 0.9395
 (across precision/recall too) in all docs that present it as the achieved
-number. REANALYSIS.md and GAP_ANALYSIS_REPORT.md are preserved because they
+number. REANALYSIS.md and reports/project-history/GAP_ANALYSIS_REPORT.md are preserved because they
 legitimately quote 0.9525 as the *corrected-from* value.
 
 Canonical corrected values (source of truth: paper/REANALYSIS.md):
@@ -17,9 +17,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGETS = [
     "README.md",
     "EXPERIMENTS.md",
-    "FINAL_ENGINEERING_REPORT.md",
+    "reports/project-history/FINAL_ENGINEERING_REPORT.md",
     "CHANGELOG.md",
-    "PROJECT_SCORECARD.md",
+    "reports/project-history/PROJECT_SCORECARD.md",
     "RELEASE_CHECKLIST.md",
     "RISK_REGISTER.md",
     "docs/DEVELOPER_ROADMAP.md",
@@ -27,7 +27,7 @@ TARGETS = [
     "cbom-action/README.md",
 ]
 
-# Preserve: paper/REANALYSIS.md, GAP_ANALYSIS_REPORT.md (quote 0.9525 as history).
+# Preserve: paper/REANALYSIS.md, reports/project-history/GAP_ANALYSIS_REPORT.md (quote 0.9525 as history).
 
 # Ordered so 0.9525 is removed before the bare 0.952/0.953 precision/recall fixes.
 TOKEN_MAP = [
