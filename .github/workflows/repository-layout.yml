@@ -23,3 +23,7 @@ jobs:
         run: python -m unittest discover -s tests -p test_repository_layout.py
       - name: Check tracked repository root
         run: python scripts/check_repository_layout.py
+      - name: Test large-artifact inventory checker
+        run: python -m unittest discover -s tests -p test_artifact_inventory.py
+      - name: Check tracked large artifacts
+        run: python scripts/check_artifact_inventory.py
