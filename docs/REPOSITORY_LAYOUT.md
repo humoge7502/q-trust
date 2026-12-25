@@ -19,7 +19,7 @@ project concern to be placed at its root.
 | Demonstrations and growth | `showcase/`, `pilot/`, `growth/`, `brag-output/`, frozen `hackathon/` |
 | Shared automation and verification | `scripts/`, `tests/`, `.github/` |
 
-See [ADR 0007](adr/0007-monorepo-boundaries.md) for the architecture boundary
+See [ADR 0007](https://github.com/humoge7502/q-trust/blob/main/docs/adr/0007-monorepo-boundaries.md) for the architecture boundary
 policy, the relocated Compose service and the protected external entry points.
 
 Prefer a subsystem's own tests and scripts for code that belongs to that
