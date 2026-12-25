@@ -40,6 +40,102 @@ cat /var/backups/qtrust/qtrust-2026-08-24.dump | docker exec -i qtrust-postgres 
 docker compose restart api   # indexer resumes from the restored cursor
 ```
 
+## Automation: `scripts/backup_postgres.sh`
+
+The cron above is the manual form. The repository ships a script that takes the
+same dump and adds the two things the one-liner cannot: it proves the archive is
+readable before blessing it, and it records a SHA-256 manifest beside the dump so
+a later drill can prove it restored *that* artefact rather than a truncated or
+substituted file.
+
+```bash
+# Dry run first — prints the plan and writes nothing.
+scripts/backup_postgres.sh --dry-run
+
+# Take a backup. Prunes dumps past the retention window (default 30 days).
+scripts/backup_postgres.sh
+
+# Overrides, if your layout differs from the defaults.
+scripts/backup_postgres.sh --out /var/backups/qtrust --retention-days 90 --no-prune
+```
+
+| Setting | Flag | Environment variable | Default |
+|---|---|---|---|
+| Container | — | `QTRUST_PG_CONTAINER` | `qtrust-postgres` |
+| Destination | `--out DIR` | `QTRUST_BACKUP_DIR` | `./backups` (gitignored) |
+| Retention | `--retention-days N` | `QTRUST_BACKUP_RETENTION_DAYS` | `30` |
+| Pruning | `--no-prune` | — | pruning enabled |
+| User / database | — | `POSTGRES_USER` / `POSTGRES_DB` | `qtrust` / `qtrust` |
+
+Order of operations, and why it matters:
+
+1. `pg_dump -Fc` to the destination.
+2. `pg_restore -l` against the archive — **a dump that cannot be listed cannot be
+   restored**. This catches that while an operator is watching, not during an
+   incident.
+3. Size and SHA-256 recorded. The manifest is written **only after** step 2
+   passes, so no manifest ever exists for a dump that failed its checks.
+4. Prune dumps past the retention window, each **with its manifest** — an
+   orphaned manifest describes a file that no longer exists and would mislead a
+   drill.
+
+Exit codes: `0` success, `1` a check failed, `2` bad usage or a missing
+prerequisite. To use it from cron in place of the line above:
+
+```bash
+# /etc/cron.d/qtrust-backup
+0 2 * * * root cd /opt/qtrust && QTRUST_BACKUP_DIR=/var/backups/qtrust ./scripts/backup_postgres.sh >> /var/log/qtrust-backup.log 2>&1
+```
+
+## Verification: `scripts/verify_backup_restore.sh`
+
+A dump that has never been restored is an assumption, not a backup. `pg_dump`
+exiting 0 means the file was written, not that it can be read back.
+
+This script restores a dump into a **throwaway** container on a scratch port with
+no volume mount, removes it on exit including on failure, and performs **no
+writes** against the source database — every query it makes against the source is
+a `SELECT`. It refuses to start if the scratch container name would collide with
+the source container.
+
+```bash
+scripts/verify_backup_restore.sh                    # verify the newest dump
+scripts/verify_backup_restore.sh --dump PATH        # verify a specific dump
+scripts/verify_backup_restore.sh --dry-run          # print the plan only
+scripts/verify_backup_restore.sh --allow-row-drift  # warn instead of failing
+scripts/verify_backup_restore.sh --keep             # leave scratch container up
+```
+
+It checks, in order:
+
+1. the dump's SHA-256 against its manifest;
+2. that the scratch container accepts an **authenticated** connection as the
+   dump's role;
+3. that `pg_restore` completes with no errors, with stderr surfaced so
+   "restored but with errors" cannot pass;
+4. that the set of tables in `public` matches the source exactly — two-way, so a
+   missing *or* unexpected table fails;
+5. that every table's `count(*)` matches the source exactly, rather than
+   estimating from `pg_stat_user_tables`.
+
+Step 2 exists for a specific reason. `pg_isready` answers before the Postgres
+entrypoint has created `POSTGRES_USER`, and it checks the server rather than the
+role — so a drill that trusted it reported ready and then died at the first
+object with `role "qtrust" does not exist`. The container is therefore started
+with `POSTGRES_USER` set to the dump's role, and readiness is an authenticated
+`SELECT 1`.
+
+`--allow-row-drift` downgrades check 5 to a warning. Use it when drilling against
+a live database that took writes after the dump was taken — that produces drift
+with a perfectly healthy restore. On a quiesced source, leave it off: exact
+counts are the entire point.
+
+The same round trip runs in CI as the `backup-drill` job, which builds the schema
+from `backend/src/db/schema.sql`, applies the migrations, loads
+`backend/src/db/seed/drill-seed.sql`, then runs both scripts — including a
+negative assertion that drift is still rejected at exit 1, so a check that has
+stopped rejecting bad input fails the build.
+
 ## Volume snapshot alternative
 
 For point-in-time copies (e.g. before a risky migration):

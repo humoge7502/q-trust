@@ -17,6 +17,12 @@ from pathlib import Path
 
 import pytest
 
+# Module-scope imports of benchmark/data_generator reach torch; a collection
+# ImportError aborts the whole pytest session. Skip this module cleanly when
+# the optional ML extras are absent.
+pytest.importorskip("torch")
+pytest.importorskip("torch_geometric")
+
 from qtrust_planner.benchmark import heuristic_order, score_order  # noqa: E402
 from qtrust_planner.data_generator import cbom_to_dependency_graph  # noqa: E402
 

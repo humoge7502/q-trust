@@ -14,7 +14,13 @@ import {
  * hashing and HMAC-SHA256 compact JWT tokens with strict claim verification.
  */
 
-export type EnterpriseRole = "owner" | "admin" | "security_engineer" | "auditor";
+export type EnterpriseRole =
+  | "owner"
+  | "admin"
+  | "security_engineer"
+  | "analyst"
+  | "auditor"
+  | "viewer";
 
 export interface AccessTokenClaims {
   iss: "qtrust-enterprise";

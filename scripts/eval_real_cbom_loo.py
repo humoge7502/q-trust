@@ -70,9 +70,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "planner"))
 
 from qtrust_planner._device import resolve_device  # noqa: E402
-from qtrust_planner.benchmark import heuristic_order, random_order, score_order  # noqa: E402
 from qtrust_planner.data_generator import cbom_to_dependency_graph  # noqa: E402
-from qtrust_planner.train_gpu import train_gpu  # noqa: E402
+
+# `benchmark` and `train_gpu` import torch at module scope, so they are
+# imported lazily inside the functions that actually need a tensor. This keeps
+# the module importable on torch-less hosts, which is what allows the
+# fold-merge regression suite (pure dict arithmetic — no tensors) to run
+# there. Do not hoist these back to module scope without first making
+# `benchmark` and `train_gpu` torch-optional.
 
 CBOM_DIR = REPO_ROOT / "planner" / "data" / "real_cboms"
 RESULT_PATH = REPO_ROOT / "planner" / "results" / "real_cbom_loo.json"
@@ -91,6 +96,8 @@ def load_real_graphs(cbom_dir: Path, seed: int):
 
 def eval_graph(model, g, device):
     import torch
+    from qtrust_planner.benchmark import score_order  # lazy — benchmark needs torch
+
     g = g.to(device)
     with torch.no_grad():
         order_logits, _ = model(g)
@@ -118,6 +125,8 @@ def run_loo(
     artifact that ``merge_shards`` combines into the canonical report.
     """
     import torch
+    from qtrust_planner.benchmark import heuristic_order, random_order, score_order  # lazy
+    from qtrust_planner.train_gpu import train_gpu  # lazy — train_gpu needs torch
 
     # Probe-based resolution: a reported-but-unusable CUDA device (contended
     # or absent driver) must not silently mislabel results as GPU-measured.

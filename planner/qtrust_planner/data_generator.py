@@ -17,17 +17,41 @@ import os
 import random
 import sys
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 import numpy as np
-import torch
-from torch_geometric.data import Data
 
+if TYPE_CHECKING:  # pragma: no cover - annotations only, never evaluated
+    # `from __future__ import annotations` makes every annotation in this
+    # module a string, so these names are never resolved at runtime. Declaring
+    # them here keeps static analysis honest without reintroducing the
+    # module-scope torch import that made this module unimportable on
+    # torch-less hosts.
+    import torch
+    from torch_geometric.data import Data
+
+# torch / torch_geometric are imported lazily inside the graph-building
+# functions below, so this module stays importable on hosts without the
+# optional ML extras. Only the torch-free taxonomy is imported eagerly —
+# that is what lets `outcome_sim` and the pure tests run without torch.
+#
 # Support both `python -m gnn.data_generator` and `python gnn/data_generator.py`.
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from model import encode_algorithm_type
+    from algorithm_types import (  # type: ignore[import-not-found]
+        CRITICALITY_SCORES,
+        _DEFAULT_KEY_SIZE,
+        _is_pqc_algorithm,
+        encode_algorithm_type,
+    )
 else:
-    from .model import encode_algorithm_type
+    from .algorithm_types import (
+        CRITICALITY_SCORES,
+        _DEFAULT_KEY_SIZE,
+        _is_pqc_algorithm,
+        encode_algorithm_type,
+    )
+
 
 
 # Algorithm pool with typical key sizes.
@@ -63,17 +87,11 @@ ALGORITHM_POOL = [
 ]
 
 
-def _is_pqc_algorithm(algorithm_name: str) -> bool:
-    """Return True if the algorithm name is a NIST PQC standard."""
-    return algorithm_name.startswith(("ML-KEM", "ML-DSA", "SLH-DSA", "HQC", "FALCON"))
+# _is_pqc_algorithm, CRITICALITY_SCORES and _DEFAULT_KEY_SIZE are defined in
+# qtrust_planner.algorithm_types and re-exported there for callers of this
+# module. They are intentionally NOT redefined here — a second copy would be
+# free to drift from the canonical one.
 
-
-# Maps CBOM criticality strings to the 1-5 integer scale used by the
-# synthetic generator (randint(1, 5)).
-CRITICALITY_SCORES = {"low": 1, "medium": 2, "high": 3, "critical": 4}
-
-# Default key sizes when a real asset record omits key_size.
-_DEFAULT_KEY_SIZE = {"ECC": 256, "ECDSA": 256, "ECDH": 256, "EdDSA": 256, "SHA": 256}
 
 
 def _assign_labels(
@@ -92,6 +110,8 @@ def _assign_labels(
                  + deadline_pressure * criticality / 5.0
                  - in_degree * 0.3
     """
+    import torch  # noqa: PLC0415 — lazy so the module imports without ML extras
+
     n_assets = len(asset_records)
     deadline_pressure = 2.0 if days_to_deadline < 180 else 1.0
 
@@ -169,6 +189,9 @@ def cbom_to_dependency_graph(cbom: dict, seed: int = 42) -> Data:
     Returns a Data object with x, edge_index, y_order, y_risk, y_priority,
     asset_records and n_assets — drop-in mixable with generate_dataset().
     """
+    import torch  # noqa: PLC0415 — lazy, see module header
+    from torch_geometric.data import Data  # noqa: PLC0415
+
     rng = random.Random(seed)
     raw_assets = cbom.get("assets") or []
     n_assets = len(raw_assets)
@@ -266,6 +289,9 @@ def generate_migration_graph(n_assets: int = 100, seed: int = 42, enterprise_top
             - y_risk:  risk score label (n_assets,), values in [0, 1]
             - asset_records: list of (algorithm, key_size, vendor_pqc_ready, criticality)
     """
+    import torch  # noqa: PLC0415 — lazy, see module header
+    from torch_geometric.data import Data  # noqa: PLC0415
+
     rng = random.Random(seed)
     if enterprise_topology is None:
         enterprise_topology = False  # default random for backward-compat benchmark; set True for realistic enterprise eval
