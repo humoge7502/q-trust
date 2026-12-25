@@ -1,5 +1,5 @@
 {
-  "checkpoint": "C:\\Users\\Devesh tiwari\\q-trust-projects\\q-trust\\planner\\model_gpu_v3.pt",
+  "checkpoint": "planner/model_gpu_v3.pt",
   "prior_lineage": null,
   "cohorts": {
     "cohort_42": {

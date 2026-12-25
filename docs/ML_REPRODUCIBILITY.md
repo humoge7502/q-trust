@@ -51,26 +51,27 @@ fit, cal, ev = split_corpus(corpus, seed=42)   # source-keyed SHA-256 buckets
 #       1217 is_crypto — exact match to eval_dedup_v4.json
 ```
 
-## 4. Re-run evaluation (needs ML deps + path fix)
+## 4. Re-run evaluation (needs ML deps)
 
 ```bash
 pip install torch transformers onnx onnxruntime numpy   # versions: see §6
 ```
 
-Blockers for a byte-exact re-run today:
+Paths are resolved by `scripts/_paths.py`; no script hardcodes a developer
+machine path. Set these environment variables to point at your downloads:
 
-1. `scripts/evaluate_dedup_eval.py`, `audit_eval_leakage.py`,
-   `analyze_ensemble_threshold.py` hardcode
-   `C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets`.
-   Point `DATASETS`/`DS` at your download dir first.
-2. Checkpoint must be at `qtrust_ai/artifacts/crypto_codebert_v4/`
-   (download from HF §2, or retrain §5).
-3. `scripts/export_detector_onnx.py` defaults to that same local path
-   (`--checkpoint` arg exists).
-
-Commands once unblocked:
+- `QTRUST_DATASETS_DIR` — directory containing `code_corpus*.json` and
+  `planner/data/real_cbom*`; defaults to the sibling `../q-trust-datasets`.
+- `QTRUST_CODEBERT_CHECKPOINT` (or `QTRUST_CODEBERT_DIR`) — v1 CodeBERT
+  checkpoint directory; defaults to the sibling `../q-trust-codebert`.
+- The v4 checkpoint defaults to `qtrust_ai/artifacts/crypto_codebert_v4/`
+  inside the repo (download from HF §2, or retrain §5); override with
+  `--checkpoint` where accepted.
 
 ```bash
+export QTRUST_DATASETS_DIR=/path/to/q-trust-datasets
+export QTRUST_CODEBERT_CHECKPOINT=/path/to/q-trust-codebert
+
 python scripts/evaluate_dedup_eval.py --gate 0.5     # expect F1 0.9205 keep_longest
 python scripts/audit_eval_leakage.py                 # expect v1 .8763 / v3 .9224 / v4 0.0
 python scripts/export_detector_onnx.py               # ONNX parity check vs torch

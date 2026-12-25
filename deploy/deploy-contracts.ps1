@@ -7,9 +7,12 @@
 .DESCRIPTION
   Uses the pinned Foundry Docker image so no local Forge install is required.
   The deployer key is read from .env and never placed on a command line.
-  The relayer address is granted the operational roles via QTRUST_DEV_GRANTEE
-  so the hosted backend can register assets immediately after deployment.
-  Only DEFAULT_ADMIN_ROLE is renounced by the deploy script.
+  On Base Sepolia the relayer address receives operational roles through the
+  explicit, chain-gated testnet bootstrap (QTRUST_TESTNET_GRANTEE +
+  QTRUST_TESTNET_GRANTEE_ALLOWLIST + QTRUST_TESTNET_BOOTSTRAP=true) so the
+  hosted backend can write immediately after deployment (QT-01). The
+  emergency pause role (PAUSER_ROLE) goes to QTRUST_PAUSER_ADDRESS when set,
+  otherwise to the relayer (QT-11). The deployer renounces every role.
 
   Run from anywhere:
     pwsh ./deploy/deploy-contracts.ps1
@@ -149,8 +152,17 @@ if (-not $SkipTests) {
 }
 
 Write-Host "==> Deploying contracts to Base Sepolia" -ForegroundColor Cyan
-Write-Host "    operational roles will be granted to relayer $relayer (QTRUST_DEV_GRANTEE)"
-$deploy = Invoke-Foundry 'forge script script/Deploy.s.sol --rpc-url "$QTRUST_BASE_SEPOLIA_RPC" --broadcast --chain-id 84532 --slow' @{ QTRUST_DEV_GRANTEE = $relayer }
+# QT-01: chain-84532 bootstrap is explicit + allowlisted; QTRUST_DEV_GRANTEE
+# is local-chain only and reverts here.
+$pauser = if ($envMap["QTRUST_PAUSER_ADDRESS"] -and $envMap["QTRUST_PAUSER_ADDRESS"].Trim()) { $envMap["QTRUST_PAUSER_ADDRESS"].Trim() } else { $relayer }
+Write-Host "    operational roles will be granted to relayer $relayer (QTRUST_TESTNET_GRANTEE, allowlisted)"
+Write-Host "    PAUSER_ROLE (emergency pause) -> $pauser"
+$deploy = Invoke-Foundry 'forge script script/Deploy.s.sol --rpc-url "$QTRUST_BASE_SEPOLIA_RPC" --broadcast --chain-id 84532 --slow' @{
+  QTRUST_TESTNET_GRANTEE            = $relayer
+  QTRUST_TESTNET_GRANTEE_ALLOWLIST  = $relayer
+  QTRUST_TESTNET_BOOTSTRAP          = "true"
+  QTRUST_PAUSER_ADDRESS             = $pauser
+}
 $deploy.Output | Set-Content -LiteralPath $logPath -Encoding utf8
 if ($deploy.ExitCode -ne 0) {
   $deploy.Output | Select-Object -Last 60 | Write-Host

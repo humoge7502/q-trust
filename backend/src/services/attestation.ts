@@ -19,7 +19,13 @@ import {
 } from "../lib/abis.js";
 import { CHAIN_ID, isValidAddress, isValidBytes32 } from "../config.js";
 import { getPublicClient, getWalletClient as getPooledWalletClient } from "./rpc-pool.js";
-import { RelayerGuard, relayerFinancialConfigFromEnv, receiptCostWei } from "./relayer-guard.js";
+import {
+  RelayerGuard,
+  createRedisSpendPersistence,
+  relayerFinancialConfigFromEnv,
+  receiptCostWei,
+} from "./relayer-guard.js";
+import { assertReceiptSucceeded, parseReceiptEventArg } from "./receipt-decode.js";
 
 dotenv.config({ quiet: true });
 
@@ -44,9 +50,31 @@ const nonceLocks = new Map<string, Promise<unknown>>();
 // through `withFinancialGuard`; gas actually spent is recorded from
 // receipts so the daily budget reflects reality.
 // ------------------------------------------------------------------
-const relayerGuard = new RelayerGuard(relayerFinancialConfigFromEnv());
+const relayerGuard = new RelayerGuard(relayerFinancialConfigFromEnv(), createRedisSpendPersistence());
+
+/**
+ * QT-03: optional per-transaction budget hold (wei), reserved BEFORE the
+ * broadcast and released after. Serialization (withRelayerQueue) makes the
+ * check-and-send atomic in-process; the reservation covers sends that are
+ * in flight while another path asserts the cap.
+ */
+function txReserveWei(): bigint {
+  const raw = Number(process.env.QTRUST_RELAYER_TX_RESERVE_ETH);
+  if (!Number.isFinite(raw) || raw <= 0) return 0n;
+  return BigInt(Math.round(raw * 1e9)) * 10n ** 9n;
+}
 
 async function withFinancialGuard<T>(fn: () => Promise<T>): Promise<T> {
+  const reserve = txReserveWei();
+  relayerGuard.reserveSpend(reserve);
+  try {
+    return await runGuarded(fn);
+  } finally {
+    relayerGuard.releaseReservation(reserve);
+  }
+}
+
+async function runGuarded<T>(fn: () => Promise<T>): Promise<T> {
   await relayerGuard.assertCanBroadcast({
     relayerAddress: cachedAccount?.address ?? (RELAYER_KEY ? getRelayerAccount().address : null),
     getBalance: (addr) => publicClient.getBalance({ address: addr }),
@@ -64,15 +92,19 @@ async function withFinancialGuard<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** Record gas spent for a mined receipt (feeds the daily spend cap). */
-function recordReceiptSpend(receipt: { gasUsed: bigint; effectiveGasPrice?: bigint }): void {
+async function recordReceiptSpend(receipt: { gasUsed: bigint; effectiveGasPrice?: bigint }): Promise<void> {
   const costWei = receiptCostWei(receipt);
   if (costWei > 0n) {
     const gwei = receipt.effectiveGasPrice !== undefined ? Number(receipt.effectiveGasPrice) / 1e9 : 0;
-    relayerGuard.recordSpend(costWei, gwei);
+    await relayerGuard.recordSpendDurable(costWei, gwei);
   }
 }
 
-function withNonceLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+function withNonceLock<T>(_key: string, fn: () => Promise<T>): Promise<T> {
+  // QT-03: every relay/attestation/write tx is broadcast from the ONE
+  // relayer EOA, so the lock is EOA-wide, not per (registry, signer) key.
+  // Per-signer keys let two concurrent sends fetch the same pending nonce.
+  const key = "relayer:eoa";
   const prev = nonceLocks.get(key) ?? Promise.resolve();
   // Chain after the previous holder; a prior failure must not abort
   // subsequent queued operations.
@@ -85,12 +117,68 @@ function withNonceLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-// Fail fast in production: a relayer key is mandatory at boot.
-if (process.env.NODE_ENV === "production" && !RELAYER_KEY) {
-  throw new Error("QTRUST_RELAYER_PRIVATE_KEY is required");
+/**
+ * QT-03: ONE serial queue for every transaction broadcast from the single
+ * relayer EOA. Nonce reads and broadcasts used to be serialized only per
+ * (registry, signer) key, so concurrent relay and /v1/write/* calls read
+ * the same pending nonce and collided (one tx dropped/reverted). Every send
+ * path now runs through `withRelayerQueue`, which chains per-recipient
+ * nonce-locked relay flows behind the same EOA-wide mutex.
+ */
+function withRelayerQueue<T>(fn: () => Promise<T>): Promise<T> {
+  return withNonceLock("relayer:eoa", fn);
 }
 
+// QT-16: no import-time throw. A missing/invalid relayer key previously
+// crashed module load in production, taking even /health down with it.
+// Signing paths still fail closed lazily in getRelayerAccount() below, and
+// /ready reports the relayer as not_configured.
+
 let cachedAccount: PrivateKeyAccount | null = null;
+let relayerConfiguredCache: boolean | null = null;
+
+/** True when QTRUST_RELAYER_PRIVATE_KEY is present AND parses as a key. */
+export function relayerConfigured(): boolean {
+  if (relayerConfiguredCache !== null) return relayerConfiguredCache;
+  if (!RELAYER_KEY) {
+    relayerConfiguredCache = false;
+    return false;
+  }
+  try {
+    privateKeyToAccount(RELAYER_KEY as `0x${string}`);
+    relayerConfiguredCache = true;
+  } catch {
+    relayerConfiguredCache = false;
+  }
+  return relayerConfiguredCache;
+}
+
+/**
+ * Client-fault relay errors (QT-13): routes map these to 400 by TYPE, not
+ * by regex-matching message text. Message-text inference made every new
+ * error string a routing decision; typed errors keep 400-vs-422 honest.
+ */
+export class RelayValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RelayValidationError";
+  }
+}
+
+/** Relay nonce as accepted from clients: safe-integer number or decimal string. */
+export type RelayNonce = number | string;
+
+/**
+ * Normalize a client nonce to bigint (QT-13). Number inputs are schema-
+ * capped to MAX_SAFE_INTEGER; string inputs carry full uint256 precision.
+ * BigInt() throws on fractional numbers, which routes surface as 422 —
+ * schema validation rejects those earlier in the normal path.
+ */
+export function normalizeRelayNonce(nonce: RelayNonce): bigint {
+  const value = BigInt(nonce);
+  if (value < 0n) throw new RelayValidationError("Invalid nonce: must be non-negative");
+  return value;
+}
 
 /** Lazily load the relayer account. In dev, throws on first use if unset. */
 function getRelayerAccount(): PrivateKeyAccount {
@@ -142,21 +230,43 @@ export function relayerAddress(): Address {
   return getRelayerAccount().address;
 }
 
+/**
+ * QT-20: the single guarded relayer write, used by the evidence-head anchor.
+ *
+ * `getWalletClient`, `withFinancialGuard` and `getRelayerAccount` are
+ * module-private on purpose: every broadcast must pass the relayer key
+ * discipline and the spend guard. Reimplementing this path in another module
+ * would create an unguarded second sender, so the seam is exported instead.
+ */
+export async function withRelayerContractWrite(
+  address: Address,
+  abi: readonly unknown[],
+  functionName: string,
+  args: readonly unknown[],
+): Promise<`0x${string}`> {
+  return withFinancialGuard(() =>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    getWalletClient().writeContract({ address, abi, functionName, args } as any),
+  );
+}
+
 export interface RegisterCBOMPayload {
   cbomHash: string;
   metadataURI: string;
 }
 
 export async function registerCBOM(payload: RegisterCBOMPayload) {
-  return withFinancialGuard(async () => {
-    const txHash = await getWalletClient().writeContract({
-      address: ASSET_REGISTRY,
-      abi: AssetRegistryAbi,
-      functionName: "registerCBOM",
-      args: [payload.cbomHash as `0x${string}`, payload.metadataURI],
-    });
-    return { txHash };
-  });
+  return withRelayerQueue(() =>
+    withFinancialGuard(async () => {
+      const txHash = await getWalletClient().writeContract({
+        address: ASSET_REGISTRY,
+        abi: AssetRegistryAbi,
+        functionName: "registerCBOM",
+        args: [payload.cbomHash as `0x${string}`, payload.metadataURI],
+      });
+      return { txHash };
+    }),
+  );
 }
 
 export interface AttestProductPayload {
@@ -168,21 +278,23 @@ export interface AttestProductPayload {
 }
 
 export async function attestProduct(payload: AttestProductPayload) {
-  return withFinancialGuard(async () => {
-    const txHash = await getWalletClient().writeContract({
-      address: VENDOR_REGISTRY,
-      abi: VendorRegistryAbi,
-      functionName: "attestProduct",
-      args: [
-        payload.productId,
-        payload.version,
-        payload.algorithm,
-        payload.supported,
-        payload.evidenceURI,
-      ],
-    });
-    return { txHash };
-  });
+  return withRelayerQueue(() =>
+    withFinancialGuard(async () => {
+      const txHash = await getWalletClient().writeContract({
+        address: VENDOR_REGISTRY,
+        abi: VendorRegistryAbi,
+        functionName: "attestProduct",
+        args: [
+          payload.productId,
+          payload.version,
+          payload.algorithm,
+          payload.supported,
+          payload.evidenceURI,
+        ],
+      });
+      return { txHash };
+    }),
+  );
 }
 
 export interface MigrationPayload {
@@ -195,22 +307,24 @@ export interface MigrationPayload {
 }
 
 export async function recordMigration(payload: MigrationPayload) {
-  return withFinancialGuard(async () => {
-    const txHash = await getWalletClient().writeContract({
-      address: MIGRATION_REGISTRY,
-      abi: MigrationRegistryAbi,
-      functionName: "recordMigration",
-      args: [
-        payload.migrationId as `0x${string}`,
-        payload.assetId as `0x${string}`,
-        payload.fromAlgorithm,
-        payload.toAlgorithm,
-        payload.evidenceHash as `0x${string}`,
-        payload.evidenceURI,
-      ],
-    });
-    return { txHash };
-  });
+  return withRelayerQueue(() =>
+    withFinancialGuard(async () => {
+      const txHash = await getWalletClient().writeContract({
+        address: MIGRATION_REGISTRY,
+        abi: MigrationRegistryAbi,
+        functionName: "recordMigration",
+        args: [
+          payload.migrationId as `0x${string}`,
+          payload.assetId as `0x${string}`,
+          payload.fromAlgorithm,
+          payload.toAlgorithm,
+          payload.evidenceHash as `0x${string}`,
+          payload.evidenceURI,
+        ],
+      });
+      return { txHash };
+    }),
+  );
 }
 
 // ------------------------------------------------------------------
@@ -222,7 +336,8 @@ export interface SignedAttestationPayload {
   algorithm: string;
   supported: boolean;
   evidenceURI: string;
-  nonce: number;
+  nonce: RelayNonce;
+  deadline: RelayNonce;
   signature: string; // 0x-prefixed hex
 }
 
@@ -241,6 +356,7 @@ export const EIP712_TYPES = {
     { name: "supported", type: "bool" },
     { name: "evidenceURI", type: "string" },
     { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
   ],
 };
 
@@ -257,13 +373,17 @@ export interface RelayResult {
 export async function relaySignedAttestation(
   payload: SignedAttestationPayload,
 ): Promise<RelayResult> {
+  if (normalizeRelayNonce(payload.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new RelayValidationError("Signature expired: deadline has already passed");
+  }
   const message = {
     productId: payload.productId,
     version: payload.version,
     algorithm: payload.algorithm,
     supported: payload.supported,
-    evidenceURI: payload.evidenceURI,
-    nonce: payload.nonce,
+    evidenceURI: payload.evidenceURI ?? "",
+    nonce: normalizeRelayNonce(payload.nonce),
+    deadline: normalizeRelayNonce(payload.deadline),
   };
 
   // Recover the signer from the typed-data signature. Throws on bad
@@ -278,7 +398,7 @@ export async function relaySignedAttestation(
       signature: payload.signature as `0x${string}`,
     });
   } catch {
-    throw new Error("EIP-712 signature verification failed: invalid signature");
+    throw new RelayValidationError("EIP-712 signature verification failed: invalid signature");
   }
 
   // The vendor's current on-chain nonce must match the one they signed.
@@ -292,9 +412,8 @@ export async function relaySignedAttestation(
       functionName: "nonces",
       args: [signer],
     });
-    if (BigInt(onChainNonce) !== BigInt(payload.nonce)) {
-      throw new Error(
-        `Nonce mismatch: signed ${payload.nonce}, on-chain ${onChainNonce} — signature is stale or replayed`,
+    if (BigInt(onChainNonce) !== normalizeRelayNonce(payload.nonce)) {
+      throw new RelayValidationError(`Nonce mismatch: signed ${payload.nonce}, on-chain ${onChainNonce} — signature is stale or replayed`,
       );
     }
     // Audit H-3: reject signers without VENDOR_ROLE before spending gas.
@@ -310,21 +429,25 @@ export async function relaySignedAttestation(
           payload.version,
           payload.algorithm,
           payload.supported,
-          payload.evidenceURI,
-          BigInt(payload.nonce),
+          payload.evidenceURI ?? "",
+          normalizeRelayNonce(payload.nonce),
+          normalizeRelayNonce(payload.deadline),
           payload.signature as `0x${string}`,
         ],
       }),
     );
 
     const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 120_000 });
-    recordReceiptSpend(receipt);
-    const productAttestedLog = receipt.logs.find(
-      (log) => (log as any).eventName === "ProductAttested",
-    );
-    const attestationId = productAttestedLog && "args" in productAttestedLog
-      ? (productAttestedLog.args as Record<string, unknown>)?.attestationId as string | undefined
-      : undefined;
+    await recordReceiptSpend(receipt);
+    // QT-02: a mined-but-reverted tx still yields a receipt, and raw receipt
+    // logs carry no eventName — see receipt-decode.ts.
+    assertReceiptSucceeded(receipt, "attestProductSigned");
+    const attestationId = parseReceiptEventArg({
+      abi: VendorRegistryAbi,
+      logs: receipt.logs,
+      eventName: "ProductAttested",
+      argName: "attestationId",
+    });
 
     return { txHash, vendorDid: signer, attestationId: attestationId ?? "" };
   });
@@ -356,13 +479,17 @@ export const EIP712_CBOM_TYPES = {
     { name: "cbomHash", type: "bytes32" },
     { name: "metadataURI", type: "string" },
     { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
   ],
 };
 
 export interface SignedCBOMRegistrationPayload {
   cbomHash: string;
   metadataURI: string;
-  nonce: number;
+  /** D-13 declared org for scope checks only; never part of the EIP-712 message. */
+  orgDid?: string;
+  nonce: RelayNonce;
+  deadline: RelayNonce;
   signature: string;
 }
 
@@ -379,10 +506,14 @@ export interface RelayCBOMResult {
 export async function relaySignedCBOMRegistration(
   payload: SignedCBOMRegistrationPayload,
 ): Promise<RelayCBOMResult> {
+  if (normalizeRelayNonce(payload.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new RelayValidationError("Signature expired: deadline has already passed");
+  }
   const message = {
     cbomHash: payload.cbomHash as `0x${string}`,
-    metadataURI: payload.metadataURI,
-    nonce: payload.nonce,
+    metadataURI: payload.metadataURI ?? "",
+    nonce: normalizeRelayNonce(payload.nonce),
+    deadline: normalizeRelayNonce(payload.deadline),
   };
 
   let signer: Address;
@@ -395,7 +526,7 @@ export async function relaySignedCBOMRegistration(
       signature: payload.signature as `0x${string}`,
     });
   } catch {
-    throw new Error("EIP-712 signature verification failed: invalid signature");
+    throw new RelayValidationError("EIP-712 signature verification failed: invalid signature");
   }
 
   // Check + broadcast serialized per signer (audit H-4: TOCTOU race fix).
@@ -406,9 +537,8 @@ export async function relaySignedCBOMRegistration(
       functionName: "nonces",
       args: [signer],
     });
-    if (BigInt(onChainNonce) !== BigInt(payload.nonce)) {
-      throw new Error(
-        `Nonce mismatch: signed ${payload.nonce}, on-chain ${onChainNonce}`,
+    if (BigInt(onChainNonce) !== normalizeRelayNonce(payload.nonce)) {
+      throw new RelayValidationError(`Nonce mismatch: signed ${payload.nonce}, on-chain ${onChainNonce}`,
       );
     }
     // Audit H-3: reject signers without REGISTRAR_ROLE before spending gas.
@@ -421,21 +551,24 @@ export async function relaySignedCBOMRegistration(
         functionName: "registerCBOMSigned",
         args: [
           payload.cbomHash as `0x${string}`,
-          payload.metadataURI,
-          BigInt(payload.nonce),
+          payload.metadataURI ?? "",
+          normalizeRelayNonce(payload.nonce),
+          normalizeRelayNonce(payload.deadline),
           payload.signature as `0x${string}`,
         ],
       }),
     );
 
     const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 120_000 });
-    recordReceiptSpend(receipt);
-    const cbomRegisteredLog = receipt.logs.find(
-      (log) => (log as any).eventName === "CBOMRegistered",
-    );
-    const assetId = cbomRegisteredLog && "args" in cbomRegisteredLog
-      ? (cbomRegisteredLog.args as Record<string, unknown>)?.assetId as string | undefined
-      : undefined;
+    await recordReceiptSpend(receipt);
+    // QT-02: revert check + ABI decode — see receipt-decode.ts.
+    assertReceiptSucceeded(receipt, "registerCBOMSigned");
+    const assetId = parseReceiptEventArg({
+      abi: AssetRegistryAbi,
+      logs: receipt.logs,
+      eventName: "CBOMRegistered",
+      argName: "assetId",
+    });
 
     return { txHash, orgDid: signer, assetId: assetId ?? "" };
   });
@@ -471,6 +604,7 @@ export const EIP712_MIGRATION_TYPES = {
     { name: "evidenceHash", type: "bytes32" },
     { name: "evidenceURI", type: "string" },
     { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
   ],
 };
 
@@ -481,7 +615,10 @@ export interface SignedMigrationPayload {
   toAlgorithm: string;
   evidenceHash: string;
   evidenceURI: string;
-  nonce: number;
+  /** D-13 declared org for scope checks only; never part of the EIP-712 message. */
+  orgDid?: string;
+  nonce: RelayNonce;
+  deadline: RelayNonce;
   signature: string;
 }
 
@@ -498,14 +635,18 @@ export interface RelayMigrationResult {
 export async function relaySignedMigration(
   payload: SignedMigrationPayload,
 ): Promise<RelayMigrationResult> {
+  if (normalizeRelayNonce(payload.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new RelayValidationError("Signature expired: deadline has already passed");
+  }
   const message = {
     migrationId: payload.migrationId as `0x${string}`,
     assetId: payload.assetId as `0x${string}`,
     fromAlgorithm: payload.fromAlgorithm,
     toAlgorithm: payload.toAlgorithm,
     evidenceHash: payload.evidenceHash as `0x${string}`,
-    evidenceURI: payload.evidenceURI,
-    nonce: payload.nonce,
+    evidenceURI: payload.evidenceURI ?? "",
+    nonce: normalizeRelayNonce(payload.nonce),
+    deadline: normalizeRelayNonce(payload.deadline),
   };
 
   let signer: Address;
@@ -518,7 +659,7 @@ export async function relaySignedMigration(
       signature: payload.signature as `0x${string}`,
     });
   } catch {
-    throw new Error("EIP-712 signature verification failed: invalid signature");
+    throw new RelayValidationError("EIP-712 signature verification failed: invalid signature");
   }
 
   // Check + broadcast serialized per signer (audit H-4: TOCTOU race fix).
@@ -529,9 +670,8 @@ export async function relaySignedMigration(
       functionName: "nonces",
       args: [signer],
     });
-    if (BigInt(onChainNonce) !== BigInt(payload.nonce)) {
-      throw new Error(
-        `Nonce mismatch: signed ${payload.nonce}, on-chain ${onChainNonce}`,
+    if (BigInt(onChainNonce) !== normalizeRelayNonce(payload.nonce)) {
+      throw new RelayValidationError(`Nonce mismatch: signed ${payload.nonce}, on-chain ${onChainNonce}`,
       );
     }
     // Audit H-3: reject signers without MIGRATOR_ROLE before spending gas.
@@ -548,19 +688,24 @@ export async function relaySignedMigration(
           payload.fromAlgorithm,
           payload.toAlgorithm,
           payload.evidenceHash as `0x${string}`,
-          payload.evidenceURI,
-          BigInt(payload.nonce),
+          payload.evidenceURI ?? "",
+          normalizeRelayNonce(payload.nonce),
+          normalizeRelayNonce(payload.deadline),
           payload.signature as `0x${string}`,
         ],
       }),
     );
 
     const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 120_000 });
-    recordReceiptSpend(receipt);
-    const migrationRecordedLog = receipt.logs.find(
-      (log) => (log as any).eventName === "MigrationRecorded",
-    );
-    const migrationId = migrationRecordedLog && "args" in migrationRecordedLog ? (migrationRecordedLog.args as Record<string, unknown>)?.migrationId as string | undefined : undefined;
+    await recordReceiptSpend(receipt);
+    // QT-02: revert check + ABI decode — see receipt-decode.ts.
+    assertReceiptSucceeded(receipt, "recordMigrationSigned");
+    const migrationId = parseReceiptEventArg({
+      abi: MigrationRegistryAbi,
+      logs: receipt.logs,
+      eventName: "MigrationRecorded",
+      argName: "migrationId",
+    });
 
     return { txHash, orgDid: signer, migrationId: migrationId ?? "" };
   });
@@ -585,6 +730,7 @@ export const EIP712_AUDIT_TYPES = {
     { name: "reportHash", type: "bytes32" },
     { name: "reportURI", type: "string" },
     { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
   ],
 };
 
@@ -595,7 +741,8 @@ export interface SignedAuditPayload {
   assetsMigrated: number;
   reportHash: string; // 0x-prefixed bytes32
   reportURI: string;
-  nonce: number;
+  nonce: RelayNonce;
+  deadline: RelayNonce;
   signature: string;
 }
 
@@ -620,6 +767,9 @@ export async function relaySignedAudit(
   if (!isValidAddress(payload.orgDid)) {
     throw new Error("orgDid must be a valid address");
   }
+  if (normalizeRelayNonce(payload.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new RelayValidationError("Signature expired: deadline has already passed");
+  }
   const message = {
     orgDid: payload.orgDid as Address,
     result: payload.result,
@@ -627,7 +777,8 @@ export async function relaySignedAudit(
     assetsMigrated: payload.assetsMigrated,
     reportHash: payload.reportHash as `0x${string}`,
     reportURI: payload.reportURI,
-    nonce: payload.nonce,
+    nonce: normalizeRelayNonce(payload.nonce),
+    deadline: normalizeRelayNonce(payload.deadline),
   };
 
   let signer: Address;
@@ -640,7 +791,7 @@ export async function relaySignedAudit(
       signature: payload.signature as `0x${string}`,
     });
   } catch {
-    throw new Error("EIP-712 signature verification failed: invalid signature");
+    throw new RelayValidationError("EIP-712 signature verification failed: invalid signature");
   }
 
   // Check + broadcast serialized per signer (audit H-4: TOCTOU race fix).
@@ -651,9 +802,8 @@ export async function relaySignedAudit(
       functionName: "nonces",
       args: [signer],
     });
-    if (BigInt(onChainNonce) !== BigInt(payload.nonce)) {
-      throw new Error(
-        `Nonce mismatch: signed ${payload.nonce}, on-chain ${onChainNonce}`,
+    if (BigInt(onChainNonce) !== normalizeRelayNonce(payload.nonce)) {
+      throw new RelayValidationError(`Nonce mismatch: signed ${payload.nonce}, on-chain ${onChainNonce}`,
       );
     }
     // Audit H-3: reject signers without AUDITOR_ROLE before spending gas.
@@ -671,20 +821,23 @@ export async function relaySignedAudit(
           BigInt(payload.assetsMigrated),
           payload.reportHash as `0x${string}`,
           payload.reportURI,
-          BigInt(payload.nonce),
+          normalizeRelayNonce(payload.nonce),
+          normalizeRelayNonce(payload.deadline),
           payload.signature as `0x${string}`,
         ],
       }),
     );
 
     const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 120_000 });
-    recordReceiptSpend(receipt);
-    const auditPostedLog = receipt.logs.find(
-      (log) => (log as any).eventName === "AuditPosted",
-    );
-    const auditId = auditPostedLog && "args" in auditPostedLog
-      ? (auditPostedLog.args as Record<string, unknown>)?.auditId as string | undefined
-      : undefined;
+    await recordReceiptSpend(receipt);
+    // QT-02: revert check + ABI decode — see receipt-decode.ts.
+    assertReceiptSucceeded(receipt, "postAuditSigned");
+    const auditId = parseReceiptEventArg({
+      abi: AuditRegistryAbi,
+      logs: receipt.logs,
+      eventName: "AuditPosted",
+      argName: "auditId",
+    });
 
     return { txHash, auditorDid: signer, orgDid: payload.orgDid, auditId: auditId ?? "" };
   });

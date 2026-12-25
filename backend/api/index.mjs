@@ -9,10 +9,17 @@ export const config = { api: { bodyParser: false }, maxDuration: 60 };
 
 export default async function handler(req, res) {
   if (!appPromise) {
-    appPromise = buildServer().then(async (app) => {
-      await app.ready();
-      return app;
-    });
+    // QT-34: never cache a rejected boot promise for the life of the warm
+    // instance — reset on failure so the next request retries the build.
+    appPromise = buildServer()
+      .then(async (app) => {
+        await app.ready();
+        return app;
+      })
+      .catch((err) => {
+        appPromise = undefined;
+        throw err;
+      });
   }
 
   const app = await appPromise;

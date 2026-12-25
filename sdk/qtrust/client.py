@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from typing import Any
 
 from eth_account import Account
@@ -330,6 +331,7 @@ class QTrustClient:
 
     def sign_cbom_registration(
         self, cbom_hash: str, metadata_uri: str = "", nonce: int | None = None,
+        deadline: int | None = None,
     ) -> tuple[dict[str, Any], str]:
         """Sign a CBOM registration as EIP-712 typed data.
 
@@ -343,6 +345,9 @@ class QTrustClient:
                 self.account.address
             ).call()
             nonce = nonce_val
+        if deadline is None:
+            deadline = int(time.time()) + 3600
+
         typed_data = {
             "types": {
                 "EIP712Domain": [
@@ -355,6 +360,7 @@ class QTrustClient:
                     {"name": "cbomHash", "type": "bytes32"},
                     {"name": "metadataURI", "type": "string"},
                     {"name": "nonce", "type": "uint256"},
+                    {"name": "deadline", "type": "uint256"},
                 ],
             },
             "primaryType": "CBOMRegistration",
@@ -363,6 +369,7 @@ class QTrustClient:
                 "cbomHash": bytes.fromhex(cbom_hash[2:]),
                 "metadataURI": metadata_uri,
                 "nonce": nonce,
+                "deadline": deadline,
             },
         }
         signed = self.account.sign_typed_data(full_message=typed_data)
@@ -370,7 +377,7 @@ class QTrustClient:
         return typed_data, signature
 
     def register_cbom_signed(
-        self, cbom_hash: str, metadata_uri: str, nonce: int, signature: str,
+        self, cbom_hash: str, metadata_uri: str, nonce: int, deadline: int, signature: str,
     ) -> str:
         """Submit a signed CBOM registration (gas paid by the caller).
 
@@ -382,6 +389,7 @@ class QTrustClient:
                 bytes.fromhex(cbom_hash[2:]),
                 metadata_uri,
                 nonce,
+                deadline,
                 bytes.fromhex(signature[2:] if signature.startswith("0x") else signature),
             ),
             gas_limit=500_000,
@@ -486,6 +494,7 @@ class QTrustClient:
         supported: bool,
         evidence_uri: str = "",
         nonce: int | None = None,
+        deadline: int | None = None,
     ) -> tuple[dict[str, Any], str]:
         """Sign a product attestation as EIP-712 typed data.
 
@@ -496,6 +505,9 @@ class QTrustClient:
         assert self.account is not None  # for mypy — _require_account guarantees this
         if nonce is None:
             nonce = self.get_nonce(self.account.address)
+        if deadline is None:
+            deadline = int(time.time()) + 3600
+
         typed_data = {
             "types": {
                 "EIP712Domain": [
@@ -511,6 +523,7 @@ class QTrustClient:
                     {"name": "supported", "type": "bool"},
                     {"name": "evidenceURI", "type": "string"},
                     {"name": "nonce", "type": "uint256"},
+                    {"name": "deadline", "type": "uint256"},
                 ],
             },
             "primaryType": "ProductAttestation",
@@ -522,6 +535,7 @@ class QTrustClient:
                 "supported": supported,
                 "evidenceURI": evidence_uri,
                 "nonce": nonce,
+                "deadline": deadline,
             },
         }
         signed = self.account.sign_typed_data(full_message=typed_data)
@@ -544,6 +558,7 @@ class QTrustClient:
         supported: bool,
         evidence_uri: str,
         nonce: int,
+        deadline: int,
         signature: str,
     ) -> str:
         """Submit a vendor-signed attestation (gas paid by the caller).
@@ -554,7 +569,9 @@ class QTrustClient:
         tx_hash: str = self._send_transaction(
             self.vendor_registry.functions.attestProductSigned(
                 product_id, version, algorithm, supported, evidence_uri,
-                nonce, bytes.fromhex(signature[2:] if signature.startswith("0x") else signature),
+                nonce,
+                deadline,
+                bytes.fromhex(signature[2:] if signature.startswith("0x") else signature),
             ),
             gas_limit=500_000,
         )["transactionHash"].hex()
@@ -660,6 +677,7 @@ class QTrustClient:
         evidence_hash: str,
         evidence_uri: str = "",
         nonce: int | None = None,
+        deadline: int | None = None,
     ) -> tuple[dict[str, Any], str]:
         """Sign a migration recording as EIP-712 typed data.
 
@@ -673,6 +691,9 @@ class QTrustClient:
                 self.account.address
             ).call()
             nonce = nonce_val
+        if deadline is None:
+            deadline = int(time.time()) + 3600
+
         typed_data = {
             "types": {
                 "EIP712Domain": [
@@ -689,6 +710,7 @@ class QTrustClient:
                     {"name": "evidenceHash", "type": "bytes32"},
                     {"name": "evidenceURI", "type": "string"},
                     {"name": "nonce", "type": "uint256"},
+                    {"name": "deadline", "type": "uint256"},
                 ],
             },
             "primaryType": "MigrationRecording",
@@ -701,6 +723,7 @@ class QTrustClient:
                 "evidenceHash": bytes.fromhex(evidence_hash[2:]),
                 "evidenceURI": evidence_uri,
                 "nonce": nonce,
+                "deadline": deadline,
             },
         }
         signed = self.account.sign_typed_data(full_message=typed_data)
@@ -716,6 +739,7 @@ class QTrustClient:
         evidence_hash: str,
         evidence_uri: str,
         nonce: int,
+        deadline: int,
         signature: str,
     ) -> str:
         """Submit a signed migration recording (gas paid by the caller).
@@ -731,6 +755,7 @@ class QTrustClient:
                 bytes.fromhex(evidence_hash[2:]),
                 evidence_uri,
                 nonce,
+                deadline,
                 bytes.fromhex(signature[2:] if signature.startswith("0x") else signature),
             ),
             gas_limit=500_000,

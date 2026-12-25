@@ -29,7 +29,7 @@ contract AuditRegistryTest is Test {
     bytes32 private constant _AUDIT_TYPEHASH =
         keccak256(
             "Audit(address orgDid,uint8 result,uint256 assetsReviewed,uint256 assetsMigrated,"
-            "bytes32 reportHash,string reportURI,uint256 nonce)"
+            "bytes32 reportHash,string reportURI,uint256 nonce,uint256 deadline)"
         );
 
     function _sign(
@@ -41,7 +41,8 @@ contract AuditRegistryTest is Test {
         uint256 assetsMigrated,
         bytes32 reportHash,
         string memory reportURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
             abi.encode(
@@ -52,7 +53,8 @@ contract AuditRegistryTest is Test {
                 assetsMigrated,
                 reportHash,
                 keccak256(abi.encodePacked(reportURI)),
-                nonce
+                nonce,
+                deadline
             )
         );
         bytes32 digest = keccak256(
@@ -185,11 +187,11 @@ contract AuditRegistryTest is Test {
         bytes memory sig = _sign(
             signerAuditor, auditorKey,
             org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0
-        );
+        , block.timestamp + 365 days);
 
         vm.prank(relayer);
         bytes32 auditId = registry.postAuditSigned(
-            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, sig
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, block.timestamp + 365 days,  sig
         );
 
         AuditRegistry.AuditAttestation memory att = registry.getAudit(auditId);
@@ -206,11 +208,11 @@ contract AuditRegistryTest is Test {
         bytes memory sig = _sign(
             signerAuditor, auditorKey,
             org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0
-        );
+        , block.timestamp + 365 days);
 
         vm.prank(relayer);
         registry.postAuditSigned(
-            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, sig
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, block.timestamp + 365 days,  sig
         );
 
         vm.prank(relayer);
@@ -218,7 +220,7 @@ contract AuditRegistryTest is Test {
             abi.encodeWithSelector(AuditRegistry.InvalidNonce.selector, signerAuditor, 0, 1)
         );
         registry.postAuditSigned(
-            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, sig
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, block.timestamp + 365 days,  sig
         );
     }
 
@@ -229,12 +231,12 @@ contract AuditRegistryTest is Test {
         bytes memory sig = _sign(
             outsider, outsiderSk,
             org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0
-        );
+        , block.timestamp + 365 days);
 
         vm.prank(relayer);
         vm.expectRevert(abi.encodeWithSelector(AuditRegistry.NotAuditor.selector, outsider));
         registry.postAuditSigned(
-            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, sig
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, block.timestamp + 365 days,  sig
         );
         assertEq(registry.nonces(outsider), 0, "nonce must not advance on rejection");
     }
@@ -243,7 +245,7 @@ contract AuditRegistryTest is Test {
         bytes memory sig = _sign(
             signerAuditor, auditorKey,
             org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0
-        );
+        , block.timestamp + 365 days);
         // Flip the v byte, not r: a tampered r can still recover a garbage but
         // valid ecrecover address, which then reverts NotAuditor instead of
         // ECDSAInvalidSignature — a probabilistic failure. Tampering v makes
@@ -253,7 +255,7 @@ contract AuditRegistryTest is Test {
         vm.prank(relayer);
         vm.expectRevert(ECDSA.ECDSAInvalidSignature.selector);
         registry.postAuditSigned(
-            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, sig
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, block.timestamp + 365 days,  sig
         );
     }
 
@@ -261,14 +263,14 @@ contract AuditRegistryTest is Test {
         bytes memory sig = _sign(
             signerAuditor, auditorKey,
             org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 5
-        );
+        , block.timestamp + 365 days);
 
         vm.prank(relayer);
         vm.expectRevert(
             abi.encodeWithSelector(AuditRegistry.InvalidNonce.selector, signerAuditor, 5, 0)
         );
         registry.postAuditSigned(
-            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 5, sig
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 5, block.timestamp + 365 days,  sig
         );
     }
 
@@ -278,12 +280,12 @@ contract AuditRegistryTest is Test {
         bytes memory sig = _sign(
             signerAuditor, auditorKey,
             org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0
-        );
+        , block.timestamp + 365 days);
 
         vm.prank(relayer);
         vm.expectRevert();
         registry.postAuditSigned(
-            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, sig
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, block.timestamp + 365 days,  sig
         );
     }
 
@@ -297,10 +299,10 @@ contract AuditRegistryTest is Test {
         bytes memory sig = _sign(
             signerAuditor, auditorKey,
             org, AuditRegistry.AuditResult.Conditional, 5, 1, keccak256("fork-report"), "", 0
-        );
+        , block.timestamp + 365 days);
         vm.prank(relayer);
         bytes32 auditId = registry.postAuditSigned(
-            org, AuditRegistry.AuditResult.Conditional, 5, 1, keccak256("fork-report"), "", 0, sig
+            org, AuditRegistry.AuditResult.Conditional, 5, 1, keccak256("fork-report"), "", 0, block.timestamp + 365 days,  sig
         );
 
         assertTrue(auditId != bytes32(0), "signed attestation must verify on the forked chain");
@@ -314,5 +316,21 @@ contract AuditRegistryTest is Test {
             abi.encodeWithSelector(StringBounds.StringTooLong.selector, 513, 512)
         );
         registry.postAudit(org, AuditRegistry.AuditResult.Passed, 1, 0, keccak256("r"), longURI);
+    }
+
+    // QT-25: expired signature reverts with SignatureExpired specifically
+    // (InvalidNonce is the adjacent revert) and leaves the nonce untouched.
+    function test_RevertWhen_SignatureExpired() public {
+        vm.warp(1_000_000);
+        bytes memory sig = _sign(
+            signerAuditor, auditorKey,
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, 999_000
+        );
+        vm.prank(relayer);
+        vm.expectRevert(abi.encodeWithSelector(AuditRegistry.SignatureExpired.selector, 999_000));
+        registry.postAuditSigned(
+            org, AuditRegistry.AuditResult.Passed, 10, 1, keccak256("report"), "ipfs://QmReport", 0, 999_000, sig
+        );
+        assertEq(registry.nonces(signerAuditor), 0, "expired signature must not consume the nonce");
     }
 }

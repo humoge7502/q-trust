@@ -37,6 +37,8 @@ TRUST_INFRA_CONTRACTS = {
     # manifest binding/lifecycle API; bind it so operators/SDK can call
     # bindAssessmentManifest/getAssessmentStatus without forge-only paths.
     "ComplianceAttestation": "ComplianceAttestation",
+    # QT-20: backend anchors the evidence-chain head into EvidenceRegistry.
+    "EvidenceRegistry": "EvidenceRegistry",
 }
 
 ALL_CONTRACTS = {**CORE_REGISTRIES, **GOVERNANCE_CONTRACTS, **TRUST_INFRA_CONTRACTS}

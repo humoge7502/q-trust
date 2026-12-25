@@ -1,11 +1,12 @@
 import type { FastifyInstance } from "fastify";
-import { requireApiKey } from "../middleware/auth.js";
+import { requireApiKeyOrEnterprise, requireOptionalOrgScope } from "../middleware/auth.js";
 import { CHAIN } from "../config.js";
 import {
   relaySignedAttestation,
   relaySignedCBOMRegistration,
   relaySignedMigration,
   relaySignedAudit,
+  RelayValidationError,
   relayerAddress,
   getVendorNonce,
   getOrgNonce,
@@ -30,10 +31,13 @@ import {
  */
 export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/relay/attestation", {
-    // Audit H-3: requireApiKey on every relay POST — without it anyone can
-    // mint valid EIP-712 signatures for addresses they control and drain the
-    // relayer wallet (per-IP limits are trivially bypassed with a botnet).
-    preHandler: requireApiKey,
+    // Audit H-3 + D-13: requireApiKeyOrEnterprise (API key or enterprise JWT)
+    // on every relay POST — without it anyone can mint valid EIP-712
+    // signatures for addresses they control and drain the relayer wallet
+    // (per-IP limits are trivially bypassed with a botnet). The recovered
+    // signer's on-chain role remains the authorisation; a declared body
+    // orgDid must match an org-scoped credential's organisation.
+    preHandler: [requireApiKeyOrEnterprise, requireOptionalOrgScope],
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: RelayAttestationBodySchema,
@@ -48,6 +52,11 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       const result = await relaySignedAttestation(body);
       return { ...result, relayer: relayerAddress(), chain_id: CHAIN.id };
     } catch (err) {
+      // QT-13: typed client errors by instanceof; regex kept only as a
+      // fallback for legacy message-shaped errors (e.g. role asserts).
+      if (err instanceof RelayValidationError) {
+        return reply.status(400).send({ error: err.message });
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (/Nonce mismatch|signature verification|must be/.test(msg)) {
         return reply.status(400).send({ error: msg });
@@ -70,7 +79,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/relay/cbom", {
-    preHandler: requireApiKey, // Audit H-3
+    preHandler: [requireApiKeyOrEnterprise, requireOptionalOrgScope], // Audit H-3 + D-13
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: RelayCBOMBodySchema,
@@ -85,6 +94,9 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       const result = await relaySignedCBOMRegistration(body);
       return { ...result, relayer: relayerAddress(), chain_id: CHAIN.id };
     } catch (err) {
+      if (err instanceof RelayValidationError) {
+        return reply.status(400).send({ error: err.message });
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (/Nonce mismatch|signature verification|must be/.test(msg)) {
         return reply.status(400).send({ error: msg });
@@ -95,7 +107,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/relay/migration", {
-    preHandler: requireApiKey, // Audit H-3
+    preHandler: [requireApiKeyOrEnterprise, requireOptionalOrgScope], // Audit H-3 + D-13
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: RelayMigrationBodySchema,
@@ -110,6 +122,9 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       const result = await relaySignedMigration(body);
       return { ...result, relayer: relayerAddress(), chain_id: CHAIN.id };
     } catch (err) {
+      if (err instanceof RelayValidationError) {
+        return reply.status(400).send({ error: err.message });
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (/Nonce mismatch|signature verification|must be/.test(msg)) {
         return reply.status(400).send({ error: msg });
@@ -131,7 +146,9 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/relay/audit", {
-    preHandler: requireApiKey, // Audit H-3
+    // No org-scope guard here (D-13): body.orgDid is the *audited* org, not
+    // the caller's; the signer's AUDITOR_ROLE is the authorisation.
+    preHandler: requireApiKeyOrEnterprise, // Audit H-3 + D-13
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: RelayAuditBodySchema,
@@ -146,6 +163,9 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       const result = await relaySignedAudit(body as any);
       return { ...result, relayer: relayerAddress(), chain_id: CHAIN.id };
     } catch (err) {
+      if (err instanceof RelayValidationError) {
+        return reply.status(400).send({ error: err.message });
+      }
       const msg = err instanceof Error ? err.message : String(err);
       const clientError = /signature|Nonce|must be|invalid|address|reportHash/i.test(msg);
       if (clientError) return reply.status(400).send({ error: msg });

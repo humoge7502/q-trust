@@ -1,116 +1,260 @@
 ﻿import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 /**
- * Audit H-6 regression: the rpc-pool Proxy wraps every viem method in a
- * Promise â€” including watchEvent, which returns its unwatch function
- * synchronously. Before the fix, watchLive stored a Promise in `unwatchers`
- * and stopIndexer silently failed to unsubscribe. This test asserts that
- * after awaiting watchEvent, stopIndexer invokes the REAL unwatch function.
+ * QT-07/QT-08 poll-loop contract:
+ *  - logs from every stream are merged and applied in (block, logIndex)
+ *    chain order (attest → revoke → re-attest ends NOT revoked);
+ *  - a failed apply stops the batch and the cursor stays at the last good
+ *    block instead of skipping past the failure;
+ *  - upserts carry the (block_number, log_index) order guard and
+ *    placeholder-fill expressions;
+ *  - leader election: without the advisory lock this replica does not index;
+ *  - start/stop are idempotent and a transient startup failure permits retry.
  */
+const hoisted = vi.hoisted(() => ({
+  calls: [] as { sql: string; params: unknown[] }[],
+  lockGranted: true,
+  cursor: "100",
+  cursorStored: true,
+  failOnBlock: -1,
+  head: 105n,
+  getLogsThrows: false,
+  logsByEvent: {} as Record<string, unknown[]>,
+}));
+
 vi.mock("pg", () => {
-  const query = vi.fn().mockResolvedValue({ rows: [], rowCount: 0 });
+  const query = vi.fn(async (sql: string, params?: unknown[]) => {
+    const text = String(sql);
+    const recordedParams = (params ?? []) as unknown[];
+    hoisted.calls.push({ sql: text, params: recordedParams });
+    if (text.includes("pg_try_advisory_lock")) {
+      return { rows: [{ locked: hoisted.lockGranted }], rowCount: 1 };
+    }
+    if (text.includes("MIN(block)")) {
+      return {
+        rows: [{ min_block: hoisted.cursor, n: hoisted.cursorStored ? 1 : 0 }],
+        rowCount: 1,
+      };
+    }
+    if (
+      text.includes("INSERT INTO attestations") &&
+      hoisted.failOnBlock >= 0 &&
+      String(recordedParams[recordedParams.length - 2]) === String(hoisted.failOnBlock)
+    ) {
+      throw new Error("pg boom");
+    }
+    return { rows: [], rowCount: 0 };
+  });
   class Pool {
-    connect = vi.fn().mockResolvedValue({
-      query,
-      release: vi.fn(),
-    });
+    connect = vi.fn().mockResolvedValue({ query, release: vi.fn() });
     query = query;
     end = vi.fn().mockResolvedValue(undefined);
-    // The real pg.Pool is an EventEmitter; indexer.ts registers an
-    // `pool?.on("error", ...)` idle-client handler at module load. The mock
-    // must expose `.on`/`.removeListener` or module init throws.
     on = vi.fn();
     removeListener = vi.fn();
   }
   return { default: { Pool } };
 });
 
-const unwatch = vi.fn();
-const watchEvent = vi.fn().mockImplementation(() => unwatch);
-
 vi.mock("../src/services/rpc-pool.js", () => ({
   getPublicClient: () => ({
-    watchEvent,
-    getBlockNumber: vi.fn().mockResolvedValue(1000n),
-    getLogs: vi.fn().mockResolvedValue([]),
-    getBlock: vi.fn().mockRejectedValue(new Error("no rpc")),
+    getBlockNumber: vi.fn(async () => hoisted.head),
+    getLogs: vi.fn(async ({ event }: { event: { name: string } }) => {
+      if (hoisted.getLogsThrows) throw new Error("rpc down");
+      return hoisted.logsByEvent[event.name] ?? [];
+    }),
+    getBlock: vi.fn(async () => ({ hash: "0xcanonical" })),
+    watchEvent: vi.fn(),
   }),
   getWalletClient: vi.fn(),
 }));
 
+vi.mock("../src/services/webhook.js", () => ({
+  fanOut: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock("../src/lib/abis.js", async (importOriginal) => {
   const orig = await importOriginal<Record<string, unknown>>();
-  // Real ABIs keep parseAbiItem-compatible event fragments available.
   return orig;
 });
 
-describe("indexer graceful shutdown", () => {
+function log(block: number, logIndex: number, args: Record<string, unknown>) {
+  return {
+    blockNumber: BigInt(block),
+    logIndex,
+    transactionHash: `0xtx${block}-${logIndex}`,
+    blockHash: `0xhash${block}`,
+    args,
+  };
+}
+
+describe("indexer poll loop (QT-07/QT-08)", () => {
   const originalEnv = process.env;
+  let indexer: typeof import("../src/services/indexer.js") | undefined;
 
   beforeEach(() => {
     process.env = { ...originalEnv };
     process.env.QTRUST_PG_URL = "postgres://test";
-    process.env.QTRUST_ASSET_REGISTRY_ADDRESS =
-      "0x1111111111111111111111111111111111111111";
-    process.env.QTRUST_VENDOR_REGISTRY_ADDRESS =
-      "0x2222222222222222222222222222222222222222";
-    process.env.QTRUST_MIGRATION_REGISTRY_ADDRESS =
-      "0x3333333333333333333333333333333333333333";
-    process.env.QTRUST_AUDIT_REGISTRY_ADDRESS =
-      "0x4444444444444444444444444444444444444444";
-    process.env.QTRUST_INDEXER_FROM_BLOCK = "0";
-    unwatch.mockClear();
-    watchEvent.mockClear();
-    watchEvent.mockImplementation(() => unwatch);
+    process.env.QTRUST_ASSET_REGISTRY_ADDRESS = "0x1111111111111111111111111111111111111111";
+    process.env.QTRUST_VENDOR_REGISTRY_ADDRESS = "0x2222222222222222222222222222222222222222";
+    process.env.QTRUST_MIGRATION_REGISTRY_ADDRESS = "0x3333333333333333333333333333333333333333";
+    process.env.QTRUST_AUDIT_REGISTRY_ADDRESS = "0x4444444444444444444444444444444444444444";
+    process.env.QTRUST_INDEXER_FROM_BLOCK = "100";
+    process.env.QTRUST_INDEXER_POLL_MS = "1000";
+    hoisted.calls.length = 0;
+    hoisted.lockGranted = true;
+    hoisted.cursor = "100";
+    hoisted.cursorStored = true;
+    hoisted.failOnBlock = -1;
+    hoisted.head = 105n;
+    hoisted.getLogsThrows = false;
+    hoisted.logsByEvent = {};
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    try {
+      indexer?.stopIndexer();
+    } catch {
+      // not started in this test
+    }
     process.env = originalEnv;
     vi.resetModules();
   });
 
-  it("stopIndexer awaits the pooled watchEvent and calls the real unwatch", async () => {
-    const indexer = await import("../src/services/indexer.js");
-
+  async function start() {
+    indexer = await import("../src/services/indexer.js");
     await indexer.startIndexer();
+    return indexer;
+  }
 
-    // watchEvent must have been awaited per event spec (7 specs).
-    expect(watchEvent).toHaveBeenCalledTimes(8);
-    // The stored value must be a FUNCTION (the actual unwatch), not a Promise.
-    expect(unwatch).not.toHaveBeenCalled();
+  function attestationBlocks(): string[] {
+    // Block number is the second-to-last param in every emitter shape
+    // ([...fields, txHash, blockNumber, logIndex]).
+    return hoisted.calls
+      .filter((c) => c.sql.includes("INSERT INTO attestations"))
+      .map((c) => String(c.params[c.params.length - 2]));
+  }
 
-    indexer.stopIndexer();
+  it("applies merged logs in chain order across streams", async () => {
+    hoisted.logsByEvent = {
+      CBOMRegistered: [
+        log(100, 1, {
+          assetId: "0xasset1",
+          orgDid: "0xorg1",
+          cbomHash: "0xhash",
+          metadataURI: "",
+          timestamp: 1700000000,
+        }),
+      ],
+      ProductAttested: [
+        log(100, 5, {
+          attestationId: "0xatt1",
+          vendorDid: "0xv",
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000000,
+        }),
+        log(104, 2, {
+          attestationId: "0xatt1",
+          vendorDid: "0xv",
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000100,
+        }),
+      ],
+      AttestationRevoked: [log(102, 0, { attestationId: "0xatt1", timestamp: 1700000050 })],
+    };
+    const idx = await start();
 
-    expect(unwatch).toHaveBeenCalledTimes(8);
+    expect(attestationBlocks()).toEqual(["100", "102", "104"]);
+    const assetInsert = hoisted.calls.find((c) => c.sql.includes("INSERT INTO assets"));
+    const attInsert = hoisted.calls.find((c) => c.sql.includes("INSERT INTO attestations"));
+    expect(hoisted.calls.indexOf(assetInsert!)).toBeLessThan(hoisted.calls.indexOf(attInsert!));
+    // Order guard + placeholder fill are part of the upsert SQL (QT-07).
+    expect(attInsert!.sql).toContain(
+      "WHERE (EXCLUDED.block_number, EXCLUDED.log_index) > (attestations.block_number, attestations.log_index)",
+    );
+    expect(attInsert!.sql).toContain("COALESCE(NULLIF(attestations.vendor_did,''), EXCLUDED.vendor_did)");
+    expect(assetInsert!.sql).toContain("COALESCE(NULLIF(assets.org_did,''), EXCLUDED.org_did)");
+    // Cursor advanced past head (105) after the fully-applied chunk.
+    const cursorWrites = hoisted.calls.filter((c) => c.sql.includes("INSERT INTO indexer_state"));
+    expect(String(cursorWrites[cursorWrites.length - 1].params[1])).toBe("106");
+    expect(idx.getIndexerStatus()).toMatchObject({ running: true, leader: true, lagBlocks: 0 });
   });
 
-  it("startIndexer is idempotent and does not double-subscribe", async () => {
-    const indexer = await import("../src/services/indexer.js");
-    await indexer.startIndexer();
-    await indexer.startIndexer();
-    expect(watchEvent).toHaveBeenCalledTimes(8);
-    indexer.stopIndexer();
-    expect(unwatch).toHaveBeenCalledTimes(8);
+  it("stops the batch on apply failure and keeps the cursor at the last good block", async () => {
+    process.env.QTRUST_INDEXER_POLL_MS = "60000"; // freeze background loop after initial pass
+    hoisted.failOnBlock = 102;
+    hoisted.logsByEvent = {
+      ProductAttested: [
+        log(100, 0, {
+          attestationId: "0xatt1",
+          vendorDid: "0xv",
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000000,
+        }),
+      ],
+      AttestationRevoked: [log(102, 0, { attestationId: "0xatt1", timestamp: 1700000050 })],
+    };
+    const idx = await start();
+
+    expect(attestationBlocks()).toEqual(["100", "102"]); // 102 attempted, failed
+    const cursorWrites = hoisted.calls.filter((c) => c.sql.includes("INSERT INTO indexer_state"));
+    // No cursor write may advance past the failed block (102): the stored
+    // cursor was already 100 (last good block), so either no write or a
+    // write of exactly "100" is correct.
+    for (const w of cursorWrites) {
+      expect(Number(w.params[1])).toBeLessThanOrEqual(100);
+    }
+    expect(idx.getIndexerStatus().lagBlocks).toBe(5);
   });
 
-  it("cleans up partial startup and permits retry after a transient failure", async () => {
-    const indexer = await import("../src/services/indexer.js");
-    let calls = 0;
-    watchEvent.mockImplementation(() => {
-      calls += 1;
-      if (calls === 3) throw new Error("temporary RPC outage");
-      return unwatch;
-    });
+  it("does not index when another replica holds the leader lock", async () => {
+    hoisted.lockGranted = false;
+    const idx = await start();
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO attestations"))).toBe(false);
+    expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+  });
 
-    await indexer.startIndexer();
-    expect(watchEvent).toHaveBeenCalledTimes(3);
-    expect(unwatch).toHaveBeenCalledTimes(2);
+  it("is idempotent, and a transient startup failure permits retry", async () => {
+    hoisted.getLogsThrows = true;
+    const idx = await start();
+    expect(idx.getIndexerStatus().running).toBe(false);
 
-    watchEvent.mockImplementation(() => unwatch);
-    await indexer.startIndexer();
-    expect(watchEvent).toHaveBeenCalledTimes(11);
-    expect(unwatch).toHaveBeenCalledTimes(2);
-    indexer.stopIndexer();
-    expect(unwatch).toHaveBeenCalledTimes(10);
+    hoisted.getLogsThrows = false;
+    await idx.startIndexer();
+    expect(idx.getIndexerStatus().running).toBe(true);
+    const callsAfterStart = hoisted.calls.filter((c) => c.sql.includes("INSERT INTO indexer_state")).length;
+    await idx.startIndexer(); // idempotent: no second initial pass
+    const callsAfterSecond = hoisted.calls.filter((c) => c.sql.includes("INSERT INTO indexer_state")).length;
+    expect(callsAfterSecond).toBe(callsAfterStart);
+
+    idx.stopIndexer();
+    expect(idx.getIndexerStatus().running).toBe(false);
+  });
+
+  it("sortLogsByChainOrder sorts by (blockNumber, logIndex)", async () => {
+    const idx = await import("../src/services/indexer.js");
+    const sorted = idx.sortLogsByChainOrder([
+      { blockNumber: 5n, logIndex: 1 },
+      { blockNumber: 3n, logIndex: 9 },
+      { blockNumber: 5n, logIndex: 0 },
+      { blockNumber: null, logIndex: 0 },
+    ]);
+    expect(sorted.map((l) => [l.blockNumber?.toString() ?? null, l.logIndex])).toEqual([
+      [null, 0],
+      ["3", 9],
+      ["5", 0],
+      ["5", 1],
+    ]);
   });
 });

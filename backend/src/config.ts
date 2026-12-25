@@ -4,11 +4,29 @@
  * Reads RPC URL, chain, and contract addresses from environment variables.
  * Validates configuration at startup to fail fast on misconfiguration.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createPublicClient, http, type Address, type Chain } from "viem";
 import { baseSepolia, base } from "viem/chains";
 import * as dotenv from "dotenv";
 
 dotenv.config({ quiet: true });
+
+/**
+ * Backend package version (QT-15: health endpoints must report the real
+ * version, not a stale literal). Read from backend/package.json in both the
+ * tsx (src/) and built (dist/) layouts; falls back to QTRUST_VERSION.
+ */
+export const PACKAGE_VERSION: string = (() => {
+  try {
+    const raw = readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8");
+    const version = (JSON.parse(raw) as { version?: unknown }).version;
+    if (typeof version === "string" && version) return version;
+  } catch {
+    // fall through to env/default below
+  }
+  return process.env.QTRUST_VERSION ?? "0.0.0";
+})();
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -73,7 +91,22 @@ export const CONTRACTS = {
   policyCommitment: (optionalEnv("QTRUST_POLICY_COMMITMENT_ADDRESS", "0x0")) as Address,
   schemaRegistry: (optionalEnv("QTRUST_SCHEMA_REGISTRY_ADDRESS", "0x0")) as Address,
   trustAnchorRegistry: (optionalEnv("QTRUST_TRUST_ANCHOR_REGISTRY_ADDRESS", "0x0")) as Address,
+  evidenceRegistry: (optionalEnv("QTRUST_EVIDENCE_REGISTRY_ADDRESS", "0x0")) as Address,
 } as const;
+
+/**
+ * Full protocol contract set (QT-15): the 8 app-wired registries above plus
+ * the deployed contracts the backend does not call directly —
+ * ComplianceAttestation, EvidenceRegistry, and QTrustGovernance
+ * (contracts/src/*.sol, 11 files). Single source for the count reported by
+ * /v1/trust-ledger; update when a contract is added/retired.
+ */
+export const PROTOCOL_CONTRACTS: readonly string[] = [
+  ...Object.keys(CONTRACTS),
+  "complianceAttestation",
+  "qTrustGovernance",
+];
+export const PROTOCOL_CONTRACT_COUNT: number = PROTOCOL_CONTRACTS.length;
 
 /** Treat both the shorthand and full 20-byte zero address as unset. */
 export function isZeroAddress(address: string): boolean {
@@ -111,14 +144,10 @@ export function isValidBytes32(id: string): boolean {
   return /^0x[0-9a-fA-F]{64}$/.test(id);
 }
 
-/** Admin API keys (comma-separated) for the write API. */
-export const API_KEYS: string[] = optionalEnv("QTRUST_API_KEYS", "")
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean);
-
-/** Whether API key gating is enforced. Fail-closed in production. */
-export const API_KEY_REQUIRED = IS_PRODUCTION || API_KEYS.length > 0;
+// QT-17: QTRUST_API_KEYS parsing and the fail-closed policy live in
+// middleware/auth.ts (configuredApiKeys/requireApiKey, read per request so
+// rotation applies without restart). The former API_KEYS/API_KEY_REQUIRED
+// exports here were dead — nothing imported them — and are deleted.
 
 /**
  * Operator session lifetime in seconds (sliding window — refreshed on every

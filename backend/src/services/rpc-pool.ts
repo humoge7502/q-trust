@@ -125,6 +125,21 @@ const SYNC_PASSTHROUGH_METHODS = new Set([
   "watchContractEvent",
 ]);
 
+/**
+ * QT-03: methods that submit a transaction. withFailover retries on
+ * transport/timeout errors, which is safe only for reads — retrying a
+ * `writeContract`/`sendTransaction` after a timeout can double-broadcast
+ * (the first send may already be in the mempool). Write methods therefore
+ * go to the active endpoint WITHOUT failover retry and surface the error
+ * to the caller (the relayer queue then serializes the next attempt).
+ */
+const WRITE_METHODS = new Set([
+  "writeContract",
+  "sendTransaction",
+  "sendRawTransaction",
+  "deployContract",
+]);
+
 function pooledClient<C extends object>(clientForUrl: (url: string) => C): C {
   return new Proxy({} as C, {
     get(_target, prop: string | symbol) {
@@ -140,6 +155,14 @@ function pooledClient<C extends object>(clientForUrl: (url: string) => C): C {
       // subscription methods so the unwatch handle is returned directly.
       if (typeof prop === "string" && SYNC_PASSTHROUGH_METHODS.has(prop)) {
         return (...args: unknown[]) => (value as (...a: unknown[]) => unknown)(...args);
+      }
+      if (typeof prop === "string" && WRITE_METHODS.has(prop)) {
+        return (...args: unknown[]) => {
+          const endpoint = endpoints.find((e) => e.downUntil <= Date.now()) ?? endpoints[0];
+          const client = clientForUrl(endpoint.url);
+          const fn = Reflect.get(client as object, prop, client) as (...fnArgs: unknown[]) => unknown;
+          return Promise.resolve(fn(...args));
+        };
       }
       return (...args: unknown[]) =>
         withFailover(async (url: string) => {

@@ -20,6 +20,7 @@
 
 import type { Address } from "viem";
 import { formatEther } from "viem";
+import { getSharedRedis, isSharedRedisReady } from "./shared-redis.js";
 
 export interface RelayerFinancialConfig {
   /** Minimum relayer balance in ETH below which broadcasting stops. */
@@ -38,7 +39,59 @@ export interface RelayerFinancialSnapshot {
   config: RelayerFinancialConfig;
 }
 
-type SpendEntry = { gasWei: bigint; baseFeePerGasGwei: number; timestamp: number };
+export type SpendEntry = { gasWei: bigint; baseFeePerGasGwei: number; timestamp: number };
+
+/**
+ * QT-03: durable spend ledger. The old guard kept spend in process memory,
+ * so a restart or a second replica reset the daily cap and allowed budget
+ * overrun. When shared Redis is configured, entries persist in a bounded
+ * list (24h window) shared across instances; the in-memory array remains
+ * the fallback for local dev.
+ */
+export interface RelayerSpendPersistence {
+  load(): Promise<SpendEntry[]>;
+  append(entry: SpendEntry): Promise<void>;
+}
+
+const SPEND_REDIS_KEY = "qtrust:relayer:spend";
+
+export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
+  const redis = getSharedRedis();
+  if (!redis) return null;
+  return {
+    async load(): Promise<SpendEntry[]> {
+      if (!isSharedRedisReady(redis)) return [];
+      const raw = await redis.lrange(SPEND_REDIS_KEY, 0, 999);
+      const out: SpendEntry[] = [];
+      for (const item of raw) {
+        try {
+          const p = JSON.parse(item) as { gasWei?: string; baseFeePerGasGwei?: number; timestamp?: number };
+          if (typeof p.gasWei === "string" && typeof p.timestamp === "number") {
+            out.push({
+              gasWei: BigInt(p.gasWei),
+              baseFeePerGasGwei: typeof p.baseFeePerGasGwei === "number" ? p.baseFeePerGasGwei : 0,
+              timestamp: p.timestamp,
+            });
+          }
+        } catch {
+          // skip corrupt entries
+        }
+      }
+      return out;
+    },
+    async append(entry: SpendEntry): Promise<void> {
+      if (!isSharedRedisReady(redis)) return;
+      const payload = JSON.stringify({
+        gasWei: entry.gasWei.toString(),
+        baseFeePerGasGwei: entry.baseFeePerGasGwei,
+        timestamp: entry.timestamp,
+      });
+      await redis.lpush(SPEND_REDIS_KEY, payload);
+      await redis.ltrim(SPEND_REDIS_KEY, 0, 999);
+      await redis.expire(SPEND_REDIS_KEY, 48 * 60 * 60);
+    },
+  };
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GWEI = 10n ** 9n;
@@ -64,15 +117,73 @@ export function relayerFinancialConfigFromEnv(
 export class RelayerGuard {
   private readonly spend: SpendEntry[] = [];
   private readonly config: RelayerFinancialConfig;
+  private readonly persistence: RelayerSpendPersistence | null;
 
-  constructor(config: RelayerFinancialConfig) {
+  constructor(config: RelayerFinancialConfig, persistence: RelayerSpendPersistence | null = null) {
     this.config = config;
+    this.persistence = persistence;
   }
 
   /** Record gas actually spent for a mined transaction. */
   recordSpend(gasUsedWei: bigint, baseFeePerGasGwei: number, timestamp = Date.now()): void {
     this.prune(timestamp);
     this.spend.push({ gasWei: gasUsedWei, baseFeePerGasGwei, timestamp });
+  }
+
+  /** QT-03: record spend durably (shared Redis) as well as in memory. */
+  async recordSpendDurable(
+    gasUsedWei: bigint,
+    baseFeePerGasGwei: number,
+    timestamp = Date.now(),
+  ): Promise<void> {
+    this.recordSpend(gasUsedWei, baseFeePerGasGwei, timestamp);
+    if (!this.persistence) return;
+    try {
+      await this.persistence.append({ gasWei: gasUsedWei, baseFeePerGasGwei, timestamp });
+    } catch {
+      // Memory record already registered; a persistence outage must not
+      // hide the spend locally.
+    }
+  }
+
+  /** Merge durable spend records from other replicas/restarts (QT-03). */
+  async hydrateSpend(timestamp = Date.now()): Promise<void> {
+    if (!this.persistence) return;
+    let remote: SpendEntry[] = [];
+    try {
+      remote = await this.persistence.load();
+    } catch {
+      return;
+    }
+    const known = new Set(
+      this.spend.map((e) => `${e.timestamp}:${e.gasWei.toString()}`),
+    );
+    for (const entry of remote) {
+      if (timestamp - entry.timestamp > DAY_MS) continue;
+      const key = `${entry.timestamp}:${entry.gasWei.toString()}`;
+      if (!known.has(key)) {
+        this.spend.push(entry);
+        known.add(key);
+      }
+    }
+    this.spend.sort((a, b) => a.timestamp - b.timestamp);
+    this.prune(timestamp);
+  }
+
+  /** Estimated per-transaction gas hold (QT-03): reserved before broadcast. */
+  private reservedWei = 0n;
+
+  reserveSpend(estimatedWei: bigint): void {
+    this.reservedWei += estimatedWei;
+  }
+
+  releaseReservation(estimatedWei: bigint): void {
+    this.reservedWei = this.reservedWei > estimatedWei ? this.reservedWei - estimatedWei : 0n;
+  }
+
+  /** Current in-flight reservation in wei (test/diagnostics). */
+  reservedSpendWei(): bigint {
+    return this.reservedWei;
   }
 
   /** Gas spent (ETH) over the trailing 24 h. */
@@ -115,7 +226,10 @@ export class RelayerGuard {
     }
 
     if (this.config.dailySpendCapEth !== null) {
-      const spent = this.spendLast24h();
+      // QT-03: hydrate durable spend before checking so a restart or a
+      // second replica cannot reset the cap; count in-flight reservations.
+      await this.hydrateSpend();
+      const spent = this.spendLast24h() + Number(this.reservedWei) / Number(ETH);
       if (spent >= this.config.dailySpendCapEth) {
         throw new Error(
           `Relayer guard: daily gas spend ${spent.toFixed(6)} ETH reached the ` +

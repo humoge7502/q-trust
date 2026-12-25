@@ -24,11 +24,12 @@ import sys
 import time
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from _paths import REPO_ROOT, datasets_dir
+
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-DATASETS = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets")
+DATASETS = datasets_dir()
 CORPUS_V3 = DATASETS / "code_corpus_v3.json"
 CORPUS_V4 = DATASETS / "code_corpus_v4.json"
 CHECKPOINT = REPO_ROOT / "qtrust_ai" / "artifacts" / "crypto_codebert_v4"

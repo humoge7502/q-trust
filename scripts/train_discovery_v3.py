@@ -21,13 +21,13 @@ import argparse
 import json
 import sys
 import time
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from _paths import REPO_ROOT, dataset_path, display_path
+
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-CORPUS_V3 = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets\code_corpus_v3.json")
+CORPUS_V3 = dataset_path("code_corpus_v3.json")
 REPORT = REPO_ROOT / "qtrust_ai" / "artifacts" / "training_report_v3.json"
 CKPT = REPO_ROOT / "qtrust_ai" / "artifacts" / "crypto_codebert_v3"
 
@@ -133,8 +133,12 @@ def main() -> None:
             "eval_repos": len(eval_sources),
             "repo_disjoint": True,
         },
-        "fine_tune": {**ft, "max_len": args.max_len,
-                      "batch_size": args.batch_size},
+        "fine_tune": {
+            **ft,
+            **({"saved_to": display_path(ft["saved_to"])} if ft.get("saved_to") else {}),
+            "max_len": args.max_len,
+            "batch_size": args.batch_size,
+        },
         "eval": res,
         "calibration": calib_block,
         "device": "cpu",

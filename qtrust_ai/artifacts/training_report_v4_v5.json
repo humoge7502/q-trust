@@ -46,7 +46,7 @@
     "train_accuracy": 0.9445,
     "final_loss": 0.1299,
     "gpus_visible": 1,
-    "saved_to": "C:\\Users\\Devesh tiwari\\q-trust-projects\\q-trust\\qtrust_ai\\artifacts\\crypto_codebert_v4_v5",
+    "saved_to": "qtrust_ai/artifacts/crypto_codebert_v4_v5",
     "max_len": 256
   },
   "eval_pinned": {

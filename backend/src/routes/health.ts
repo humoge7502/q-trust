@@ -1,8 +1,73 @@
 import type { FastifyInstance } from "fastify";
-import { CHAIN_ID } from "../config.js";
-import { relayerAddress } from "../services/attestation.js";
+import { CHAIN_ID, PACKAGE_VERSION, PG_URL, publicClient } from "../config.js";
+import { relayerAddress, relayerConfigured } from "../services/attestation.js";
+import { getIndexerStatus, pool } from "../services/indexer.js";
+import { configuredSharedRedisUrl, getSharedRedis } from "../services/shared-redis.js";
 
-export async function registerHealthRoutes(app: FastifyInstance): Promise<void> {
+/**
+ * Liveness (`/health`, must stay dependency-free) vs readiness (`/ready`,
+ * QT-16). The Docker HEALTHCHECK now targets /ready so an orchestrator
+ * reports unhealthy when a CONFIGURED dependency (Postgres/Redis/RPC/
+ * indexer) is actually down — not merely when the process answers HTTP.
+ * Unconfigured optional dependencies report "not_configured"/"disabled"
+ * and do not gate readiness; the relayer gates only in production, where
+ * write routes are part of the advertised service.
+ */
+
+export type DepStatus = "ok" | "down" | "not_configured" | "disabled";
+
+export interface ReadinessDeps {
+  checkPostgres: () => Promise<DepStatus>;
+  checkRedis: () => Promise<DepStatus>;
+  checkRpc: () => Promise<number | null>;
+  indexerStatus: () => { running: boolean; lagBlocks: number | null };
+  relayerConfigured: () => boolean;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([
+      promise.catch(() => null),
+      timeout,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+const defaultDeps: ReadinessDeps = {
+  async checkPostgres() {
+    if (!pool) return "not_configured";
+    const res = await withTimeout(pool.query("SELECT 1"), 2000);
+    return res ? "ok" : "down";
+  },
+  async checkRedis() {
+    if (!configuredSharedRedisUrl()) return "not_configured";
+    const client = getSharedRedis();
+    if (!client) return "down";
+    const pong = await withTimeout(client.ping(), 2000);
+    return pong === "PONG" ? "ok" : "down";
+  },
+  async checkRpc() {
+    return withTimeout(publicClient.getChainId(), 3000);
+  },
+  indexerStatus: () => getIndexerStatus(),
+  relayerConfigured: () => relayerConfigured(),
+};
+
+function indexerMaxLagBlocks(): number {
+  const raw = Number(process.env.QTRUST_INDEXER_MAX_LAG_BLOCKS);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 500;
+}
+
+export async function registerHealthRoutes(
+  app: FastifyInstance,
+  deps: ReadinessDeps = defaultDeps,
+): Promise<void> {
   app.get("/health", async () => {
     // Liveness must remain useful before signing credentials are configured.
     // Transaction routes still fail closed on first use; exposing a null
@@ -13,6 +78,58 @@ export async function registerHealthRoutes(app: FastifyInstance): Promise<void> 
     } catch {
       // Deliberately omit credential details from health responses.
     }
-    return { status: "ok", chain_id: CHAIN_ID, relayer };
+    return { status: "ok", version: PACKAGE_VERSION, chain_id: CHAIN_ID, relayer };
   });
+
+  const readyHandler = async (_request: unknown, reply: { code: (n: number) => { send: (b: unknown) => unknown } }) => {
+    const [postgres, redis, rpcChainId] = await Promise.all([
+      deps.checkPostgres().catch(() => "down" as DepStatus),
+      deps.checkRedis().catch(() => "down" as DepStatus),
+      deps.checkRpc().catch(() => null),
+    ]);
+    const indexer = deps.indexerStatus();
+    const maxLag = indexerMaxLagBlocks();
+    const indexerStatus: DepStatus =
+      !indexer.running
+        ? "disabled"
+        : indexer.lagBlocks !== null && indexer.lagBlocks > maxLag
+          ? "down"
+          : "ok";
+    const relayerOk = deps.relayerConfigured();
+    const relayerStatus: DepStatus = relayerOk ? "ok" : "not_configured";
+
+    const checks = {
+      postgres: { status: postgres },
+      redis: { status: redis },
+      rpc: {
+        status: rpcChainId === CHAIN_ID ? "ok" : "down",
+        chain_id: rpcChainId,
+        expected_chain_id: CHAIN_ID,
+      },
+      indexer: { status: indexerStatus, lag_blocks: indexer.lagBlocks },
+      relayer: { status: relayerStatus },
+    };
+
+    const isProduction = process.env.NODE_ENV === "production";
+    const ready =
+      postgres !== "down" &&
+      redis !== "down" &&
+      rpcChainId === CHAIN_ID &&
+      indexerStatus !== "down" &&
+      (!isProduction || relayerOk) &&
+      // PG_URL set but indexer pool missing would be a wiring bug; the
+      // postgres check above already covers reachability when configured.
+      (!PG_URL || postgres === "ok");
+
+    const body = {
+      status: ready ? "ready" : "not_ready",
+      version: PACKAGE_VERSION,
+      chain_id: CHAIN_ID,
+      checks,
+    };
+    return reply.code(ready ? 200 : 503).send(body);
+  };
+
+  app.get("/ready", readyHandler);
+  app.get("/v1/ready", readyHandler);
 }

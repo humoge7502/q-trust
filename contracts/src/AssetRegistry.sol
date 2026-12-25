@@ -8,6 +8,7 @@ import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "./lib/StringBounds.sol";
+import "./lib/EIP712Domain.sol";
 import {IPausable} from "./interfaces/IPausable.sol";
 
 /// @title AssetRegistry — registers Cryptographic Bills of Materials (CBOMs)
@@ -29,6 +30,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     error AssetAlreadyRetired(bytes32 assetId);
     error InvalidSignature();
     error InvalidNonce(address signer, uint256 provided, uint256 expected);
+    error SignatureExpired(uint256 deadline);
 
     event CBOMRegistered(
         bytes32 indexed assetId,
@@ -65,10 +67,17 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
 
     bytes32 public constant REGISTRAR_ROLE = keccak256("REGISTRAR_ROLE");
 
+
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
     // ==================== EIP-712 (gasless CBOM registration) ====================
     bytes32 private constant _CBOM_REGISTRATION_TYPEHASH =
         keccak256(
-            "CBOMRegistration(bytes32 cbomHash,string metadataURI,uint256 nonce)"
+            "CBOMRegistration(bytes32 cbomHash,string metadataURI,uint256 nonce,uint256 deadline)"
         );
 
     bytes32 private constant _DOMAIN_TYPEHASH =
@@ -89,16 +98,15 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(REGISTRAR_ROLE, msg.sender);
         _cachedChainId = block.chainid;
-        _domainSeparator = keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustAssetRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        _domainSeparator = EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustAssetRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -111,14 +119,12 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
 
     /// @dev Build the domain separator for the currently executing chain.
     function _buildDomainSeparator() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                _DOMAIN_TYPEHASH,
-                keccak256("QTrustAssetRegistry"),
-                EIP712_VERSION_HASH,
-                block.chainid,
-                address(this)
-            )
+        return EIP712Domain.hashDomain(
+            _DOMAIN_TYPEHASH,
+            "QTrustAssetRegistry",
+            EIP712_VERSION_HASH,
+            block.chainid,
+            address(this)
         );
     }
 
@@ -139,7 +145,8 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     function hashTypedCBOMRegistration(
         bytes32 cbomHash,
         string calldata metadataURI,
-        uint256 nonce
+        uint256 nonce,
+        uint256 deadline
     ) public view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
@@ -150,7 +157,8 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
                         _CBOM_REGISTRATION_TYPEHASH,
                         cbomHash,
                         keccak256(abi.encodePacked(metadataURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -164,16 +172,21 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32 cbomHash,
         string calldata metadataURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) external nonReentrant whenNotPaused returns (bytes32 assetId) {
-        address signer = _recoverCBOMSigner(cbomHash, metadataURI, nonce, signature);
-        if (signer == address(0)) revert InvalidSignature();
+        address signer = _recoverCBOMSigner(cbomHash, metadataURI, nonce, deadline, signature);
         // The signature proves intent, not authority: the signer must hold
         // REGISTRAR_ROLE exactly like the direct path requires.
         if (!hasRole(REGISTRAR_ROLE, signer)) revert NotRegistrar(signer);
         if (nonces[signer] != nonce) {
             revert InvalidNonce(signer, nonce, nonces[signer]);
         }
+
+        // QT-25: after the nonce comparison, before the increment — after the
+        // bump a stale relay would permanently burn a valid nonce slot and
+        // InvalidNonce would mask this check entirely.
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
 
         nonces[signer] = nonce + 1;
 
@@ -185,6 +198,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32 cbomHash,
         string calldata metadataURI,
         uint256 nonce,
+        uint256 deadline,
         bytes calldata signature
     ) internal returns (address) {
         _cacheDomainSeparator();
@@ -197,7 +211,8 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
                         _CBOM_REGISTRATION_TYPEHASH,
                         cbomHash,
                         keccak256(abi.encodePacked(metadataURI)),
-                        nonce
+                        nonce,
+                        deadline
                     )
                 )
             )
@@ -258,6 +273,9 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         if (asset.orgDid != msg.sender && !hasRole(DEFAULT_ADMIN_ROLE, msg.sender)) {
             revert NotOwnerOrAdmin(msg.sender);
         }
+        // QT-41: a retired CBOM is immutable history — updating it would
+        // resurrect metadata for an inactive asset.
+        if (!asset.active) revert AssetAlreadyRetired(assetId);
         if (newCbomHash == bytes32(0)) revert InvalidCBOMHash();
         if (bytes(newMetadataURI).length == 0) revert InvalidMetadataURI();
         StringBounds.checkURI(newMetadataURI);
@@ -283,7 +301,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     }
 
     /// @notice Pause all registrations, updates, and retirements
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
@@ -339,8 +357,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
         bytes32[] storage ids = _assetsByOrg[orgDid];
         total = ids.length;
         if (offset >= total || limit == 0) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {
@@ -354,8 +371,7 @@ contract AssetRegistry is AccessControl, ReentrancyGuard, Pausable, Initializabl
     {
         total = _allAssetIds.length;
         if (offset >= total) return (new bytes32[](0), total);
-        uint256 end = offset + limit;
-        if (end > total) end = total;
+        uint256 end = limit > total - offset ? total : offset + limit;
         uint256 pageSize = end - offset;
         page = new bytes32[](pageSize);
         for (uint256 i = 0; i < pageSize; i++) {

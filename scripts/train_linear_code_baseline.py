@@ -25,10 +25,11 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from _paths import REPO_ROOT, datasets_dir
+
 sys.path.insert(0, str(REPO_ROOT))
 
-DATASETS = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets")
+DATASETS = datasets_dir()
 CORPORA = {3: DATASETS / "code_corpus_v3.json", 4: DATASETS / "code_corpus_v4.json"}
 
 

@@ -4,15 +4,29 @@
  * The blockchain stays the source of truth; Postgres enables fast paginated
  * queries, summary endpoints, and catch-up after downtime.
  *
- * Behavior:
- *   - On boot: backfill all events from INDEXER_FROM_BLOCK (or 0) to head.
- *   - Then: subscribe to watchEvent for real-time updates.
+ * Behavior (QT-07/QT-08: single ordered poll loop):
+ *   - One loop fetches logs for every event stream over the same block
+ *     range, merges them, and applies them in (blockNumber, logIndex)
+ *     chain order — never per-stream arrival order, which made
+ *     attest→revoke→re-attest end in the wrong state.
+ *   - The cursor advances only over fully-applied ranges: a failed log
+ *     stops the batch and the cursor stays at the last good block, so the
+ *     next poll retries from there instead of skipping the failure.
+ *   - There is no backfill-then-subscribe gap (the old watchEvent design
+ *     could miss blocks mined between the backfill head and subscription):
+ *     polling `cursor → head` is the only path, live and at boot alike.
+ *   - A Postgres advisory lock elects a single leader replica; followers
+ *     stand by instead of duplicating indexing work and webhook fan-out.
+ *   - Upserts are order-guarded by (block_number, log_index) and fill
+ *     placeholder columns (org_did etc.) when the canonical event arrives,
+ *     so out-of-order first touches cannot strand empty fields or rewind
+ *     block_number past a reorg purge.
  *   - If Postgres is unavailable, the API degrades gracefully to direct RPC
  *     reads (see services/verify.ts).
  */
 import pg from "pg";
-import { getContract, parseAbiItem, type AbiEvent, type Address, type Log } from "viem";
-import { CONTRACTS, isZeroAddress, PG_URL } from "../config.js";
+import { parseAbiItem, type AbiEvent, type Address, type Log } from "viem";
+import { CONTRACTS, INDEXER_FROM_BLOCK, isZeroAddress, PG_URL } from "../config.js";
 import { getPublicClient } from "./rpc-pool.js";
 import { setIndexerLag } from "../plugins/metrics.js";
 import {
@@ -58,6 +72,14 @@ export async function initSchema(): Promise<void> {
   await pool.query(sql);
 }
 
+// QT-07: every upsert carries (block_number, log_index) and only applies
+// when the incoming event is NEWER than the stored row in chain order:
+//   WHERE (EXCLUDED.block_number, EXCLUDED.log_index)
+//       > (table.block_number, table.log_index)
+// Placeholder columns from out-of-order first touches (org_did='',
+// timestamp=0, vendor fields='') are filled from the canonical event via
+// COALESCE(NULLIF(...,'') ...) / CASE guards, so a CBOMUpdated that lands
+// before its CBOMRegistered cannot strand org_did='' forever.
 const EVENTS = [
   {
     key: "assets",
@@ -66,11 +88,15 @@ const EVENTS = [
     event:
       "event CBOMRegistered(bytes32 indexed assetId, address indexed orgDid, bytes32 cbomHash, string metadataURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number)
-      VALUES ($1,$2,$3,$4,$5,$5,TRUE,$6,$7)
+      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index)
+      VALUES ($1,$2,$3,$4,$5,$5,TRUE,$6,$7,$8)
       ON CONFLICT (asset_id) DO UPDATE SET
+        org_did=COALESCE(NULLIF(assets.org_did,''), EXCLUDED.org_did),
         cbom_hash=EXCLUDED.cbom_hash, metadata_uri=EXCLUDED.metadata_uri,
-        last_updated=EXCLUDED.last_updated, active=TRUE`,
+        timestamp=CASE WHEN assets.timestamp=0 THEN EXCLUDED.timestamp ELSE assets.timestamp END,
+        last_updated=EXCLUDED.last_updated, active=TRUE,
+        tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
+      WHERE (EXCLUDED.block_number, EXCLUDED.log_index) > (assets.block_number, assets.log_index)`,
   },
   {
     key: "assets.updated",
@@ -79,11 +105,14 @@ const EVENTS = [
     event:
       "event CBOMUpdated(bytes32 indexed assetId, bytes32 newCbomHash, string newMetadataURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number)
-      VALUES ($1,'', $2,$3,0,$4,TRUE,$5,$6)
+      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index)
+      VALUES ($1,'', $2,$3,$4,$4,TRUE,$5,$6,$7)
       ON CONFLICT (asset_id) DO UPDATE SET
         cbom_hash=EXCLUDED.cbom_hash, metadata_uri=EXCLUDED.metadata_uri,
-        last_updated=EXCLUDED.last_updated, active=TRUE`,
+        timestamp=CASE WHEN assets.timestamp=0 THEN EXCLUDED.timestamp ELSE assets.timestamp END,
+        last_updated=EXCLUDED.last_updated, active=TRUE,
+        tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
+      WHERE (EXCLUDED.block_number, EXCLUDED.log_index) > (assets.block_number, assets.log_index)`,
   },
   {
     key: "assets.retired",
@@ -91,9 +120,12 @@ const EVENTS = [
     abi: AssetRegistryAbi,
     event: "event CBOMRetired(bytes32 indexed assetId, uint256 timestamp)",
     upsert: `
-      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number)
-      VALUES ($1,'', '', '', 0, $2, FALSE, $3, $4)
-      ON CONFLICT (asset_id) DO UPDATE SET last_updated=EXCLUDED.last_updated, active=FALSE`,
+      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index)
+      VALUES ($1,'', '', '', 0, $2, FALSE, $3, $4, $5)
+      ON CONFLICT (asset_id) DO UPDATE SET
+        last_updated=EXCLUDED.last_updated, active=FALSE,
+        tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
+      WHERE (EXCLUDED.block_number, EXCLUDED.log_index) > (assets.block_number, assets.log_index)`,
   },
   {
     key: "attestations",
@@ -102,11 +134,18 @@ const EVENTS = [
     event:
       "event ProductAttested(bytes32 indexed attestationId, address indexed vendorDid, string productId, string version, string algorithm, bool supported, string evidenceURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO attestations (attestation_id, vendor_did, product_id, version, algorithm, supported, evidence_uri, timestamp, revoked, tx_hash, block_number)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9,$10)
+      INSERT INTO attestations (attestation_id, vendor_did, product_id, version, algorithm, supported, evidence_uri, timestamp, revoked, tx_hash, block_number, log_index)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9,$10,$11)
       ON CONFLICT (attestation_id) DO UPDATE SET
-        vendor_did=EXCLUDED.vendor_did, supported=EXCLUDED.supported,
-        evidence_uri=EXCLUDED.evidence_uri, revoked=FALSE`,
+        vendor_did=COALESCE(NULLIF(attestations.vendor_did,''), EXCLUDED.vendor_did),
+        product_id=COALESCE(NULLIF(attestations.product_id,''), EXCLUDED.product_id),
+        version=COALESCE(NULLIF(attestations.version,''), EXCLUDED.version),
+        algorithm=COALESCE(NULLIF(attestations.algorithm,''), EXCLUDED.algorithm),
+        supported=EXCLUDED.supported, evidence_uri=EXCLUDED.evidence_uri,
+        timestamp=CASE WHEN attestations.timestamp=0 THEN EXCLUDED.timestamp ELSE attestations.timestamp END,
+        revoked=FALSE,
+        tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
+      WHERE (EXCLUDED.block_number, EXCLUDED.log_index) > (attestations.block_number, attestations.log_index)`,
   },
   {
     key: "attestations.revoked",
@@ -114,9 +153,12 @@ const EVENTS = [
     abi: VendorRegistryAbi,
     event: "event AttestationRevoked(bytes32 indexed attestationId, uint256 timestamp)",
     upsert: `
-      INSERT INTO attestations (attestation_id, vendor_did, product_id, version, algorithm, supported, evidence_uri, timestamp, revoked, tx_hash, block_number)
-      VALUES ($1,'','','','',FALSE,'', $2, TRUE, $3, $4)
-      ON CONFLICT (attestation_id) DO UPDATE SET revoked=TRUE`,
+      INSERT INTO attestations (attestation_id, vendor_did, product_id, version, algorithm, supported, evidence_uri, timestamp, revoked, tx_hash, block_number, log_index)
+      VALUES ($1,'','','','',FALSE,'', $2, TRUE, $3, $4, $5)
+      ON CONFLICT (attestation_id) DO UPDATE SET
+        revoked=TRUE,
+        tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
+      WHERE (EXCLUDED.block_number, EXCLUDED.log_index) > (attestations.block_number, attestations.log_index)`,
   },
   {
     key: "migrations",
@@ -125,11 +167,13 @@ const EVENTS = [
     event:
       "event MigrationRecorded(bytes32 indexed migrationId, bytes32 indexed assetId, address indexed orgDid, string fromAlgorithm, string toAlgorithm, bytes32 evidenceHash, string evidenceURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO migrations (migration_id, asset_id, org_did, from_algorithm, to_algorithm, evidence_hash, evidence_uri, timestamp, verified, tx_hash, block_number)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9,$10)
+      INSERT INTO migrations (migration_id, asset_id, org_did, from_algorithm, to_algorithm, evidence_hash, evidence_uri, timestamp, verified, tx_hash, block_number, log_index)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9,$10,$11)
       ON CONFLICT (migration_id) DO UPDATE SET
         from_algorithm=EXCLUDED.from_algorithm, to_algorithm=EXCLUDED.to_algorithm,
-        evidence_hash=EXCLUDED.evidence_hash, evidence_uri=EXCLUDED.evidence_uri`,
+        evidence_hash=EXCLUDED.evidence_hash, evidence_uri=EXCLUDED.evidence_uri,
+        tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
+      WHERE (EXCLUDED.block_number, EXCLUDED.log_index) > (migrations.block_number, migrations.log_index)`,
   },
   {
     key: "migrations.verified",
@@ -137,9 +181,15 @@ const EVENTS = [
     abi: MigrationRegistryAbi,
     event:
       "event MigrationVerified(bytes32 indexed migrationId, address indexed verifiedBy, uint256 timestamp)",
+    // QT-07: an INSERT placeholder (was a bare UPDATE that silently matched
+    // 0 rows when the verified event was applied before its recorded event).
     upsert: `
-      UPDATE migrations SET verified=TRUE, tx_hash=$2, block_number=$3
-      WHERE migration_id=$1`,
+      INSERT INTO migrations (migration_id, asset_id, org_did, from_algorithm, to_algorithm, evidence_hash, evidence_uri, timestamp, verified, tx_hash, block_number, log_index)
+      VALUES ($1,'','','','','','',0,TRUE,$2,$3,$4)
+      ON CONFLICT (migration_id) DO UPDATE SET
+        verified=TRUE,
+        tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
+      WHERE (EXCLUDED.block_number, EXCLUDED.log_index) > (migrations.block_number, migrations.log_index)`,
   },
   {
     key: "audits",
@@ -148,11 +198,14 @@ const EVENTS = [
     event:
       "event AuditPosted(bytes32 indexed auditId, address indexed orgDid, address indexed auditorDid, uint8 result, uint256 assetsReviewed, uint256 assetsMigrated, bytes32 reportHash, string reportURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO audits (audit_id, org_did, auditor_did, result, assets_reviewed, assets_migrated, report_hash, report_uri, timestamp, tx_hash, block_number)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      INSERT INTO audits (audit_id, org_did, auditor_did, result, assets_reviewed, assets_migrated, report_hash, report_uri, timestamp, tx_hash, block_number, log_index)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
       ON CONFLICT (audit_id) DO UPDATE SET
+        org_did=COALESCE(NULLIF(audits.org_did,''), EXCLUDED.org_did),
         auditor_did=EXCLUDED.auditor_did, result=EXCLUDED.result,
-        assets_reviewed=EXCLUDED.assets_reviewed, assets_migrated=EXCLUDED.assets_migrated`,
+        assets_reviewed=EXCLUDED.assets_reviewed, assets_migrated=EXCLUDED.assets_migrated,
+        tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
+      WHERE (EXCLUDED.block_number, EXCLUDED.log_index) > (audits.block_number, audits.log_index)`,
   },
 ] as const;
 
@@ -167,7 +220,7 @@ interface EventSpec {
 async function applyLog(spec: EventSpec, log: Log): Promise<void> {
   if (!pool) return;
   const args = (log as any).args as Record<string, unknown>;
-  const row = [log.transactionHash, log.blockNumber?.toString() ?? "0"];
+  const row = [log.transactionHash, log.blockNumber?.toString() ?? "0", String(log.logIndex ?? 0)];
 
   switch (spec.key) {
     case "assets":
@@ -311,177 +364,293 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
   return null;
 }
 
-/** Backfill one event stream from the stored cursor to head, then advance. */
-async function backfill(spec: EventSpec): Promise<void> {
-  if (!pool) return;
-  const address = spec.contract();
-  if (isZeroAddress(address)) return;
+// ------------------------------------------------------------------
+// QT-07/QT-08: unified chain-ordered poll loop with leader election
+// ------------------------------------------------------------------
 
-  // Reorg check first: if previously indexed blocks are no longer canonical,
-  // purge forked rows and resume from the fork point.
-  await detectAndHandleReorg(spec).catch((err) => {
-    console.warn("Indexer: reorg check failed for", spec.key, ":", err);
+/** Sort logs into canonical chain order: block number, then log index. */
+export function sortLogsByChainOrder<T extends { blockNumber?: bigint | null; logIndex?: number | null }>(
+  logs: T[],
+): T[] {
+  return [...logs].sort((a, b) => {
+    const ab = a.blockNumber ?? 0n;
+    const bb = b.blockNumber ?? 0n;
+    if (ab !== bb) return ab < bb ? -1 : 1;
+    return (a.logIndex ?? 0) - (b.logIndex ?? 0);
   });
-
-  let from = await getCursor(spec.key);
-  // detectAndHandleReorg already rewrote the cursor to the fork point on a
-  // reorg, so a plain read resumes indexing from there.
-  if (from === 0n) from = BigInt(process.env.QTRUST_INDEXER_FROM_BLOCK ?? 0);
-  const head = await getPublicClient().getBlockNumber();
-
-  if (from >= head) {
-    setIndexerLag(0);
-    return;
-  }
-
-  const eventItem = parseAbiItem(spec.event) as AbiEvent;
-  const step = 2000n;
-  for (let start = from; start < head; start += step) {
-    const end = start + step > head ? head : start + step;
-    const logs = await getPublicClient().getLogs({
-      address,
-      event: eventItem,
-      fromBlock: start,
-      toBlock: end,
-    });
-    for (const log of logs) {
-      await applyLog(spec, log as Log);
-      if (log.blockNumber && log.blockHash) {
-        await recordProcessedBlock(log.blockNumber, log.blockHash);
-      }
-    }
-    await setCursor(spec.key, end);
-    setIndexerLag(Number(head - end));
-  }
-  setIndexerLag(0);
-  console.log(`Indexer: ${spec.key} caught up to block ${head}`);
 }
 
-/** Minimum interval between reorg checks triggered by live polls (ms). */
+/** Distinct advisory-lock key (evidence chain uses 7_326_001/2, scan history 7_326_003). */
+const INDEXER_LOCK_KEY = 7_326_010;
+
+let leaderClient: pg.PoolClient | null = null;
+let leaderHeld = false;
+let indexerGeneration = 0;
+let lastCursorBlock: bigint | null = null;
+let lastLagBlocks: number | null = null;
+
+async function acquireLeader(): Promise<boolean> {
+  if (!pool) return false;
+  leaderClient = await pool.connect();
+  const res = await leaderClient.query("SELECT pg_try_advisory_lock($1) AS locked", [INDEXER_LOCK_KEY]);
+  leaderHeld = res.rows[0]?.locked === true;
+  if (!leaderHeld) {
+    leaderClient.release();
+    leaderClient = null;
+  }
+  return leaderHeld;
+}
+
+async function releaseLeader(): Promise<void> {
+  if (!leaderClient) return;
+  const client = leaderClient;
+  leaderClient = null;
+  leaderHeld = false;
+  try {
+    await client.query("SELECT pg_advisory_unlock($1)", [INDEXER_LOCK_KEY]);
+  } catch {
+    // best-effort: session end releases the lock anyway
+  }
+  client.release();
+}
+
+/**
+ * Unified cursor: the minimum stored per-spec cursor (next unscanned
+ * block). Legacy rows written by the old per-stream backfill are compatible:
+ * re-scanning their boundary block is idempotent under the ordered upserts.
+ */
+async function getUnifiedCursor(): Promise<{ cursor: bigint; hasStored: boolean }> {
+  const fallback = Number.isFinite(INDEXER_FROM_BLOCK) && INDEXER_FROM_BLOCK > 0
+    ? BigInt(Math.floor(INDEXER_FROM_BLOCK))
+    : 0n;
+  if (!pool) return { cursor: fallback, hasStored: false };
+  const res = await pool.query("SELECT MIN(block) AS min_block, COUNT(*)::int AS n FROM indexer_state");
+  const n = Number(res.rows[0]?.n ?? 0);
+  if (n === 0) return { cursor: fallback, hasStored: false };
+  return { cursor: BigInt(res.rows[0]?.min_block ?? 0), hasStored: true };
+}
+
+async function setAllCursors(block: bigint): Promise<void> {
+  for (const s of EVENTS as unknown as EventSpec[]) {
+    await setCursor(s.key, block);
+  }
+  lastCursorBlock = block;
+}
+
+/** Minimum interval between reorg checks in the poll loop (ms). */
 const REORG_CHECK_INTERVAL_MS = Number(process.env.QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS ?? 30_000);
 let lastReorgCheckAt = 0;
 
-/** Subscribe to live events after the initial backfill. */
-const unwatchers: Array<() => void> = [];
+/** Prune processed-block hashes far behind the reorg-check window (QT-19). */
+async function pruneProcessedBlocks(head: bigint): Promise<void> {
+  if (!pool) return;
+  const keepFrom = head > BigInt(REORG_CHECK_DEPTH + 1000) ? head - BigInt(REORG_CHECK_DEPTH + 1000) : 0n;
+  if (keepFrom === 0n) return;
+  await pool.query("DELETE FROM processed_blocks WHERE block_number < $1", [keepFrom.toString()]);
+}
 
-async function watchLive(spec: EventSpec): Promise<void> {
+interface SpecLog {
+  spec: EventSpec;
+  log: Log;
+}
+
+async function fetchSpecLogs(spec: EventSpec, fromBlock: bigint, toBlock: bigint): Promise<Log[]> {
   const address = spec.contract();
-  if (isZeroAddress(address)) return;
-  // Audit H-6: the rpc-pool Proxy wraps every method call in a Promise,
-  // including viem's synchronous watchEvent (which returns an unwatch
-  // function). Without `await`, unwatchers collected Promise objects and
-  // stopIndexer silently failed to unsubscribe — duplicate subscriptions
-  // accumulated across restarts, doubling event delivery.
-  const unwatch = await getPublicClient().watchEvent({
+  if (isZeroAddress(address)) return [];
+  const eventItem = parseAbiItem(spec.event) as AbiEvent;
+  const logs = await getPublicClient().getLogs({
     address,
-    event: parseAbiItem(spec.event) as AbiEvent,
-    // HTTP transports have no push channel: without poll:true viem installs a
-    // filter subscription (eth_newFilter) that many public RPCs silently drop,
-    // so newly mined events were only indexed on the next process restart.
-    poll: true,
-    pollingInterval: Number(process.env.QTRUST_INDEXER_POLL_MS ?? 4000),
-    onLogs: async (logs) => {
-      // Reorg check on each poll — verify recently indexed blocks are still
-      // canonical; purge + rewind if the chain reorganized underneath us.
-      const now = Date.now();
-      if (now - lastReorgCheckAt >= REORG_CHECK_INTERVAL_MS) {
-        lastReorgCheckAt = now;
-        try {
-          const forkBlock = await detectAndHandleReorg(spec);
-          // Audit M-8: after a reorg purge the cursor is rewound but
-          // watchEvent is forward-only — without a catch-up backfill here,
-          // re-executed canonical events were silently lost until the next
-          // process restart. The purge wipes ALL spec tables/cursors, so
-          // re-scan every stream rather than just the triggering spec.
-          if (forkBlock !== null) {
-            console.log(`Indexer: re-scanning from fork block ${forkBlock} across all streams`);
-            for (const s of EVENTS as unknown as EventSpec[]) {
-              await backfill(s);
-            }
-          }
-        } catch (err) {
-          console.warn("Indexer: reorg check failed for", spec.key, ":", err);
-        }
-      }
-      // Process every delivered log immediately. Reorg safety comes from the
-      // periodic detectAndHandleReorg() check above, which purges forked rows
-      // and re-runs backfill from the fork block. The previous code skipped
-      // logs inside the confirmation window and relied on "backfill on next
-      // restart" to process them — but viem's watcher is forward-only, so
-      // those events were never delivered again and never indexed.
-      for (const log of logs) {
-        const blockNum = log.blockNumber ?? 0n;
-        try {
-          await applyLog(spec, log as Log);
-          if (log.blockNumber && log.blockHash) {
-            await recordProcessedBlock(log.blockNumber, log.blockHash);
-          }
-          await setCursor(spec.key, blockNum + 1n, log.blockHash ?? "");
-          // Fan out webhook delivery for this event.
-          try {
-            const { fanOut } = await import("./webhook.js");
-            const orgDid = (log.args as Record<string, unknown>)?.orgDid
-              ?? (log.args as Record<string, unknown>)?.vendorDid
-              ?? "";
-            if (orgDid) {
-              await fanOut(orgDid as string, spec.key, {
-                event: spec.key,
-                blockNumber: Number(blockNum),
-                txHash: log.transactionHash,
-                args: log.args,
-              });
-            }
-          } catch {
-            // Webhook delivery is best-effort — do not block indexing.
-          }
-        } catch (err) {
-          console.error("Indexer applyLog failed for", spec.key, "at block", blockNum, ":", err);
-          // Do not advance the cursor — backfill will retry on next restart.
-        }
-      }
-    },
+    event: eventItem,
+    fromBlock,
+    toBlock,
   });
-  unwatchers.push(unwatch);
+  return logs as Log[];
+}
+
+/**
+ * One poll iteration: (optionally) reorg-check, then fetch every stream over
+ * [cursor, head] in chunks, merge, sort by (block, logIndex), and apply in
+ * order. On the first apply failure the batch stops and the cursor advances
+ * only to the last successfully applied log's block (re-scanned next poll;
+ * upserts are idempotent), so a failed log is never skipped past.
+ */
+async function runPollIteration(gen: number): Promise<void> {
+  if (!pool) return;
+  const firstSpec = EVENTS[0] as unknown as EventSpec;
+
+  let head: bigint;
+  try {
+    head = await getPublicClient().getBlockNumber();
+  } catch (err) {
+    console.warn("Indexer: chain head read failed:", err);
+    return;
+  }
+
+  const now = Date.now();
+  if (now - lastReorgCheckAt >= REORG_CHECK_INTERVAL_MS) {
+    lastReorgCheckAt = now;
+    try {
+      await detectAndHandleReorg(firstSpec);
+      await pruneProcessedBlocks(head);
+    } catch (err) {
+      console.warn("Indexer: reorg check failed:", err);
+    }
+  }
+
+  let { cursor } = await getUnifiedCursor();
+  lastCursorBlock = cursor;
+  const CHUNK = 2000n;
+
+  while (cursor <= head && gen === indexerGeneration && started) {
+    const chunkEnd = cursor + CHUNK - 1n > head ? head : cursor + CHUNK - 1n;
+    const merged: SpecLog[] = [];
+    for (const spec of EVENTS as unknown as EventSpec[]) {
+      const logs = await fetchSpecLogs(spec, cursor, chunkEnd);
+      for (const log of logs) merged.push({ spec, log });
+      if (gen !== indexerGeneration || !started) return;
+    }
+    const ordered = sortLogsByChainOrder(merged.map((m) => m.log)).map((log) => {
+      // find() is O(n) per log — fine for chunk sizes, and keeps the sort a
+      // pure, testable function. Duplicate identical logs cannot occur:
+      // each (spec, tx, logIndex) appears once.
+      return merged.find((m) => m.log === log) as SpecLog;
+    });
+
+    let lastGoodBlock: bigint | null = null;
+    let failed = false;
+    for (const { spec, log } of ordered) {
+      if (gen !== indexerGeneration || !started) return;
+      try {
+        await applyLog(spec, log);
+        if (log.blockNumber && log.blockHash) {
+          await recordProcessedBlock(log.blockNumber, log.blockHash);
+        }
+        lastGoodBlock = log.blockNumber ?? lastGoodBlock;
+        // Webhook fan-out is fire-and-forget: delivery latency must never
+        // stall indexing (QT-09). The stable eventId lets receivers dedupe.
+        if (log.blockNumber) {
+          const logArgs = (log as unknown as { args?: Record<string, unknown> }).args ?? {};
+          const orgDid =
+            (logArgs.orgDid as string | undefined) ??
+            (logArgs.vendorDid as string | undefined) ??
+            "";
+          if (orgDid) {
+            const payload = {
+              event: spec.key,
+              eventId: `${log.transactionHash}:${log.logIndex ?? 0}`,
+              blockNumber: Number(log.blockNumber),
+              txHash: log.transactionHash,
+              args: logArgs,
+            };
+            void import("./webhook.js")
+              .then((m) => m.fanOut(orgDid, spec.key, payload))
+              .catch(() => undefined);
+          }
+        }
+      } catch (err) {
+        console.error("Indexer applyLog failed for", spec.key, "at block", log.blockNumber, ":", err);
+        failed = true;
+        break;
+      }
+    }
+
+    if (failed) {
+      const advanceTo = lastGoodBlock ?? cursor;
+      if (advanceTo !== cursor) await setAllCursors(advanceTo);
+      lastLagBlocks = Number(head - advanceTo > 0n ? head - advanceTo : 0n);
+      setIndexerLag(lastLagBlocks);
+      return;
+    }
+
+    cursor = chunkEnd + 1n;
+    await setAllCursors(cursor);
+    lastLagBlocks = cursor > head ? 0 : Number(head - cursor);
+    setIndexerLag(lastLagBlocks);
+  }
+  if (cursor > head) {
+    lastLagBlocks = 0;
+    setIndexerLag(0);
+  }
 }
 
 let started = false;
 
-/** Stop live event subscriptions (graceful shutdown). */
-export function stopIndexer(): void {
-  for (const unwatch of unwatchers.splice(0)) {
+function pollIntervalMs(): number {
+  const raw = Number(process.env.QTRUST_INDEXER_POLL_MS ?? 4000);
+  return Number.isFinite(raw) && raw >= 250 ? Math.floor(raw) : 4000;
+}
+
+async function indexerLoop(gen: number): Promise<void> {
+  while (started && gen === indexerGeneration && leaderHeld) {
     try {
-      // Audit H-6 regression guard: only real unwatch functions are stored.
-      if (typeof unwatch === "function") unwatch();
-    } catch {
-      // best-effort during shutdown
+      await runPollIteration(gen);
+    } catch (err) {
+      console.warn("Indexer poll iteration failed (will retry):", err);
     }
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs()));
   }
+}
+
+/** Observable indexer state for /ready (QT-16). */
+export function getIndexerStatus(): {
+  running: boolean;
+  leader: boolean;
+  cursorBlock: string | null;
+  lagBlocks: number | null;
+} {
+  return {
+    running: started,
+    leader: leaderHeld,
+    cursorBlock: lastCursorBlock !== null ? lastCursorBlock.toString() : null,
+    lagBlocks: lastLagBlocks,
+  };
+}
+
+/** Stop the poll loop and release leader election (graceful shutdown). */
+export function stopIndexer(): void {
   started = false;
+  indexerGeneration += 1;
+  void releaseLeader();
 }
 
 /** Start the indexer (idempotent). Call once at server boot. */
 export async function startIndexer(): Promise<void> {
   if (!pool || started) return;
   started = true;
+  const gen = ++indexerGeneration;
   try {
     await initSchema();
-    for (const spec of EVENTS) {
-      await backfill(spec as unknown as EventSpec);
-      await watchLive(spec as unknown as EventSpec);
+    const { hasStored } = await getUnifiedCursor();
+    // QT-08: in production a fresh indexer must declare its start block —
+    // silently scanning from genesis can take days and hammer the RPC.
+    if (
+      !hasStored &&
+      process.env.QTRUST_INDEXER_FROM_BLOCK === undefined &&
+      process.env.NODE_ENV === "production"
+    ) {
+      console.error(
+        "Indexer: QTRUST_INDEXER_FROM_BLOCK is required in production with no stored cursor — indexer disabled (API uses direct RPC reads)",
+      );
+      started = false;
+      return;
     }
-    console.log("Indexer started (Postgres read model live)");
+    if (!(await acquireLeader())) {
+      console.warn("Indexer: leader lock held by another replica — this instance will not index");
+      started = false;
+      return;
+    }
+    // Initial catch-up is awaited (parity with the old backfill-before-listen
+    // boot), then the poll loop continues in the background.
+    await runPollIteration(gen);
+    console.log("Indexer started (chain-ordered poll loop, leader-elected)");
+    void indexerLoop(gen);
   } catch (err) {
     // A transient Postgres/RPC failure must not permanently disable indexing.
-    // Remove subscriptions created before the failure and allow the next
-    // supervised retry or explicit startIndexer() call to initialize again.
-    for (const unwatch of unwatchers.splice(0)) {
-      try {
-        if (typeof unwatch === "function") unwatch();
-      } catch {
-        // best-effort cleanup after partial startup
-      }
-    }
+    // Release the lock and allow the next supervised retry or explicit
+    // startIndexer() call to initialize again.
     started = false;
+    indexerGeneration += 1;
+    await releaseLeader().catch(() => undefined);
     console.warn("Indexer failed to start — API will use direct RPC reads and may retry:", err);
   }
 }

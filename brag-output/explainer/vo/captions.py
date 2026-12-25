@@ -13,7 +13,7 @@ import json
 import re
 from pathlib import Path
 
-ROOT = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust\brag-output\explainer")
+ROOT = Path(__file__).resolve().parent.parent
 VO_START = {
     "vo-01": 0.35,
     "vo-02": 9.95,

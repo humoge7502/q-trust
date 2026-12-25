@@ -21,13 +21,13 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from _paths import REPO_ROOT, datasets_dir
+
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-DS = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets")
+DS = datasets_dir()
 OUT = REPO_ROOT / "qtrust_ai" / "artifacts" / "eval_leakage_audit.json"
 
 

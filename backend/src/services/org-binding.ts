@@ -95,8 +95,10 @@ export function orgScopeViolation(
 
 /**
  * Some routes act with the operator's own identity rather than for a named
- * organisation (the /v1/write/* relayer routes). A tenant key may not use
- * them: there is no organisation in the request to scope against.
+ * organisation. A tenant key may not use them: there is no organisation in
+ * the request to scope against. (D-13: /v1/write/* now accepts org-scoped
+ * credentials via requireOrgScopedWrite when body.orgDid names their org;
+ * this guard remains for routes with no organisation at all.)
  */
 export function operatorOnlyViolation(actor: ScopedActor | undefined): string | null {
   return actor?.org

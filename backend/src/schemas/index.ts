@@ -57,6 +57,9 @@ export const ScanResponseSchema = Type.Object({
 
 export const RiskScoreSchema = Type.Object({
   findings: Type.Array(FindingItem),
+  // QT-14: roadmap cost input — must be a finite non-negative number when
+  // present (was unchecked: NaN/negative produced nonsense totals).
+  dailyRate: Type.Optional(Type.Number({ minimum: 0 })),
 });
 
 export const ScoredFindingsResponseSchema = Type.Object({
@@ -117,9 +120,28 @@ export const CredentialVerifySchema = Type.Object({
   verifier_did: Type.Optional(Type.String()),
 });
 
+// QT-13: bounds mirror contracts/src/lib/StringBounds.sol — the API must
+// reject what the contracts would revert on, not pass validation and fail
+// on-chain. Keep in sync with ID_MAX / URI_MAX / DID_MAX there.
+export const CONTRACT_ID_MAX = 64;
+export const CONTRACT_URI_MAX = 512;
+export const CONTRACT_DID_MAX = 128;
+
+/** Relay nonce: safe-integer number, or decimal string (no precision loss). */
+const RelayNonce = Type.Union([
+  Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  Type.String({ pattern: "^[0-9]+$", maxLength: 78 }),
+]);
+
 const HexAddress = Type.String({ pattern: "^0x[0-9a-fA-F]{40}$" });
 const HexBytes32 = Type.String({ pattern: "^0x[0-9a-fA-F]{64}$" });
 const HexSignature = Type.String({ pattern: "^0x[0-9a-fA-F]{130}$" });
+// D-13: optional declared organisation for relay scope checks — a 0x org
+// address (env tenant-key binding) or a did:qtrust:org:<id> DID (tenant
+// API-key / enterprise-JWT binding). Not part of any EIP-712 message.
+const RelayOrgDid = Type.Optional(
+  Type.String({ minLength: 1, maxLength: 512, pattern: "^(0x[0-9a-fA-F]{40}|did:\\S+)$" }),
+);
 
 // Mirrors AuditRegistry.postAuditSigned(address orgDid, uint8 result,
 // uint256 assetsReviewed, uint256 assetsMigrated, bytes32 reportHash,
@@ -130,20 +152,22 @@ export const RelayAuditBodySchema = Type.Object({
   assetsReviewed: Type.Integer({ minimum: 0 }),
   assetsMigrated: Type.Integer({ minimum: 0 }),
   reportHash: HexBytes32,
-  reportURI: Type.String({ minLength: 1, maxLength: 2048 }),
-  nonce: Type.Integer({ minimum: 0 }),
+  reportURI: Type.String({ minLength: 1, maxLength: CONTRACT_URI_MAX }),
+  nonce: RelayNonce,
+  deadline: RelayNonce,
   signature: HexSignature,
 });
 
 // Mirrors VendorRegistry.attestProductSigned(string productId, string version,
 // string algorithm, bool supported, string evidenceURI, uint256 nonce, bytes signature)
 export const RelayAttestationBodySchema = Type.Object({
-  productId: Type.String({ minLength: 1, maxLength: 128 }),
-  version: Type.String({ minLength: 1, maxLength: 64 }),
-  algorithm: Type.String({ minLength: 1, maxLength: 128 }),
+  productId: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
+  version: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
+  algorithm: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
   supported: Type.Boolean(),
-  evidenceURI: Type.Optional(Type.String({ maxLength: 2048 })),
-  nonce: Type.Integer({ minimum: 0 }),
+  evidenceURI: Type.Optional(Type.String({ maxLength: CONTRACT_URI_MAX })),
+  nonce: RelayNonce,
+  deadline: RelayNonce,
   signature: HexSignature,
 });
 
@@ -151,8 +175,10 @@ export const RelayAttestationBodySchema = Type.Object({
 // string metadataURI, uint256 nonce, bytes signature)
 export const RelayCBOMBodySchema = Type.Object({
   cbomHash: HexBytes32,
-  metadataURI: Type.Optional(Type.String({ maxLength: 2048 })),
-  nonce: Type.Integer({ minimum: 0 }),
+  metadataURI: Type.Optional(Type.String({ maxLength: CONTRACT_URI_MAX })),
+  orgDid: RelayOrgDid,
+  nonce: RelayNonce,
+  deadline: RelayNonce,
   signature: HexSignature,
 });
 
@@ -160,12 +186,99 @@ export const RelayCBOMBodySchema = Type.Object({
 export const RelayMigrationBodySchema = Type.Object({
   migrationId: HexBytes32,
   assetId: HexBytes32,
-  fromAlgorithm: Type.String({ minLength: 1, maxLength: 64 }),
-  toAlgorithm: Type.String({ minLength: 1, maxLength: 64 }),
+  fromAlgorithm: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
+  toAlgorithm: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
   evidenceHash: HexBytes32,
-  evidenceURI: Type.Optional(Type.String({ maxLength: 2048 })),
-  nonce: Type.Integer({ minimum: 0 }),
+  evidenceURI: Type.Optional(Type.String({ maxLength: CONTRACT_URI_MAX })),
+  orgDid: RelayOrgDid,
+  nonce: RelayNonce,
+  deadline: RelayNonce,
   signature: HexSignature,
+});
+
+// QT-14: operator write routes (/v1/write/*) previously validated bodies
+// by hand (and threw TypeError→500 on a missing body). Bounds mirror
+// StringBounds.sol via the CONTRACT_* constants above.
+export const WriteCBOMSchema = Type.Object({
+  cbomHash: HexBytes32,
+  metadataURI: Type.Optional(Type.String({ maxLength: CONTRACT_URI_MAX })),
+  orgDid: RelayOrgDid,
+});
+
+export const WriteAttestationSchema = Type.Object({
+  productId: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
+  version: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
+  algorithm: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
+  supported: Type.Optional(Type.Boolean()),
+  evidenceURI: Type.Optional(Type.String({ maxLength: CONTRACT_URI_MAX })),
+  orgDid: RelayOrgDid,
+});
+
+export const WriteMigrationSchema = Type.Object({
+  migrationId: HexBytes32,
+  assetId: HexBytes32,
+  fromAlgorithm: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
+  toAlgorithm: Type.String({ minLength: 1, maxLength: CONTRACT_ID_MAX }),
+  evidenceHash: Type.Optional(HexBytes32),
+  evidenceURI: Type.Optional(Type.String({ maxLength: CONTRACT_URI_MAX })),
+  orgDid: RelayOrgDid,
+});
+
+export const EvaluateSchema = Type.Object({
+  subject_did: Type.String({ minLength: 1, maxLength: 512 }),
+  policy_id: Type.String({ minLength: 1, maxLength: 512 }),
+  policy_version: Type.String({ minLength: 1, maxLength: 512 }),
+  evidence: Type.Optional(
+    Type.Array(
+      Type.Object(
+        {
+          evidence_id: Type.String({ maxLength: 512 }),
+          evidence_type: Type.String({ maxLength: 128 }),
+          claims: FreeformObject,
+        },
+        { additionalProperties: true },
+      ),
+      { maxItems: 100 },
+    ),
+  ),
+});
+
+export const CredentialIssueSchema = Type.Object({
+  schema_id: Type.Optional(Type.String({ maxLength: CONTRACT_DID_MAX })),
+  subject_did: Type.String({ minLength: 1, maxLength: 512 }),
+  claims: Type.Optional(Type.Record(Type.String({ maxLength: 128 }), FreeformObject)),
+  expiration_date: Type.Optional(Type.String({ maxLength: 64 })),
+});
+
+export const PassportCreateSchema = Type.Object({
+  project_name: Type.Optional(Type.String({ maxLength: 200 })),
+  org_did: Type.Optional(Type.Union([Type.Null(), Type.String({ maxLength: 512 })])),
+  cbom_hash: Type.Optional(Type.String({ maxLength: 128 })),
+  assets: Type.Array(
+    Type.Object(
+      {
+        asset_id: Type.Optional(Type.String({ maxLength: 128 })),
+        algorithm: Type.Optional(Type.String({ maxLength: CONTRACT_ID_MAX })),
+        criticality: Type.Optional(Type.String({ maxLength: 64 })),
+        pqc_ready: Type.Optional(Type.Boolean()),
+        file: Type.Optional(Type.String({ maxLength: 512 })),
+        severity: Type.Optional(Type.String({ maxLength: 64 })),
+        verified_migration: Type.Optional(Type.Boolean()),
+      },
+      { additionalProperties: true },
+    ),
+    { minItems: 1, maxItems: 500 },
+  ),
+});
+
+export const AdviseSchema = Type.Object({
+  assets: Type.Array(FreeformObject, { minItems: 1, maxItems: 100 }),
+  deps: Type.Optional(
+    Type.Object(
+      { edges: Type.Optional(Type.Array(Type.Array(Type.Number(), { maxItems: 2 }), { maxItems: 1000 })) },
+      { additionalProperties: true },
+    ),
+  ),
 });
 
 export const SideChannelAnalyzeSchema = Type.Object({

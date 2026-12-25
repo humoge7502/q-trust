@@ -12,9 +12,11 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
+from _paths import REPO_ROOT, planner_data_dir
+
+ROOT = REPO_ROOT
 A = ROOT / "paper" / "analysis"
-DATA = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets\planner\data")
+DATA = planner_data_dir()
 
 
 def load(p):

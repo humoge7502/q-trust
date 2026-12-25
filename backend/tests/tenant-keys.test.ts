@@ -31,6 +31,16 @@ vi.mock("../src/services/webhook.js", async (importOriginal) => {
   };
 });
 
+// QT-14/QT-23: write routes now validate bodies before the scope preHandler;
+// stub the relayer service so scope tests can use schema-valid payloads
+// without touching the chain.
+vi.mock("../src/services/attestation.js", () => ({
+  registerCBOM: vi.fn(async () => ({ txHash: "0x" + "ab".repeat(32) })),
+  attestProduct: vi.fn(async () => ({ txHash: "0x" + "ab".repeat(32) })),
+  recordMigration: vi.fn(async () => ({ txHash: "0x" + "ab".repeat(32) })),
+  relayerAddress: vi.fn(() => "0x0000000000000000000000000000000000000abc"),
+}));
+
 vi.mock("../src/services/certification.js", () => ({
   CertificationPolicyError: class CertificationPolicyError extends Error {},
   CertificationRefusedError: class CertificationRefusedError extends Error {},
@@ -45,6 +55,7 @@ import { registerAuthRoutes } from "../src/routes/auth.js";
 import { registerCertifyRoutes } from "../src/routes/certify.js";
 import { registerWebhookRoutes } from "../src/routes/webhooks.js";
 import { registerWriteRoutes } from "../src/routes/write.js";
+import { tenantStore } from "../src/services/tenant-store.js";
 
 const OPERATOR_KEY = "tenant-test-operator-key-9c1f4e07";
 const TENANT_A_KEY = "tenant-test-a-key-5d2b8a13";
@@ -251,23 +262,19 @@ describe("tenant-scoped API keys", () => {
         payload: { subject_did: subject, claims: { pqc: { ml_kem: true } } },
       });
 
-    it("issues for a subject under the key's organisation only", async () => {
+    it("refuses tenant-key issuance; platform-signed credentials are operator-only (QT-23)", async () => {
       const app = await appWith(registerWriteRoutes);
 
-      expect((await issue(app, TENANT_A_KEY, `did:ethr:${ORG_A}`)).statusCode).toBe(200);
-      expect((await issue(app, TENANT_A_KEY, `did:pkh:eip155:84532:${ORG_A}`)).statusCode).toBe(200);
-      expect((await issue(app, TENANT_D_KEY, DID_D)).statusCode).toBe(200);
-      expect((await issue(app, TENANT_D_KEY, `${DID_D}:products:1`)).statusCode).toBe(200);
-
+      // QT-23: the platform issuer key no longer signs caller-supplied
+      // claims on behalf of a tenant credential.
       for (const [key, subject] of [
+        [TENANT_A_KEY, `did:ethr:${ORG_A}`],
+        [TENANT_D_KEY, DID_D],
         [TENANT_A_KEY, `did:ethr:${ORG_B}`],
-        [TENANT_A_KEY, "did:web:tenant-a.example"],
-        [TENANT_D_KEY, "did:web:tenant-d.example.evil.test"],
-        [TENANT_D_KEY, ORG_A],
       ] as const) {
         const res = await issue(app, key, subject);
         expect(res.statusCode, `${key} -> ${subject}`).toBe(403);
-        expect(res.json()).toMatchObject({ code: "org_scope_mismatch" });
+        expect(res.json()).toMatchObject({ code: "operator_only" });
         expect(res.json()).not.toHaveProperty("credential");
       }
     });
@@ -279,20 +286,26 @@ describe("tenant-scoped API keys", () => {
   });
 
   describe("relayer write routes", () => {
-    it("refuse tenant keys because they act with the operator's own identity", async () => {
+    it("refuse tenant keys unless they name their own organisation (D-13)", async () => {
       const app = await appWith(registerWriteRoutes);
+      const hash = "0x" + "11".repeat(32);
+      // QT-14: bodies are schema-validated before the scope preHandler, so
+      // scope tests use schema-valid payloads (the relayer is stubbed above).
       for (const [url, payload] of [
-        ["/v1/write/assets", {}],
-        ["/v1/write/attestations", {}],
-        ["/v1/write/migrations", {}],
+        ["/v1/write/assets", { cbomHash: hash, metadataURI: "" }],
+        ["/v1/write/attestations", { productId: "p", version: "1", algorithm: "RSA" }],
+        [
+          "/v1/write/migrations",
+          { migrationId: hash, assetId: hash, fromAlgorithm: "RSA", toAlgorithm: "ML-KEM-768", evidenceHash: hash },
+        ],
       ] as const) {
         const tenant = await app.inject({ method: "POST", url, headers: as(TENANT_A_KEY), payload });
         expect(tenant.statusCode, url).toBe(403);
-        expect(tenant.json()).toMatchObject({ code: "operator_only" });
+        expect(tenant.json()).toMatchObject({ code: "org_scope_required" });
 
-        // The operator key clears the guard and reaches body validation.
+        // The operator key clears the guard and reaches the relayer.
         const operator = await app.inject({ method: "POST", url, headers: as(OPERATOR_KEY), payload });
-        expect(operator.statusCode, url).toBe(400);
+        expect(operator.statusCode, url).toBe(200);
       }
     });
   });
@@ -352,6 +365,121 @@ describe("tenant-scoped API keys", () => {
       // Events without an organisation address keep the broadcast behaviour.
       expect(await urls("did:web:platform.example")).toEqual([URL_A, URL_B]);
       expect(await urls(undefined)).toEqual([URL_A, URL_B]);
+    });
+  });
+
+  describe("minted tenant API keys (D-03)", () => {
+    const mint = () => {
+      const org = tenantStore.createOrganization("Minted Key Org");
+      const minted = tenantStore.createTenantApiKey({
+        orgId: org.id,
+        name: "CI scanner",
+        scopes: ["scan:write", "projects:read"],
+        createdBy: "tester",
+      });
+      return { org, ...minted };
+    };
+
+    beforeEach(() => {
+      tenantStore.reset();
+    });
+
+    afterEach(() => {
+      tenantStore.reset();
+    });
+
+    it("authenticates a stored tenant key scoped to its organisation with no env static keys", async () => {
+      const { org, record, plaintextKey } = mint();
+      const app = await appWith(() => {}, true);
+      process.env.QTRUST_API_KEYS = "";
+      process.env.NODE_ENV = "production";
+
+      const res = await app.inject({ method: "GET", url: "/v1/_probe", headers: as(plaintextKey) });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        type: "tenant",
+        tenantApiKeyId: record.id,
+        org: { kind: "did", did: `did:qtrust:org:${org.id}` },
+        scopes: ["scan:write", "projects:read"],
+      });
+
+      const unknown = await app.inject({ method: "GET", url: "/v1/_probe", headers: as("qt_ent_not-a-real-key") });
+      expect(unknown.statusCode).toBe(401);
+      const missing = await app.inject({ method: "GET", url: "/v1/_probe" });
+      expect(missing.statusCode).toBe(401);
+      expect(missing.json()).toMatchObject({ error: expect.stringContaining("API keys not configured") });
+    });
+
+    it("resolves alongside configured static operator keys without changing their binding", async () => {
+      const { record, plaintextKey } = mint();
+      const app = await appWith(() => {}, true);
+
+      const res = await app.inject({ method: "GET", url: "/v1/_probe", headers: as(plaintextKey) });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ type: "tenant", tenantApiKeyId: record.id });
+
+      const operator = await app.inject({ method: "GET", url: "/v1/_probe", headers: as(OPERATOR_KEY) });
+      expect(operator.statusCode).toBe(200);
+      expect(operator.json()).toMatchObject({ type: "static" });
+      expect(operator.json()).not.toHaveProperty("org");
+    });
+
+    it("rejects a revoked tenant key on the very next request", async () => {
+      const { org, record, plaintextKey } = mint();
+      const app = await appWith(() => {}, true);
+
+      expect((await app.inject({ method: "GET", url: "/v1/_probe", headers: as(plaintextKey) })).statusCode).toBe(200);
+      expect(tenantStore.revokeTenantApiKey(org.id, record.id)).toBe(true);
+
+      const revoked = await app.inject({ method: "GET", url: "/v1/_probe", headers: as(plaintextKey) });
+      expect(revoked.statusCode).toBe(401);
+      expect(revoked.json()).toMatchObject({ error: "API key has been revoked" });
+    });
+
+    it("refuses an unknown qt_ent_ key in dev-open mode instead of promoting it to an operator", async () => {
+      const app = await appWith(() => {}, true);
+      process.env.QTRUST_API_KEYS = "";
+      process.env.NODE_ENV = "test";
+
+      const res = await app.inject({ method: "GET", url: "/v1/_probe", headers: as("qt_ent_not-a-real-key") });
+      expect(res.statusCode).toBe(401);
+      // No credential still follows the existing dev-open behaviour.
+      expect((await app.inject({ method: "GET", url: "/v1/_probe" })).statusCode).toBe(200);
+    });
+
+    it("cannot mint an operator session or use operator-only write routes", async () => {
+      const { plaintextKey } = mint();
+      const app = await appWith(async (server) => {
+        await server.register(registerAuthRoutes);
+        await server.register(registerWriteRoutes);
+      }, true);
+
+      const mintedSession = await app.inject({
+        method: "POST",
+        url: "/v1/auth/session",
+        headers: as(plaintextKey),
+      });
+      expect(mintedSession.statusCode).toBe(401);
+
+      const write = await app.inject({
+        method: "POST",
+        url: "/v1/write/assets",
+        headers: as(plaintextKey),
+        payload: { cbomHash: "0x" + "11".repeat(32), metadataURI: "" },
+      });
+      expect(write.statusCode).toBe(403);
+      expect(write.json()).toMatchObject({ code: "org_scope_required" });
+    });
+
+    it("binds the key to its own organisation only", async () => {
+      const { org, plaintextKey } = mint();
+      const app = await appWith(() => {}, true);
+
+      const probe = await app.inject({ method: "GET", url: "/v1/_probe", headers: as(plaintextKey) });
+      const binding = (probe.json() as { org: { kind: "did"; did: string } }).org;
+      expect(orgScopeViolation({ org: binding }, { did: `did:qtrust:org:${org.id}` })).toBeNull();
+      expect(orgScopeViolation({ org: binding }, { did: "did:qtrust:org:someone-else" })).toEqual(expect.any(String));
+      expect(orgScopeViolation({ org: binding }, { address: ORG_A })).toEqual(expect.any(String));
     });
   });
 });

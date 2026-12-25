@@ -1,4 +1,5 @@
-import { createHash, randomBytes, scryptSync } from "node:crypto";
+import { createHash, randomBytes, scrypt, scryptSync } from "node:crypto";
+import { promisify } from "node:util";
 import { Redis } from "ioredis";
 import { operatorSessionTtlSeconds } from "../config.js";
 import { bindingLabel, parseOrgBinding, type OrgBinding } from "./org-binding.js";
@@ -77,6 +78,39 @@ export function keyFingerprint(value: string): string {
     fingerprintCache.set(value, fp);
   }
   return fp;
+}
+
+/**
+ * Async variant (QT-40): scryptSync blocks the event loop ~50ms on first
+ * sight of a value. Async callers (session minting) use this instead; the
+ * result is memoized identically, so sync/async fingerprints always agree.
+ */
+const scryptAsync = promisify(scrypt);
+export async function keyFingerprintAsync(value: string): Promise<string> {
+  let fp = fingerprintCache.get(value);
+  if (fp === undefined) {
+    const derived = (await scryptAsync(value, FINGERPRINT_SALT, 32)) as Buffer;
+    fp = derived.toString("hex").slice(0, 16);
+    fingerprintCache.set(value, fp);
+  }
+  return fp;
+}
+
+/**
+ * Absolute session lifetime cap (QT-10), seconds. The sliding TTL alone
+ * means an actively-used stolen token lives forever; sessions now also die
+ * at issuedAt + maxAge regardless of activity. Default 24h, clamped to
+ * [60s, 7d] so a mistyped env cannot mint immortal sessions.
+ */
+export function operatorSessionMaxAgeSeconds(): number {
+  const raw = Number(process.env.QTRUST_OPERATOR_SESSION_MAX_AGE_SECONDS);
+  if (!Number.isFinite(raw) || raw <= 0) return 86_400;
+  return Math.min(604_800, Math.max(60, Math.floor(raw)));
+}
+
+function sessionExceededMaxAge(issuedAtMs: number | null | undefined): boolean {
+  if (issuedAtMs === null || issuedAtMs === undefined || !Number.isFinite(issuedAtMs)) return false;
+  return Date.now() - issuedAtMs > operatorSessionMaxAgeSeconds() * 1000;
 }
 
 const TOKEN_PREFIX = "qtrust:opsess:";
@@ -180,7 +214,7 @@ function memoryDrop(tokenHash: string): MemorySession | null {
 function memoryValidate(tokenHash: string): { keyFingerprint: string } | null {
   const entry = memorySessions.get(tokenHash);
   if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
+  if (entry.expiresAt <= Date.now() || sessionExceededMaxAge(Date.parse(entry.issuedAt))) {
     memoryDrop(tokenHash);
     return null;
   }
@@ -206,18 +240,23 @@ function memoryRevokeForKey(fingerprint: string): number {
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
-function parseStoredSession(raw: string): { keyFingerprint: string; org?: OrgBinding } | null {
+function parseStoredSession(
+  raw: string,
+): { keyFingerprint: string; org?: OrgBinding; issuedAtMs?: number } | null {
   try {
-    const parsed = JSON.parse(raw) as { keyFingerprint?: unknown; org?: unknown };
+    const parsed = JSON.parse(raw) as { keyFingerprint?: unknown; org?: unknown; issuedAt?: unknown };
     if (typeof parsed?.keyFingerprint !== "string" || !parsed.keyFingerprint) {
       return null;
     }
+    const issuedAtMs =
+      typeof parsed.issuedAt === "string" ? Date.parse(parsed.issuedAt) : Number.NaN;
+    const issued = Number.isFinite(issuedAtMs) ? { issuedAtMs } : {};
     // Records written before tenant keys existed carry no binding.
-    if (parsed.org === undefined) return { keyFingerprint: parsed.keyFingerprint };
+    if (parsed.org === undefined) return { keyFingerprint: parsed.keyFingerprint, ...issued };
     // A stored binding that no longer parses is a corrupt record, not an
     // unbound session: accepting it would widen a tenant token to operator scope.
     const org = parseOrgBinding(parsed.org);
-    return org ? { keyFingerprint: parsed.keyFingerprint, org } : null;
+    return org ? { keyFingerprint: parsed.keyFingerprint, org, ...issued } : null;
   } catch {
     return null;
   }
@@ -244,7 +283,7 @@ export async function createSession(
   org?: OrgBinding,
 ): Promise<{ token: string; expiresAt: string; ttlSeconds: number } | null> {
   const ttl = operatorSessionTtlSeconds();
-  const fingerprint = keyFingerprint(key);
+  const fingerprint = await keyFingerprintAsync(key);
   const redis = getRedis();
   const redisReady = redis !== null && redis.status === "ready";
 
@@ -266,12 +305,17 @@ export async function createSession(
 
   if (redisReady) {
     try {
-      await redis!.set(TOKEN_PREFIX + tokenHash, payload, "EX", ttl);
-      await redis!.sadd(INDEX_PREFIX + fingerprint, tokenHash);
+      // QT-40: one pipeline instead of three sequential round trips (the
+      // token key, index membership, and index expiry must land together —
+      // a crash between them previously left half-written state).
       // The index outlives its newest member by 60s so a token expiring
       // mid-revoke-all is still listed when its key asks for revocation;
       // it is refreshed alongside the token key on every validation.
-      await redis!.expire(INDEX_PREFIX + fingerprint, ttl + 60);
+      const pipe = redis!.pipeline();
+      pipe.set(TOKEN_PREFIX + tokenHash, payload, "EX", ttl);
+      pipe.sadd(INDEX_PREFIX + fingerprint, tokenHash);
+      pipe.expire(INDEX_PREFIX + fingerprint, ttl + 60);
+      await pipe.exec();
       return { token, expiresAt: isoIn(ttl), ttlSeconds: ttl };
     } catch {
       if (isProduction()) {
@@ -315,9 +359,17 @@ export async function validateSession(
         // Corrupt record: treat as invalid rather than trust it.
         return null;
       }
+      if (sessionExceededMaxAge(parsed.issuedAtMs)) {
+        // QT-10 absolute cap: kill the session outright (index cleanup is
+        // best-effort; a stale index entry is harmless).
+        await redis!.del(TOKEN_PREFIX + tokenHash).catch(() => undefined);
+        return null;
+      }
       const ttl = operatorSessionTtlSeconds();
-      await redis!.expire(TOKEN_PREFIX + tokenHash, ttl);
-      await redis!.expire(INDEX_PREFIX + parsed.keyFingerprint, ttl + 60);
+      const pipe = redis!.pipeline();
+      pipe.expire(TOKEN_PREFIX + tokenHash, ttl);
+      pipe.expire(INDEX_PREFIX + parsed.keyFingerprint, ttl + 60);
+      await pipe.exec();
       return parsed;
     } catch {
       if (isProduction()) {
@@ -378,9 +430,10 @@ export async function revokeSessionsForKey(keyFingerprint: string): Promise<numb
   if (redisReady) {
     try {
       const hashes = await redis!.smembers(INDEX_PREFIX + keyFingerprint);
+      // QT-40: single batched DEL instead of one round trip per token.
       let revoked = 0;
-      for (const hash of hashes) {
-        revoked += await redis!.del(TOKEN_PREFIX + hash);
+      if (hashes.length > 0) {
+        revoked = await redis!.del(...hashes.map((h) => TOKEN_PREFIX + h));
       }
       await redis!.del(INDEX_PREFIX + keyFingerprint);
       return revoked;

@@ -67,6 +67,53 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return Array.from(memoryStore.keys());
   }
 
+  // QT-24: per-organisation subscription cap. Subscriptions are stored per
+  // event bucket, so without a cap one tenant could grow Redis unboundedly
+  // (one key + record per event name).
+  const MAX_SUBSCRIPTIONS_PER_ORG = (() => {
+    const raw = Number(process.env.QTRUST_WEBHOOK_MAX_PER_ORG);
+    return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 25;
+  })();
+
+  async function subscriptionUrlsForAddress(address: string): Promise<Set<string>> {
+    const urls = new Set<string>();
+    for (const key of await storeKeys()) {
+      for (const raw of await storeMembers(key)) {
+        try {
+          const parsed = JSON.parse(raw) as { url?: string; address?: string };
+          if (
+            typeof parsed.url === "string" &&
+            typeof parsed.address === "string" &&
+            parsed.address.toLowerCase() === address.toLowerCase()
+          ) {
+            urls.add(parsed.url);
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+    return urls;
+  }
+
+  /** Remove every stored record for (address, url) across all buckets (QT-24 upsert). */
+  async function removeSubscriptionRecords(address: string, url: string): Promise<number> {
+    let removed = 0;
+    for (const key of await storeKeys()) {
+      for (const raw of await storeMembers(key)) {
+        try {
+          const parsed = JSON.parse(raw) as { url?: string; address?: string };
+          if (parsed.url === url && parsed.address?.toLowerCase() === address.toLowerCase()) {
+            removed += await storeRemove(key, raw);
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+    return removed;
+  }
+
   app.post("/v1/webhooks/subscribe", {
     preHandler: requireApiKey,
     config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
@@ -88,9 +135,25 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     if (!isPublicHttpsUrl(url)) {
       return reply.status(400).send({ error: "URL must be public HTTPS (no localhost/private)" });
     }
+    // QT-24: unsigned deliveries are not acceptable in production — a
+    // receiver cannot authenticate origin without the HMAC secret.
+    if (process.env.NODE_ENV === "production" && (!secret || secret.length < 16)) {
+      return reply.status(400).send({ error: "secret (>= 16 chars) is required in production", code: "secret_required" });
+    }
     const eventList = events && events.length ? events : ["*"];
     let stored: string;
     try {
+      // QT-24: cap distinct URLs per organisation, and upsert by
+      // (address, url): re-subscribing replaces the stored secret/events
+      // instead of appending a duplicate record.
+      const existingUrls = await subscriptionUrlsForAddress(address);
+      if (!existingUrls.has(url) && existingUrls.size >= MAX_SUBSCRIPTIONS_PER_ORG) {
+        return reply.status(429).send({
+          error: `Subscription limit reached (${MAX_SUBSCRIPTIONS_PER_ORG} per organisation)`,
+          code: "subscription_limit",
+        });
+      }
+      await removeSubscriptionRecords(address, url);
       stored = JSON.stringify({
         url, address,
         secret: encryptSecret(secret ?? "", () => app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED")),

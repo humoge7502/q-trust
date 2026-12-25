@@ -4,8 +4,10 @@ import json
 import collections
 from pathlib import Path
 
-ROOT = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust-datasets\planner\data")
-OUT = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust\paper\analysis\cohort_audit.json")
+from _paths import paper_analysis_dir, planner_data_dir
+
+ROOT = planner_data_dir()
+OUT = paper_analysis_dir() / "cohort_audit.json"
 COHORTS = {"c42": ROOT / "real_cboms", "c38": ROOT / "real_cboms_v2_2026_09_18"}
 
 

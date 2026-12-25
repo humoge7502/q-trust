@@ -21,6 +21,12 @@ contract Deploy is Script {
     // post-deploy verification scripts. Ephemeral per-run script storage.
     TimelockController public lastTimelock;
     QTrustGovernance public lastGovernance;
+    AssetRegistry public lastAssetRegistry;
+    VendorRegistry public lastVendorRegistry;
+    MigrationRegistry public lastMigrationRegistry;
+    AuditRegistry public lastAuditRegistry;
+    ComplianceAttestation public lastComplianceAttestation;
+    EvidenceRegistry public lastEvidenceRegistry;
     // Trust-infrastructure handles (audit H-1 regression coverage).
     RevocationAnchor public lastRevocationAnchor;
     PolicyCommitment public lastPolicyCommitment;
@@ -88,6 +94,12 @@ contract Deploy is Script {
 
         lastTimelock = timelock;
         lastGovernance = governance;
+        lastAssetRegistry = assets;
+        lastVendorRegistry = vendors;
+        lastMigrationRegistry = migrations;
+        lastAuditRegistry = audits;
+        lastComplianceAttestation = compliance;
+        lastEvidenceRegistry = evidence;
 
         vm.stopBroadcast();
     }
@@ -185,6 +197,7 @@ contract Deploy is Script {
         // in QTRUST_DEV_GRANTEE keeps operational roles for local E2E only.
         address[] memory devGrantees = _devGrantees();
         bool keepOperational = _isDevGrantee(deployer, devGrantees);
+        address pauser = _pauserAddress(timelock);
 
         // RevocationAnchor
         RevocationAnchor revocationImpl = new RevocationAnchor();
@@ -196,10 +209,10 @@ contract Deploy is Script {
         );
         revocation.grantRole(revocation.ISSUER_ADMIN_ROLE(), address(timelock));
         console2.log("  RevocationAnchor.ISSUER_ADMIN_ROLE ->", address(timelock));
+        revocation.grantRole(revocation.PAUSER_ROLE(), pauser);
         revocation.grantRole(adminRole, address(timelock));
         _renounceDeployerRoles(
-            revocation, deployer, [revocation.ISSUER_ADMIN_ROLE(), bytes32(0)], keepOperational
-        );
+            revocation, deployer, revocation.ISSUER_ADMIN_ROLE(), bytes32(0), revocation.PAUSER_ROLE(), keepOperational);
         lastRevocationAnchor = revocation;
 
         // PolicyCommitment
@@ -212,10 +225,10 @@ contract Deploy is Script {
         );
         policy.grantRole(policy.POLICY_AUTHORITY_ROLE(), address(timelock));
         console2.log("  PolicyCommitment.POLICY_AUTHORITY_ROLE ->", address(timelock));
+        policy.grantRole(policy.PAUSER_ROLE(), pauser);
         policy.grantRole(adminRole, address(timelock));
         _renounceDeployerRoles(
-            policy, deployer, [policy.POLICY_AUTHORITY_ROLE(), bytes32(0)], keepOperational
-        );
+            policy, deployer, policy.POLICY_AUTHORITY_ROLE(), bytes32(0), policy.PAUSER_ROLE(), keepOperational);
         lastPolicyCommitment = policy;
 
         // SchemaRegistry
@@ -228,10 +241,10 @@ contract Deploy is Script {
         );
         schema.grantRole(schema.SCHEMA_AUTHORITY_ROLE(), address(timelock));
         console2.log("  SchemaRegistry.SCHEMA_AUTHORITY_ROLE ->", address(timelock));
+        schema.grantRole(schema.PAUSER_ROLE(), pauser);
         schema.grantRole(adminRole, address(timelock));
         _renounceDeployerRoles(
-            schema, deployer, [schema.SCHEMA_AUTHORITY_ROLE(), bytes32(0)], keepOperational
-        );
+            schema, deployer, schema.SCHEMA_AUTHORITY_ROLE(), bytes32(0), schema.PAUSER_ROLE(), keepOperational);
         lastSchemaRegistry = schema;
 
         // TrustAnchorRegistry
@@ -244,10 +257,10 @@ contract Deploy is Script {
         );
         trustAnchor.grantRole(trustAnchor.GOVERNANCE_ROLE(), address(timelock));
         console2.log("  TrustAnchorRegistry.GOVERNANCE_ROLE ->", address(timelock));
+        trustAnchor.grantRole(trustAnchor.PAUSER_ROLE(), pauser);
         trustAnchor.grantRole(adminRole, address(timelock));
         _renounceDeployerRoles(
-            trustAnchor, deployer, [trustAnchor.GOVERNANCE_ROLE(), bytes32(0)], keepOperational
-        );
+            trustAnchor, deployer, trustAnchor.GOVERNANCE_ROLE(), bytes32(0), trustAnchor.PAUSER_ROLE(), keepOperational);
         lastTrustAnchorRegistry = trustAnchor;
 
         console2.log("RevocationAnchor impl:      ", address(revocationImpl));
@@ -318,6 +331,16 @@ contract Deploy is Script {
         compliance.grantRole(compliance.ATTESTER_ROLE(), address(timelock));
         evidence.grantRole(evidence.REGISTRAR_ROLE(), address(timelock));
 
+        // QT-11: pause-only emergency brake for a guardian (default timelock).
+        address pauser = _pauserAddress(timelock);
+        assets.grantRole(assets.PAUSER_ROLE(), pauser);
+        vendors.grantRole(vendors.PAUSER_ROLE(), pauser);
+        migrations.grantRole(migrations.PAUSER_ROLE(), pauser);
+        audits.grantRole(audits.PAUSER_ROLE(), pauser);
+        compliance.grantRole(compliance.PAUSER_ROLE(), pauser);
+        evidence.grantRole(evidence.PAUSER_ROLE(), pauser);
+        console2.log("PAUSER_ROLE (emergency pause) granted to:", pauser);
+
         // Dev/E2E grantees (QTRUST_DEV_GRANTEE): mirror the same operational
         // roles to local test accounts so SDK E2E can run against a hardened
         // deployment. Grants must happen before the deployer renounces admin.
@@ -360,28 +383,7 @@ contract Deploy is Script {
         // (QTRUST_DEV_GRANTEE), keep its operational roles so the SDK E2E can
         // run against a hardened deployment — only the admin role is renounced.
         bool keepOperational = _isDevGrantee(deployer, devGrantees);
-        _renounceDeployerRoles(
-            assets, deployer, [assets.REGISTRAR_ROLE(), bytes32(0)], keepOperational
-        );
-        _renounceDeployerRoles(
-            vendors, deployer, [vendors.VENDOR_ADMIN_ROLE(), bytes32(0)], keepOperational
-        );
-        _renounceDeployerRoles(
-            migrations,
-            deployer,
-            [
-                migrations.MIGRATOR_ROLE(),
-                migrations.AUDITOR_ROLE()
-            ],
-            keepOperational
-        );
-        _renounceDeployerRoles(audits, deployer, [bytes32(0), bytes32(0)], keepOperational);
-        _renounceDeployerRoles(
-            compliance, deployer, [compliance.ATTESTER_ROLE(), bytes32(0)], keepOperational
-        );
-        _renounceDeployerRoles(
-            evidence, deployer, [evidence.REGISTRAR_ROLE(), bytes32(0)], keepOperational
-        );
+        _renounceCore(assets, vendors, migrations, audits, compliance, evidence, deployer, keepOperational);
 
         console2.log("DEFAULT_ADMIN_ROLE granted to timelock; all deployer roles renounced:");
         console2.log("  AssetRegistry     ", address(assets));
@@ -390,6 +392,33 @@ contract Deploy is Script {
         console2.log("  AuditRegistry     ", address(audits));
         console2.log("  ComplianceAttestation", address(compliance));
         console2.log("  EvidenceRegistry     ", address(evidence));
+    }
+
+    /// @dev Split from _handAdminToTimelock to keep stack depth under the
+    ///      non-viaIR limit; renounces admin + operational + PAUSER_ROLE.
+    function _renounceCore(
+        AssetRegistry assets,
+        VendorRegistry vendors,
+        MigrationRegistry migrations,
+        AuditRegistry audits,
+        ComplianceAttestation compliance,
+        EvidenceRegistry evidence,
+        address deployer,
+        bool keepOperational
+    ) internal {
+        _renounceDeployerRoles(
+            assets, deployer, assets.REGISTRAR_ROLE(), bytes32(0), assets.PAUSER_ROLE(), keepOperational);
+        _renounceDeployerRoles(
+            vendors, deployer, vendors.VENDOR_ADMIN_ROLE(), bytes32(0), vendors.PAUSER_ROLE(), keepOperational);
+        _renounceDeployerRoles(
+            migrations,
+            deployer,
+            migrations.MIGRATOR_ROLE(), migrations.AUDITOR_ROLE(), migrations.PAUSER_ROLE(), keepOperational);
+        _renounceDeployerRoles(audits, deployer, bytes32(0), bytes32(0), audits.PAUSER_ROLE(), keepOperational);
+        _renounceDeployerRoles(
+            compliance, deployer, compliance.ATTESTER_ROLE(), bytes32(0), compliance.PAUSER_ROLE(), keepOperational);
+        _renounceDeployerRoles(
+            evidence, deployer, evidence.REGISTRAR_ROLE(), bytes32(0), evidence.PAUSER_ROLE(), keepOperational);
     }
 
     /// @dev Dev/E2E-only: comma-separated addresses that receive the
@@ -401,11 +430,54 @@ contract Deploy is Script {
     ///      chain (31337) or Hardhat (1337) reverts the deploy outright.
     function _devGrantees() internal view returns (address[] memory) {
         string memory raw = vm.envOr("QTRUST_DEV_GRANTEE", string(""));
-        if (bytes(raw).length == 0) return new address[](0);
-        if (block.chainid != 31337 && block.chainid != 1337) {
-            revert("QTRUST_DEV_GRANTEE must never be set outside local dev chains (31337/1337)");
+        if (bytes(raw).length > 0) {
+            if (block.chainid != 31337 && block.chainid != 1337) {
+                revert("QTRUST_DEV_GRANTEE must never be set outside local dev chains (31337/1337)");
+            }
+            return _parseAddressList(raw);
         }
-        return _parseAddressList(raw);
+        // QT-01: explicit, chain-gated testnet bootstrap. On Base Sepolia
+        // (84532) operational roles may be granted to an ALLOWLISTED address
+        // only when the operator opts in with QTRUST_TESTNET_BOOTSTRAP=true.
+        // Every address in QTRUST_TESTNET_GRANTEE must appear in
+        // QTRUST_TESTNET_GRANTEE_ALLOWLIST (same comma-separated format);
+        // without that explicit allowlist the bootstrap is refused.
+        if (block.chainid == 84532) {
+            string memory testnetRaw = vm.envOr("QTRUST_TESTNET_GRANTEE", string(""));
+            if (bytes(testnetRaw).length == 0) return new address[](0);
+            if (!vm.envOr("QTRUST_TESTNET_BOOTSTRAP", false)) {
+                revert("QTRUST_TESTNET_GRANTEE requires QTRUST_TESTNET_BOOTSTRAP=true on chain 84532");
+            }
+            string memory allowRaw = vm.envOr("QTRUST_TESTNET_GRANTEE_ALLOWLIST", string(""));
+            if (bytes(allowRaw).length == 0) {
+                revert("QTRUST_TESTNET_GRANTEE_ALLOWLIST must name the allowed testnet grantees");
+            }
+            address[] memory allowList = _parseAddressList(allowRaw);
+            address[] memory grantees = _parseAddressList(testnetRaw);
+            for (uint256 i = 0; i < grantees.length; i++) {
+                bool allowed = false;
+                for (uint256 j = 0; j < allowList.length; j++) {
+                    if (grantees[i] == allowList[j]) {
+                        allowed = true;
+                        break;
+                    }
+                }
+                if (!allowed) {
+                    revert("QTRUST_TESTNET_GRANTEE address is not in QTRUST_TESTNET_GRANTEE_ALLOWLIST");
+                }
+            }
+            return grantees;
+        }
+        return new address[](0);
+    }
+
+    /// @dev QT-11: emergency pauser (guardian). Defaults to the timelock
+    ///      when QTRUST_PAUSER_ADDRESS is unset so a deploy never leaves the
+    ///      pause-only role on the deployer.
+    function _pauserAddress(TimelockController timelock) internal view returns (address) {
+        address configured = vm.envOr("QTRUST_PAUSER_ADDRESS", address(0));
+        if (configured != address(0)) return configured;
+        return address(timelock);
     }
 
     /// @dev Parse a comma-separated list of addresses ("0x..,0x..") into an array.
@@ -435,7 +507,9 @@ contract Deploy is Script {
     function _renounceDeployerRoles(
         IAccessControl accessControl,
         address account,
-        bytes32[2] memory extraRoles,
+        bytes32 extraRole1,
+        bytes32 extraRole2,
+        bytes32 extraRole3,
         bool keepOperational
     ) internal {
         bytes32 adminRole = 0x00;
@@ -443,11 +517,15 @@ contract Deploy is Script {
             accessControl.renounceRole(adminRole, account);
         }
         if (keepOperational) return;
-        for (uint256 i = 0; i < extraRoles.length; i++) {
-            if (extraRoles[i] == bytes32(0)) continue;
-            if (accessControl.hasRole(extraRoles[i], account)) {
-                accessControl.renounceRole(extraRoles[i], account);
-            }
+        _renounceOne(accessControl, account, extraRole1);
+        _renounceOne(accessControl, account, extraRole2);
+        _renounceOne(accessControl, account, extraRole3);
+    }
+
+    function _renounceOne(IAccessControl accessControl, address account, bytes32 role) internal {
+        if (role == bytes32(0)) return;
+        if (accessControl.hasRole(role, account)) {
+            accessControl.renounceRole(role, account);
         }
     }
 

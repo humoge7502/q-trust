@@ -1,16 +1,15 @@
 import asyncio
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import edge_tts
 
-ROOT = Path(r"C:\Users\Devesh tiwari\q-trust-projects\q-trust\brag-output\explainer")
-FFPROBE = Path(
-    r"C:\Users\Devesh tiwari\AppData\Local\Microsoft\WinGet\Packages"
-    r"\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.0.2-full_build\bin\ffprobe.exe"
-)
+ROOT = Path(__file__).resolve().parent.parent
+FFPROBE = Path(os.environ.get("QTRUST_FFPROBE") or shutil.which("ffprobe") or "ffprobe")
 
 
 def duration(path: Path) -> float:

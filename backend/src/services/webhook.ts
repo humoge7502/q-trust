@@ -5,9 +5,11 @@
  *  - Bounded retries with exponential backoff + jitter
  *  - Fan-out to all registered webhooks for an org
  */
-import { randomUUID, createHmac } from "node:crypto";
+import { createHmac, createHash } from "node:crypto";
 import * as dns from "node:dns";
 import * as https from "node:https";
+import { pool as pgPool } from "./indexer.js";
+import { decryptSecret, encryptSecret } from "./secret-box.js";
 
 const MAX_ATTEMPTS = 3;
 const BASE_BACKOFF_MS = 500;
@@ -170,17 +172,36 @@ function signPayload(body: string, secret: string): string {
 // Audit I-2: the unused verifySignature helper was removed (recipients verify
 // signatures; this service only signs).
 
-function deliverOnce(url: string, event: WebhookEvent, secret?: string): Promise<boolean> {
+/**
+ * QT-09: stable delivery id. Indexer events carry payload.eventId
+ * (`<txHash>:<logIndex>`); other callers get a content-derived id. The id
+ * is fixed for the whole delivery sequence (all retries, outbox replays,
+ * process restarts), so receivers can dedupe on it — previously a fresh
+ * randomUUID per attempt made dedupe impossible.
+ */
+export function stableWebhookEventId(event: WebhookEvent): string {
+  const fromPayload = event.payload?.eventId;
+  if (typeof fromPayload === "string" && fromPayload.length > 0) return fromPayload;
+  return createHash("sha256")
+    .update(`${event.type}|${event.orgDid}|${JSON.stringify(event.payload ?? {})}`)
+    .digest("hex");
+}
+
+/** Build the exact delivery body once per delivery sequence (QT-09). */
+export function buildDeliveryBody(event: WebhookEvent): string {
   // Audit M-9: include freshness metadata — HMAC protects integrity but not
   // replay. Recipients SHOULD reject deliveries whose timestamp is older
   // than expires_at.
   const now = Date.now();
-  const body = JSON.stringify({
-    id: randomUUID(),
+  return JSON.stringify({
+    id: stableWebhookEventId(event),
     timestamp: now,
     expires_at: now + DELIVERY_TTL_MS,
     ...event,
   });
+}
+
+function deliverOnce(url: string, body: string, secret?: string): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     (async () => {
       try {
@@ -247,13 +268,169 @@ function deliverOnce(url: string, event: WebhookEvent, secret?: string): Promise
   });
 }
 
+// ------------------------------------------------------------------
+// QT-09: durable outbox (Postgres when configured)
+// ------------------------------------------------------------------
+// Deliveries are persisted BEFORE the first attempt and retried by a
+// worker with exponential backoff until success or dead-letter — a process
+// restart no longer loses them, and the stable body id lets receivers
+// dedupe both retries and replays after a crash between POST and row
+// deletion. Without Postgres (local dev), delivery falls back to the
+// in-process bounded retry below; that path is explicitly non-durable.
+
+export interface OutboxDb {
+  query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }>;
+}
+
+const OUTBOX_MAX_ATTEMPTS = 8;
+const OUTBOX_BATCH = 10;
+const OUTBOX_POLL_MS = 15_000;
+
+const OUTBOX_DDL = `CREATE TABLE IF NOT EXISTS webhook_outbox (
+  id TEXT PRIMARY KEY,
+  url TEXT NOT NULL,
+  secret_enc TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',
+  next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_outbox_due ON webhook_outbox (status, next_attempt_at);`;
+
+let outboxSchemaReady: Promise<void> | null = null;
+let outboxSchemaDb: OutboxDb | null = null;
+function ensureOutboxSchema(db: OutboxDb): Promise<void> {
+  if (outboxSchemaDb !== db) {
+    outboxSchemaDb = db;
+    outboxSchemaReady = null;
+  }
+  outboxSchemaReady ??= db.query(OUTBOX_DDL).then(() => undefined).catch((err) => {
+    outboxSchemaReady = null;
+    throw err;
+  });
+  return outboxSchemaReady;
+}
+
+type OutboxDeliverer = (url: string, body: string, secret?: string) => Promise<boolean>;
+
+const defaultDeliverer: OutboxDeliverer = (url, body, secret) => deliverOnce(url, body, secret);
+
+function outboxBackoffMs(attempts: number): number {
+  return Math.min(5_000 * 2 ** attempts, 300_000);
+}
+
+/** Enqueue one delivery; duplicate ids are ignored (idempotent producer). */
+export async function enqueueWebhook(
+  url: string,
+  body: string,
+  secret?: string,
+  db: OutboxDb | null = pgPool as unknown as OutboxDb | null,
+): Promise<boolean> {
+  if (!db) return false;
+  await ensureOutboxSchema(db);
+  const id = (JSON.parse(body) as { id?: unknown }).id;
+  if (typeof id !== "string" || !id) return false;
+  const secretEnc = secret ? encryptSecret(secret) : "";
+  const res = await db.query(
+    `INSERT INTO webhook_outbox (id, url, secret_enc, body) VALUES ($1,$2,$3,$4)
+     ON CONFLICT (id) DO NOTHING`,
+    [id, url, secretEnc, body],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/** Process one batch of due outbox rows. Returns deliveries succeeded. */
+export async function processOutboxOnce(
+  db: OutboxDb | null = pgPool as unknown as OutboxDb | null,
+  deliver: OutboxDeliverer = defaultDeliverer,
+): Promise<number> {
+  if (!db) return 0;
+  await ensureOutboxSchema(db);
+  const { rows } = await db.query(
+    `SELECT id, url, secret_enc, body, attempts FROM webhook_outbox
+     WHERE status = 'pending' AND next_attempt_at <= now()
+     ORDER BY created_at ASC LIMIT $1`,
+    [OUTBOX_BATCH],
+  );
+  let delivered = 0;
+  for (const row of rows) {
+    const id = String(row.id);
+    const url = String(row.url);
+    const body = String(row.body);
+    const attempts = Number(row.attempts ?? 0);
+    let secret: string | undefined;
+    try {
+      secret = row.secret_enc ? decryptSecret(String(row.secret_enc)) : undefined;
+    } catch {
+      secret = undefined;
+    }
+    let ok = false;
+    try {
+      ok = await deliver(url, body, secret);
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      await db.query("DELETE FROM webhook_outbox WHERE id = $1", [id]);
+      delivered += 1;
+    } else if (attempts + 1 >= OUTBOX_MAX_ATTEMPTS) {
+      await db.query(
+        "UPDATE webhook_outbox SET status = 'dead', attempts = attempts + 1, last_error = 'delivery failed' WHERE id = $1",
+        [id],
+      );
+      console.warn(`Webhook delivery dead-lettered after ${attempts + 1} attempts: ${url} (${id})`);
+    } else {
+      await db.query(
+        "UPDATE webhook_outbox SET attempts = attempts + 1, next_attempt_at = now() + ($2::text || ' milliseconds')::interval, last_error = 'delivery failed' WHERE id = $1",
+        [id, outboxBackoffMs(attempts)],
+      );
+    }
+  }
+  return delivered;
+}
+
+let outboxTimer: NodeJS.Timeout | null = null;
+let outboxProcessing = false;
+
+/** Start the background outbox worker (idempotent; no-op without Postgres). */
+export function startOutboxWorker(): void {
+  if (!pgPool || outboxTimer) return;
+  outboxTimer = setInterval(() => {
+    if (outboxProcessing) return;
+    outboxProcessing = true;
+    void processOutboxOnce()
+      .catch((err) => console.warn("Webhook outbox processing failed:", err))
+      .finally(() => {
+        outboxProcessing = false;
+      });
+  }, OUTBOX_POLL_MS);
+  outboxTimer.unref?.();
+}
+
 export async function deliverWebhook(url: string, event: WebhookEvent, secret?: string): Promise<boolean> {
   if (!isPublicHttpsUrl(url)) {
     console.warn(`Webhook delivery blocked: non-HTTPS or private URL (${url})`);
     return false;
   }
+  const body = buildDeliveryBody(event);
+  if (pgPool) {
+    // Durable path: persist first, attempt within the worker immediately
+    // (fire-and-forget wake), retries survive restarts.
+    try {
+      const enqueued = await enqueueWebhook(url, body, secret);
+      startOutboxWorker();
+      void processOutboxOnce().catch(() => undefined);
+      return enqueued;
+    } catch (err) {
+      console.warn("Webhook outbox enqueue failed; falling back to inline delivery:", err);
+    }
+  }
+  // In-process fallback (no Postgres configured — local dev): bounded
+  // retries with the SAME body/id across attempts.
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    if (await deliverOnce(url, event, secret)) return true;
+    if (await deliverOnce(url, body, secret)) return true;
     if (attempt < MAX_ATTEMPTS - 1) {
       const jitter = Math.random() * 250;
       const delay = Math.min(BASE_BACKOFF_MS * 2 ** attempt + jitter, MAX_BACKOFF_MS);

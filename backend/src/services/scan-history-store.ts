@@ -12,15 +12,38 @@
  * Privacy (Audit M-7): only the keyed target hash, the scan type, the finding
  * count and the timestamp are stored — never the scanned path or repo name.
  */
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import pg from "pg";
 import { PG_URL } from "../config.js";
 
 const { Pool } = pg;
 
-/** Stable, non-reversible label for a scan target (path or repo id). */
+/**
+ * Server-side pepper for scan-target labels (QT-35). Mirrors the tenant-key
+ * pepper pattern: dedicated env first, then the JWT secret (required >= 32
+ * chars in production), then a clearly-marked dev-only constant so local
+ * runs stay deterministic. Read per call so rotation takes effect without a
+ * restart of the module.
+ */
+function scanTargetPepper(): string {
+  const dedicated = process.env.QTRUST_SCAN_TARGET_PEPPER?.trim();
+  if (dedicated && dedicated.length >= 16) return dedicated;
+  const jwt = process.env.QTRUST_JWT_SECRET?.trim();
+  if (jwt && jwt.length >= 16) return jwt;
+  return "qtrust-scan-target-pepper-dev-only";
+}
+
+/**
+ * Stable, non-reversible label for a scan target (path or repo id).
+ * QT-35: keyed HMAC-SHA-256 truncated to 64 bits — a bare SHA-256 of a
+ * low-entropy target (path / owner/repo) is dictionary-reversible, so the
+ * previous "keyed" comment was wrong. Truncation keeps the stored label
+ * shape; the pepper is what makes it non-reversible without the secret.
+ */
 export function hashScanTarget(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 16);
+  // codeql[js/insufficient-password-hash] — HMAC of a high-entropy-peppered
+  // label, not a password hash; the pepper is the server secret.
+  return createHmac("sha256", scanTargetPepper()).update(value).digest("hex").slice(0, 16);
 }
 
 export interface ScanHistoryEntry {

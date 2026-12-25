@@ -302,7 +302,7 @@ credible artifact in the project.
 ## 6. Reproduction
 
 ```bash
-PY="C:/Users/Devesh tiwari/AppData/Local/Programs/Python/Python313/python.exe"   # needs torch, transformers, sklearn, torch_geometric, scipy
+PY="python"   # needs torch, transformers, sklearn, torch_geometric, scipy; set QTRUST_DATASETS_DIR / QTRUST_CODEBERT_CHECKPOINT (see docs/ML_REPRODUCIBILITY.md)
 
 $PY scripts/paper_near_dup.py                     # full near-dup keys, ~40 s
 $PY scripts/paper_codebert_reeval.py              # reuses cached probs, ~5 s

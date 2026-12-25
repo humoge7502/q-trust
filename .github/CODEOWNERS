@@ -1,28 +1,33 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# CODEOWNERS — who is requested to review changes by path.
+# CODEOWNERS — who is requested to review changes by path. (QT-46)
 # ─────────────────────────────────────────────────────────────────────────────
+# Keep exactly ONE CODEOWNERS file (.github/): GitHub uses the first found.
+# Later, more-specific rules take precedence over the "*" wildcard.
 #
-# The line below makes @humoge7502 the default owner for EVERY file in the
-# repository: any PR touching a path without a more specific rule requests
-# review from the owner. This is the correct setup for a single-maintainer
-# project — nothing merges without maintainer review, and branch protection
-# can enforce it (Settings → Branches → Protect `main` → require review
-# from Code Owners).
-#
-# When the team grows, add more-specific rules BELOW the wildcard — later
-# (more specific-path) entries take precedence, e.g.:
-#   /contracts/            @humoge7502 @solidity-reviewer
-#   /backend/              @humoge7502 @backend-reviewer
-#   /frontend/             @humoge7502 @frontend-reviewer
-#   /sdk/                  @humoge7502 @python-reviewer
-#   /inspector/            @humoge7502 @python-reviewer
-#   /planner/              @humoge7502 @ml-reviewer
-#   /.github/workflows/    @humoge7502            # automation changes are sensitive
-#   /docs/                 @humoge7502 @docs-reviewer
-#
-# SECURITY NOTE: CODEOWNERS files can live at repo root or in .github/ or
-# docs/ — GitHub uses the first found. Keep exactly one to avoid ambiguity.
-# A team name (@q-trust/core) can replace usernames once an org exists.
+# Team wired in from actual repo collaborators/contributors (verified
+# 2026-12-23): @humoge7502 (maintainer), @abhijeetmiskin1,
+# @deveshtiwari1025-debug, @Gracy769, @CoolCoderKrishna (Krishna Puri),
+# @KanimozhiL16. Sensitive paths (contracts, relayer/backend, workflows)
+# carry the full team so a second reviewer is always requested; branch
+# protection on `main` requires a code-owner approval (see issue #218 QT-46).
 # ─────────────────────────────────────────────────────────────────────────────
 
-* @humoge7502
+*                       @humoge7502
+
+/contracts/             @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug @CoolCoderKrishna @KanimozhiL16 @Gracy769
+/backend/               @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug @CoolCoderKrishna @KanimozhiL16 @Gracy769
+/.github/workflows/     @humoge7502 @abhijeetmiskin1 @deveshtiwari1025-debug
+/deploy/                @humoge7502 @abhijeetmiskin1
+/docker-compose.yml     @humoge7502 @abhijeetmiskin1
+/docker-compose.demo.yml @humoge7502 @abhijeetmiskin1
+
+/frontend/               @humoge7502 @Gracy769 @CoolCoderKrishna
+/sdk/                   @humoge7502 @KanimozhiL16 @abhijeetmiskin1
+/inspector/             @humoge7502 @KanimozhiL16 @abhijeetmiskin1
+/scanner-service/       @humoge7502 @KanimozhiL16
+/planner/               @humoge7502 @CoolCoderKrishna @KanimozhiL16
+/qtrust_ai/             @humoge7502 @KanimozhiL16
+
+/docs/                   @humoge7502 @Gracy769
+/SECURITY.md            @humoge7502 @abhijeetmiskin1
+/.gitleaks.toml         @humoge7502 @abhijeetmiskin1

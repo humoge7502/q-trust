@@ -61,6 +61,13 @@ contract PolicyCommitment is AccessControl, ReentrancyGuard, Pausable, Initializ
     bytes32 public constant POLICY_AUTHORITY_ROLE = keccak256("POLICY_AUTHORITY_ROLE");
 
 
+    /// @notice QT-11: emergency pause-only role. Guardians hold this
+
+    ///         (fast brake); unpause stays with the 7-day timelock admin.
+
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
+
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         // Prevent initialization of the raw implementation (UUPS best practice).
@@ -69,6 +76,7 @@ contract PolicyCommitment is AccessControl, ReentrancyGuard, Pausable, Initializ
 
     function initialize() public initializer {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         _grantRole(POLICY_AUTHORITY_ROLE, msg.sender);
     }
 
@@ -135,7 +143,7 @@ contract PolicyCommitment is AccessControl, ReentrancyGuard, Pausable, Initializ
     }
 
     /// @notice Pause all operations
-    function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
