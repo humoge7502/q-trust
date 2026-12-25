@@ -76,16 +76,19 @@ Phase 2 inventories large Git objects, removes two identical rendered media
 copies, and checks future changes in CI. External storage migration remains
 subject to the owner-approved retrieval and validation gates above.
 
+Phase 3 generates the complete navigated reference from canonical Markdown in
+`docs/` and creates a non-deploying compatibility candidate. The legacy site
+remains intact at existing URLs. See `docs-v2/MIGRATION.md` for owner-approved
+cutover, redirects and rollback before retiring MkDocs.
+
 Further work requires separate, reviewable pull requests:
 
-1. Finish the staged docs migration using `docs-v2/MIGRATION.md`. Verify content
-   parity, public URLs, redirects, build and rollback before retiring MkDocs.
-2. Establish app/service/library boundaries in an architectural decision
+1. Establish app/service/library boundaries in an architectural decision
    record. For each migration update imports, lockfiles, CI paths and caches,
    Docker COPY/build contexts, Render/Vercel configs, deployed integration
    paths, scripts and published package entry points in one PR. Prove packaging,
    clean-clone reproducibility and deployment parity before merging.
-3. Separate shared scripts by lifecycle and owner. Start with an inventory of
+2. Separate shared scripts by lifecycle and owner. Start with an inventory of
    invocations; preserve documented command-line entry points during migration.
 
 The intended result is a leaner root with stable, independently testable
