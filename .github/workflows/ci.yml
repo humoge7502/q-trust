@@ -293,13 +293,15 @@ jobs:
       # docs-v2/.npmrc sets `min-release-age=7` as the install-time half of the
       # dependabot cooldown. Only npm >= 11.10 recognises that key; on older npm
       # it is accepted and ignored WITHOUT a warning, so the cooldown would
-      # silently not exist. Node 22's bundled npm qualifies, and the assertion
-      # below makes that a fact the job checks rather than an assumption -- an
-      # ignored key and an enforced one are otherwise indistinguishable.
+      # silently not exist. Node 22 bundles npm 10.9.x, which does NOT qualify,
+      # so the step below installs npm 11 first and asserts the version before
+      # trusting the configured value -- an ignored key and an enforced one are
+      # otherwise indistinguishable.
       - name: Verify npm honours docs-v2/.npmrc min-release-age
         working-directory: docs-v2
         run: |
           set -e
+          npm install -g npm@11
           echo "npm $(npm --version) on node $(node --version)"
           # `npm config get` returns the configured value even on npm versions
           # that do not implement the key, so the value check alone cannot
