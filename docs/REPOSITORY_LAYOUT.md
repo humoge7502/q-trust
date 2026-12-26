@@ -8,7 +8,7 @@ project concern to be placed at its root.
 | Concern | Current owning paths |
 | --- | --- |
 | Web application and API | `frontend/`, `backend/` |
-| Hosted compute | `scanner-service/`, `planner-service/`, `ml-inference/` |
+| Hosted compute | `scanner-service/`, `planner-service/`, `services/ml-inference/` |
 | Python libraries and planner | `sdk/`, `inspector/`, `planner/`, `qtrust_common/` |
 | ML factory, detection and experiments | `qtrust/`, `qtrust_ai/`, `qtrust_data/`, `qtrust_bench/` |
 | Smart contracts and integrations | `contracts/`, `cbom-action/`, root `action.yml` |
@@ -18,6 +18,9 @@ project concern to be placed at its root.
 | Historical engineering evidence | `reports/`, including `reports/project-history/` |
 | Demonstrations and growth | `showcase/`, `pilot/`, `growth/`, `brag-output/`, frozen `hackathon/` |
 | Shared automation and verification | `scripts/`, `tests/`, `.github/` |
+
+See [ADR 0007](https://github.com/humoge7502/q-trust/blob/main/docs/adr/0007-monorepo-boundaries.md) for the architecture boundary
+policy, the relocated Compose service and the protected external entry points.
 
 Prefer a subsystem's own tests and scripts for code that belongs to that
 subsystem. Use root scripts only for cross-cutting automation and release checks.
