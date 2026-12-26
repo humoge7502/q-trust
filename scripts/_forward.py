@@ -7,15 +7,14 @@ import runpy
 import sys
 
 
-def forward(module_name: str, legacy_file: str, implementation: str) -> None:
+def forward(namespace: dict, implementation: str) -> None:
     """Run the fixed, repository-relative target with the current interpreter.
 
-    Direct execution keeps the working directory, environment, Python flags,
-    argument values and exit status. Normal imports retain a real module
-    under the original name (needed for existing script-to-script callers).
-    No subprocess, shell interpolation or model/data initialization is added.
+    Direct execution preserves CLI behavior. Imports execute in the caller's
+    original module namespace, including modules created via
+    spec_from_file_location/module_from_spec without a sys.modules entry.
     """
-    root = Path(legacy_file).resolve().parent.parent
+    root = Path(namespace["__file__"]).resolve().parent.parent
     target = (root / implementation).resolve()
     if not target.is_relative_to(root) or not target.is_file():
         raise RuntimeError(f"Missing or invalid script implementation: {implementation}")
@@ -23,6 +22,7 @@ def forward(module_name: str, legacy_file: str, implementation: str) -> None:
     # Match Python's direct-script lookup order, with legacy shared helpers
     # still available. The canonical directory must win over root shims.
     sys.path.insert(0, str(target.parent))
+    module_name = namespace["__name__"]
     if module_name == "__main__":
         runpy.run_path(str(target), run_name="__main__")
         return
@@ -30,14 +30,11 @@ def forward(module_name: str, legacy_file: str, implementation: str) -> None:
     spec = importlib.util.spec_from_file_location(module_name, target)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load {implementation}")
-    previous = sys.modules.get(module_name)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        if previous is None:
-            sys.modules.pop(module_name, None)
-        else:
-            sys.modules[module_name] = previous
-        raise
+    # Execute into the actual module object the caller owns. Replacing an
+    # entry in sys.modules does not populate a dynamically loaded module.
+    namespace.update(__file__=str(target), __loader__=spec.loader,
+                     __spec__=spec, __cached__=spec.cached)
+    code = spec.loader.get_code(module_name)
+    if code is None:
+        raise ImportError(f"No source code for {implementation}")
+    exec(code, namespace)

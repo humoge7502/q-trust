@@ -28,9 +28,11 @@ def expected_shim(target: str) -> str:
         return (
             '#!/usr/bin/env python3\n'
             f'"""Compatibility entry point; implementation: {target}."""\n\n'
-            'if __package__:\n    from ._forward import forward\n'
-            'else:\n    from _forward import forward\n\n'
-            f'forward(__name__, __file__, "{target}")\n'
+            'if __package__ == "scripts":\n    from ._forward import forward\n'
+            'else:\n    import sys\n    from pathlib import Path\n'
+            '    sys.path.insert(0, str(Path(__file__).resolve().parent))\n'
+            '    from _forward import forward\n\n'
+            f'forward(globals(), "{target}")\n'
         )
     if target.endswith(".sh"):
         return (

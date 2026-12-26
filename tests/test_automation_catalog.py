@@ -101,6 +101,29 @@ class ForwardingTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), f"23 {self.target}")
 
 
+    def test_dynamic_import_populates_original_module_without_sys_modules(self):
+        # Import exactly like planner/tests/test_loo_shards.py: the legacy
+        # scripts directory is not on sys.path, and the caller never registers
+        # the module in sys.modules before executing it.
+        harness = (
+            "import importlib.util, sys; "
+            "spec=importlib.util.spec_from_file_location('example_dynamic', sys.argv[1]); "
+            "m=importlib.util.module_from_spec(spec); "
+            "assert 'example_dynamic' not in sys.modules; "
+            "spec.loader.exec_module(m); "
+            "assert 'example_dynamic' not in sys.modules; "
+            "assert m.helper() == 23; "
+            "m.VALUE = 31; "
+            "assert m.helper() == 31; "
+            "assert m.helper.__globals__ is m.__dict__; "
+            "print(m.__file__)"
+        )
+        result = subprocess.run([sys.executable, "-c", harness, str(self.legacy)],
+                                cwd=self.root / "planner", capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(self.target))
+
+
 class ActualEntryPointTests(unittest.TestCase):
     def compare(self, direct, legacy):
         with tempfile.TemporaryDirectory() as cwd:
