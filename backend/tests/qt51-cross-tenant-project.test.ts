@@ -49,10 +49,12 @@ describe("QT-51 — a project is always created in the caller's own tenant", () 
     return { accessToken: body.accessToken, organization: body.organization };
   }
 
-  it("ignores a forged orgId and scopes the project to the caller's organisation", async () => {
+  it("rejects a forged orgId instead of creating a project in any tenant", async () => {
     const uniq = Date.now();
     const victim = await onboardOrg(`VictimCorp-${uniq}`, `victim-${uniq}@qt51.example`);
     const attacker = await onboardOrg(`AttackerCorp-${uniq}`, `attacker-${uniq}@qt51.example`);
+    const victimBefore = tenantStore.listProjects(victim.organization.id).length;
+    const attackerBefore = tenantStore.listProjects(attacker.organization.id).length;
 
     // The attacker targets the victim's organisation id explicitly.
     const res = await app.inject({
@@ -66,40 +68,22 @@ describe("QT-51 — a project is always created in the caller's own tenant", () 
       },
     });
 
-    expect(res.statusCode).toBe(201);
-    const created = res.json().project as { id: string; orgId: string };
+    // The unknown field is rejected outright, not silently discarded — the
+    // issue's acceptance criterion is that unknown body fields are rejected.
+    expect(res.statusCode).toBe(400);
 
-    // The project belongs to the attacker, not the victim.
-    expect(created.orgId).toBe(attacker.organization.id);
-    expect(created.orgId).not.toBe(victim.organization.id);
-
-    // It is reachable through the attacker's own tenant.
-    const attackerProjects = await app.inject({
-      method: "GET",
-      url: "/v1/enterprise/projects",
-      headers: { authorization: `Bearer ${attacker.accessToken}` },
-    });
-    expect(attackerProjects.statusCode).toBe(200);
-    const attackerIds = (attackerProjects.json().projects as Array<{ id: string }>).map((p) => p.id);
-    expect(attackerIds).toContain(created.id);
-
-    // And NOT through the victim's tenant, nor in the underlying store.
-    const victimProjects = await app.inject({
-      method: "GET",
-      url: "/v1/enterprise/projects",
-      headers: { authorization: `Bearer ${victim.accessToken}` },
-    });
-    expect(victimProjects.statusCode).toBe(200);
-    const victimIds = (victimProjects.json().projects as Array<{ id: string }>).map((p) => p.id);
-    expect(victimIds).not.toContain(created.id);
-
-    expect(tenantStore.getProject(victim.organization.id, created.id)).toBeNull();
-    expect(tenantStore.getProject(attacker.organization.id, created.id)).not.toBeNull();
+    // Neither tenant gains a project.
+    expect(tenantStore.listProjects(victim.organization.id).length).toBe(victimBefore);
+    expect(tenantStore.listProjects(attacker.organization.id).length).toBe(attackerBefore);
+    expect(
+      tenantStore.listProjects(victim.organization.id).some((p) => p.name === "Injected Project"),
+    ).toBe(false);
   });
 
-  it("ignores other injected identity fields such as createdBy", async () => {
+  it("rejects other injected identity fields such as createdBy", async () => {
     const uniq = Date.now();
     const org = await onboardOrg(`InjectCorp-${uniq}`, `inject-${uniq}@qt51.example`);
+    const before = tenantStore.listProjects(org.organization.id).length;
 
     const res = await app.inject({
       method: "POST",
@@ -113,15 +97,15 @@ describe("QT-51 — a project is always created in the caller's own tenant", () 
       },
     });
 
-    expect(res.statusCode).toBe(201);
-    const created = res.json().project as { orgId: string; createdBy: string };
-    expect(created.orgId).toBe(org.organization.id);
-    expect(created.createdBy).not.toBe("00000000-0000-0000-0000-000000000000");
+    expect(res.statusCode).toBe(400);
+    expect(tenantStore.listProjects(org.organization.id).length).toBe(before);
   });
 
-  it("still creates the project normally when no forged field is supplied", async () => {
+  it("still creates the project normally, attributed to the authenticated user", async () => {
     const uniq = Date.now();
-    const org = await onboardOrg(`HappyCorp-${uniq}`, `happy-${uniq}@qt51.example`);
+    const email = `happy-${uniq}@qt51.example`;
+    const org = await onboardOrg(`HappyCorp-${uniq}`, email);
+    const owner = tenantStore.getUserByEmail(email)!;
 
     const res = await app.inject({
       method: "POST",
@@ -138,12 +122,16 @@ describe("QT-51 — a project is always created in the caller's own tenant", () 
     expect(res.statusCode).toBe(201);
     const created = res.json().project as {
       orgId: string;
+      createdBy: string;
       name: string;
       environment: string;
       crqcHorizonYears: number;
     };
     expect(created.orgId).toBe(org.organization.id);
     expect(created.name).toBe("Legitimate Project");
+    // The creator must be exactly the authenticated user — not merely some
+    // other value that happens to differ from the forged input.
+    expect(created.createdBy).toBe(owner.id);
     // The legitimate optional fields must still be honoured after the fix.
     expect(created.environment).toBe("staging");
     expect(created.crqcHorizonYears).toBe(12);

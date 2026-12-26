@@ -652,7 +652,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
             ]),
           ),
           crqcHorizonYears: Type.Optional(Type.Number({ minimum: 1, maximum: 30 })),
-        }),
+        }, { additionalProperties: false }),
       },
     },
     async (request, reply) => {
