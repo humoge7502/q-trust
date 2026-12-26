@@ -391,13 +391,22 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-      # app.py imports only fastapi/pydantic at module load; onnxruntime /
-      # transformers / torch / numpy are lazy-imported in the inference path.
-      # Tests use QTRUST_ML_LAZY_LOAD=1 and never download a model.
+      # The unit tests use QTRUST_ML_LAZY_LOAD=1 and never download a model, so
+      # they need only fastapi/pydantic. That is exactly why they cannot see a
+      # dependency conflict: transformers is lazy-imported by app.py, so a
+      # broken pin set still passes here. The resolver check below is what
+      # actually gates requirements.txt.
       - name: Install ml-inference test dependencies
         run: pip install fastapi==0.115.6 pydantic==2.10.4 pytest httpx
       - name: Run ml-inference health/auth contract tests (D-09)
         run: pytest ml-inference/tests/ -v
+      # Regression gate for the transformers 5.x break: requirements.txt pinned
+      # transformers 5.25.0 next to huggingface_hub 0.27.1, which cannot
+      # resolve together, so the Docker image stopped building on main while
+      # this job stayed green. Resolve the real file, hoisted out of the
+      # service's constraints, and fail on any conflict.
+      - name: Requirements resolve (no conflict)
+        run: pip install --dry-run --ignore-installed -r ml-inference/requirements.txt
 
   metric-consistency:
     name: Metric Consistency Gate

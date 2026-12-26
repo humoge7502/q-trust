@@ -4,4 +4,8 @@ pydantic==2.10.4
 onnxruntime==1.20.1
 transformers==5.25.0
 numpy==2.2.1
-huggingface_hub==0.27.1
+# transformers 5.x requires huggingface-hub>=2.4,<3. Pinning hub at 0.27.1
+# alongside transformers 5.x is an unresolvable set: the Docker image cannot
+# be built at all. Keep the two in step; verify with
+# `pip install --dry-run -r ml-inference/requirements.txt` (CI does).
+huggingface_hub==2.8.0
