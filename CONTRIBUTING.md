@@ -75,15 +75,24 @@ Postgres, Redis, planner, Prometheus, Alertmanager, Grafana):
 ## Workflow: branches, commits, PRs
 
 - **Branch naming:** `feat/<short-slug>`, `fix/<short-slug>`,
-  `docs/<short-slug>`, `chore/<short-slug>` — branched from `main`.
-- **Conventional commits:** `feat:`, `fix:`, `docs:`, `test:`, `refactor:`,
-  `chore:`, `perf:` — e.g. `fix(inspector): dedupe AST+regex findings`.
+  `hotfix/<short-slug>`, `security/<short-slug>`, `docs/<short-slug>`,
+  `refactor/<short-slug>`, `test/<short-slug>`, `chore/<short-slug>` —
+  branched from `main`. Never develop directly on `main`.
+- **Conventional commits:** `feat:`, `fix:`, `docs:`, `style:`, `refactor:`,
+  `perf:`, `test:`, `build:`, `ci:`, `chore:`, `revert:` — e.g.
+  `fix(inspector): dedupe AST+regex findings`. The same Conventional Commits
+  shape is enforced on pull request titles by CI.
 - **PRs:** target `main`, fill in
   [`.github/PULL_REQUEST_TEMPLATE.md`](https://github.com/humoge7502/q-trust/blob/main/.github/PULL_REQUEST_TEMPLATE.md)
   (summary, changes, testing checklist, security considerations, breaking
   changes), and link issues with `Closes #N` / `Refs #N`.
   Reviewers: work through
   [`.github/REVIEW_CHECKLIST.md`](.github/REVIEW_CHECKLIST.md) before approving.
+- **Full workflow:** [`docs/GIT_WORKFLOW.md`](docs/GIT_WORKFLOW.md) covers
+  clone → branch → commit → push → PR → CI → review → merge → release.
+  [`docs/GITHUB_GOVERNANCE.md`](docs/GITHUB_GOVERNANCE.md) records the branch
+  protection, required checks, and security settings configured on this
+  repository.
 
 ## Testing expectations
 

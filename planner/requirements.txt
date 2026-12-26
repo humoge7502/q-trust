@@ -1,6 +1,12 @@
 # REG-24: use pip-compile or uv lock for reproducible builds (was lower-bound only)
-torch>=2.14.0,<3.0
-torch-geometric>=2.8.1
+# torch 2.16 removed `torch.jit.script`, which torch-geometric 2.8.1 calls at
+# import time (torch_geometric/nn/pool/select/base.py:65) — under the old
+# `torch<3.0` ceiling every fresh install floated to 2.16 and all planner test
+# modules died during collection with AttributeError. planner/requirements.lock
+# resolves torch==2.15.0 / torch-geometric==2.8.1; raise these ceilings together
+# after confirming the GeOmetric release that stops calling jit.script.
+torch>=2.14.0,<2.16
+torch-geometric>=2.8.1,<2.9
 scipy>=1.12
 fastapi>=0.141.1
 uvicorn>=0.57.0

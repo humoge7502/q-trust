@@ -93,6 +93,15 @@ Counts drift legitimately when tests are added — update this file when they do
 - Preserve uncommitted user work and other checkouts. Sibling worktrees are
   not yours to touch.
 - Never weaken a test or security gate to make a run green. Fix the root cause.
+- Never commit directly to `main`, never force-push a protected branch, and
+  never bypass or disable branch protection, rulesets, or required checks.
+  Work on a branch and open a pull request.
+- Never disable a CI check, delete or skip a test, or narrow a gate's scope to
+  get a PR merged. A check that blocks is doing its job; fix what it found.
+- Run the tests that cover your change before proposing it, and read your own
+  diff before requesting review. Report what you actually ran.
+- Keep changes focused. Do not reformat, rename, or refactor unrelated code in
+  the same change — it makes review and revert harder.
 - Never claim a test/inference/deployment was verified unless actually run.
   Distinguish: Implemented / Locally tested / Mocked / Testnet tested /
   Externally verified / Production deployed / Owner action required.
@@ -102,6 +111,8 @@ Counts drift legitimately when tests are added — update this file when they do
 ## Docs pointers
 
 - Setup & quick start: `README.md` · Judge demo: `docs/DEMO_RUNBOOK.md`
+- Contribution workflow (clone → PR → merge → release): `docs/GIT_WORKFLOW.md`
+- Branch protection, required checks, release gates: `docs/GITHUB_GOVERNANCE.md`
 - Deployment state: `deploy/STATUS.md` (dated banners supersede history)
 - Security: `SECURITY.md`, `.gitleaks.toml`
 - Mission evidence: `reports/mission_3/` (scientific integrity),

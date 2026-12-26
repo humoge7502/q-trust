@@ -14,7 +14,7 @@
 #     • publish-pypi.yml   (release: published  → qtrust-sdk / qtrust-inspector)
 #     • publish-docker.yml (tag push v*         → GHCR backend/planner images)
 #
-# FIRST-RUN SETUP (see AUTOMATION-GUIDE.md for the full runbook)
+# FIRST-RUN SETUP (see docs/GIT_WORKFLOW.md §10 "Release" for the runbook)
 #   1. Merge this file and `.github/release-drafter.yml` to the default
 #      branch (config is read from the default branch only).
 #   2. Create the labels referenced by the config (feat, fix, security,
@@ -22,10 +22,9 @@
 #      Issues → Labels — release-drafter does not create them for you.
 #   3. Label merged PRs; the next push to `main` produces the first draft.
 #
-# PINNING NOTE: the repo's existing 7 workflows pin actions by commit SHA.
-# This file uses the readable `@v6` tag so it works out of the box; once
-# adopted, consider pinning to the full commit SHA to match repo style:
-#   release-drafter/release-drafter@<full-sha> # v6.x.x
+# PINNING NOTE: like every other workflow in this repo, the action below is
+# pinned by full commit SHA with the release it corresponds to in a trailing
+# comment. Bump both together — never replace the SHA with a floating tag.
 # ─────────────────────────────────────────────────────────────────────────────
 
 name: Release Drafter
@@ -64,7 +63,7 @@ jobs:
         # Drafts release notes from merged PRs, grouped by label into the
         # categories defined in .github/release-drafter.yml. Maintainers
         # publish when ready — this step never publishes on its own.
-        # S-8 fix: pinned by commit SHA (v6.1.0); update by moving the SHA.
+        # S-8 fix: pinned by commit SHA (v7.7.0); update by moving the SHA.
         uses: release-drafter/release-drafter@34d80673e067bdc0c24568d3af899c216adcfaa9 # v7.7.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

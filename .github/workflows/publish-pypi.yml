@@ -25,6 +25,7 @@ jobs:
   publish-sdk:
     name: Build & publish qtrust-sdk
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: pypi
     permissions:
       id-token: write
@@ -49,6 +50,7 @@ jobs:
   publish-inspector:
     name: Build & publish qtrust-inspector
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: pypi
     permissions:
       id-token: write

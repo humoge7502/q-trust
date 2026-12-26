@@ -51,9 +51,13 @@ jobs:
   contract-verify:
     name: Basescan Contract Verification
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     # Verification only makes sense against freshly merged main deployments.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # 30m bound, not derived from PR runs because this job never runs on one.
+    # Measured across the last 12 push-to-main runs: 28-40s typical, one
+    # 5m27s outlier. 30m is ~5x the worst observed, which covers a slow
+    # Basescan API without letting a hung verification hold the run open.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -260,16 +264,102 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
-      # Audit the dependency tree that actually ships. The only remaining
-      # advisory is a dev-only eslint-config-next -> fast-glob -> braces chain
-      # (CVE-2026-93687 / GHSA-vfj7-8cjw-p6xm), and GitHub lists no patched
-      # braces release yet. The production tree is clean.
+      # Audit the dependency tree that actually ships. The `overrides` block in
+      # package.json pins every transitive advisory that had a patched release
+      # (axios, es-toolkit, hono, semver, vite); this gate is what keeps them
+      # pinned. As of 2026-12-24 the production tree reports 0 vulnerabilities.
+      # The full tree still carries one moderate — semver 6.3.1, the root copy
+      # that @babel/* and the eslint plugins require — which is dev-only and out
+      # of scope for the `--omit=dev` resolve below. If this gate fails, raise
+      # the matching override rather than dropping the flag.
       - run: npm audit --omit=dev --audit-level=high
         working-directory: frontend
       # Design-token ratchet (hallmark Floor rule 1 / sloplint gate 48): the
       # raw-Tailwind-palette count must not grow. Baseline lives in
       # .hallmark/token-baseline.json; lower it with `--update` after cleanup.
       - run: node scripts/lint_tokens.mjs
+
+  docs:
+    name: Docs Build (VitePress)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.11.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: docs-v2/package-lock.json
+      # docs-v2/.npmrc sets `min-release-age=7` as the install-time half of the
+      # dependabot cooldown. Only npm >= 11.10 recognises that key; on older npm
+      # it is accepted and ignored WITHOUT a warning, so the cooldown would
+      # silently not exist. Node 22 bundles npm 10.9.x, which does NOT qualify,
+      # so the step below installs npm 11 first and asserts the version before
+      # trusting the configured value -- an ignored key and an enforced one are
+      # otherwise indistinguishable.
+      - name: Verify npm honours docs-v2/.npmrc min-release-age
+        working-directory: docs-v2
+        run: |
+          set -e
+          npm install -g npm@11
+          echo "npm $(npm --version) on node $(node --version)"
+          # `npm config get` returns the configured value even on npm versions
+          # that do not implement the key, so the value check alone cannot
+          # distinguish enforced from ignored. Gate on a supporting version
+          # first (min-release-age needs npm >= 11.10), then check the value
+          # to catch configuration drift.
+          npm_ver="$(npm --version)"
+          npm_major="${npm_ver%%.*}"
+          npm_minor="${npm_ver#*.}"
+          npm_minor="${npm_minor%%.*}"
+          if [ "${npm_major}" -lt 11 ] || { [ "${npm_major}" -eq 11 ] && [ "${npm_minor}" -lt 10 ]; }; then
+            echo "::error::npm ${npm_ver} does not support min-release-age (needs >= 11.10); the config-get check below would pass on an ignored key. Install a newer npm instead of trusting it."
+            exit 1
+          fi
+          got="$(npm config get min-release-age)"
+          echo "min-release-age resolves to: ${got}"
+          if [ "${got}" != "7" ]; then
+            echo "::error::npm is not applying min-release-age=7 from docs-v2/.npmrc (got '${got}'). The supply-chain cooldown depends on this; install npm >= 11.10 rather than dropping the key."
+            exit 1
+          fi
+      # docs-v2 is the third npm package in this repo and, until this job, the
+      # only one with no gate: both npm audit steps above are scoped by
+      # working-directory to backend/ and frontend/, and nothing built the site.
+      # That is how vite 6.4.5 (below the 6.4.6 floor for GHSA-p4f5-76q4-ffq7)
+      # and es-toolkit 1.52.0 (below the 1.53.1 floor for GHSA-mc5p-3gj7-h877)
+      # sat open. The `overrides` floors in docs-v2/package.json hold them
+      # patched; if this audit fails, raise the matching override rather than
+      # dropping the gate. No --omit=dev here: every dependency is a
+      # devDependency, so the whole tree is the one that ships.
+      - run: npm ci
+        working-directory: docs-v2
+      - run: npm audit --audit-level=high
+        working-directory: docs-v2
+      # Builds the real site, so a vite/vitepress bump that breaks plugin
+      # resolution or mermaid rendering fails here instead of at deploy time.
+      - run: npm run docs:build
+        working-directory: docs-v2
+
+  scanner-service:
+    name: Hosted Scanner Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # scanner-service is deployed as a Vercel Python function and had no test
+      # gate: its 18 tests only ran if a human remembered to run them. The
+      # parity test does NOT need torch — it shells out to the reference CLI
+      # (backend/scripts/run_inspector.py), so the inspector package has to be
+      # installed for that subprocess to import qtrust_inspector.
+      - name: Install scanner-service dependencies
+        run: pip install -r scanner-service/requirements.txt pytest
+      - name: Install inspector (reference CLI for the parity test)
+        run: pip install -e ./inspector
+      - name: Run scanner-service tests
+        run: pytest scanner-service/tests -v
 
   planner:
     name: Planner Tests (GNN + RL)
@@ -283,12 +373,22 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install planner dependencies (CPU torch)
+        # requirements.txt caps torch<2.16: torch 2.16 removed `torch.jit.script`,
+        # which torch-geometric 2.8.1 calls at import time. The CPU index has to
+        # be carried onto THIS install rather than done as a preceding
+        # `pip install torch` — resolving the cap against PyPI alone would fetch
+        # the multi-gigabyte CUDA build. `2.15.0+cpu` outranks PyPI's `2.15.0`
+        # under PEP 440 local-version ordering, so the CPU wheel wins the resolve.
         run: |
           # Install the committed lockfile (torch 2.15.0 + torch-geometric 2.8.1);
           # unpinned latest torch 2.16 removed torch.jit.script used by torch-geometric.
           pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
           pip install -r planner/requirements.lock
-          pip install pytest httpx
+          # pytest and httpx are deliberately not in the lockfile, so they are
+          # the only thing this line may add. scipy and numpy ARE locked; an
+          # unpinned re-install after `-r` silently floats them past the
+          # resolved versions, so pin them to what the lockfile chose.
+          pip install pytest httpx "scipy==1.18.1" "numpy==2.5.5"
       - name: Run planner tests
         run: pytest planner/tests/ -v
         env:
