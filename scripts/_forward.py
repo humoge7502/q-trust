@@ -7,6 +7,13 @@ import runpy
 import sys
 
 
+class _NamespaceModule:
+    """A module-like view whose ``__dict__`` is the caller's namespace."""
+
+    def __init__(self, namespace: dict) -> None:
+        self.__dict__ = namespace
+
+
 def forward(namespace: dict, implementation: str) -> None:
     """Run the fixed, repository-relative target with the current interpreter.
 
@@ -31,10 +38,9 @@ def forward(namespace: dict, implementation: str) -> None:
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load {implementation}")
     # Execute into the actual module object the caller owns. Replacing an
-    # entry in sys.modules does not populate a dynamically loaded module.
+    # entry in sys.modules does not populate a dynamically loaded module, so
+    # expose the caller's namespace through the loader's public exec_module()
+    # API instead of invoking exec() directly.
     namespace.update(__file__=str(target), __loader__=spec.loader,
                      __spec__=spec, __cached__=spec.cached)
-    code = spec.loader.get_code(module_name)
-    if code is None:
-        raise ImportError(f"No source code for {implementation}")
-    exec(code, namespace)
+    spec.loader.exec_module(_NamespaceModule(namespace))
