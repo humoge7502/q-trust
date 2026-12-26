@@ -416,6 +416,22 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           passwordHash: hashPassword(body.password),
         });
       }
+      // QT-49: addMembership *overwrites* the role of an existing membership
+      // rather than creating a second one, so re-POSTing an existing member's
+      // email was a silent role change. That let an admin holding
+      // members:manage demote an owner — including the last one — without
+      // passing either guard that PATCH and DELETE enforce
+      // ("last_owner_protected"). Role changes must go through PATCH, which
+      // checks the owner-cap and last-owner invariants; this route only
+      // creates. Without this check the last-owner invariant is unenforceable.
+      const existingMembership = tenantStore.getMembershipForUser(user.id, claims.orgId);
+      if (existingMembership) {
+        return reply.code(409).send({
+          error: "This user is already a member of the organization",
+          code: "membership_exists",
+          membershipId: existingMembership.id,
+        });
+      }
       const membership = tenantStore.addMembership(claims.orgId, user.id, body.role);
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
