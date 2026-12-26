@@ -45,6 +45,7 @@ assets/
 deploy/
 ops/
 growth/
+services/
 planner/tests/
 planner/training/
 backend/tests/

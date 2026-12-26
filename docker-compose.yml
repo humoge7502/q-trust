@@ -151,7 +151,7 @@ services:
 
   ml-inference:
     build:
-      context: ./ml-inference
+      context: ./services/ml-inference
       dockerfile: Dockerfile
     image: qtrust-ml-inference:1.0.0
     container_name: qtrust-ml-inference
