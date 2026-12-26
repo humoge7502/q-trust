@@ -8,7 +8,7 @@ project concern to be placed at its root.
 | Concern | Current owning paths |
 | --- | --- |
 | Web application and API | `frontend/`, `backend/` |
-| Hosted compute | `scanner-service/`, `planner-service/`, `ml-inference/` |
+| Hosted compute | `scanner-service/`, `planner-service/`, `services/ml-inference/` |
 | Python libraries and planner | `sdk/`, `inspector/`, `planner/`, `qtrust_common/` |
 | ML factory, detection and experiments | `qtrust/`, `qtrust_ai/`, `qtrust_data/`, `qtrust_bench/` |
 | Smart contracts and integrations | `contracts/`, `cbom-action/`, root `action.yml` |
@@ -18,6 +18,9 @@ project concern to be placed at its root.
 | Historical engineering evidence | `reports/`, including `reports/project-history/` |
 | Demonstrations and growth | `showcase/`, `pilot/`, `growth/`, `brag-output/`, frozen `hackathon/` |
 | Shared automation and verification | `scripts/`, `tests/`, `.github/` |
+
+See [ADR 0007](https://github.com/humoge7502/q-trust/blob/main/docs/adr/0007-monorepo-boundaries.md) for the architecture boundary
+policy, the relocated Compose service and the protected external entry points.
 
 Prefer a subsystem's own tests and scripts for code that belongs to that
 subsystem. Use root scripts only for cross-cutting automation and release checks.
@@ -46,6 +49,10 @@ manifest with a justified, reviewed change. Remove obsolete entries when
 relocating a root path. The separate Repository Layout workflow runs on PRs and
 pushes to main; a repository administrator can make its check required after
 review without changing or replacing existing security gates.
+
+Phase 5 categorizes shared automation in the [script catalog](https://github.com/humoge7502/q-trust/blob/main/scripts/README.md),
+relocates subsystem-specific implementations, and preserves existing CLI paths
+with compatibility forwarding entry points.
 
 ## Artifacts and evidence
 
@@ -88,8 +95,9 @@ Further work requires separate, reviewable pull requests:
    Docker COPY/build contexts, Render/Vercel configs, deployed integration
    paths, scripts and published package entry points in one PR. Prove packaging,
    clean-clone reproducibility and deployment parity before merging.
-2. Separate shared scripts by lifecycle and owner. Start with an inventory of
-   invocations; preserve documented command-line entry points during migration.
+2. Continue reviewing multi-component automation and versioned reproducibility
+   commands before any further movement or retirement. The Phase 5 catalog
+   and compatibility entry points preserve existing invocations.
 
 The intended result is a leaner root with stable, independently testable
 subsystems. Layout changes alone are not evidence of production readiness.
