@@ -153,7 +153,12 @@ export async function buildServer(): Promise<FastifyInstance> {
       },
     },
     bodyLimit: 1 * 1024 * 1024,
-    ajv: { customOptions: { coerceTypes: false } },
+    // QT-51: removeAdditional:false — Fastify's AJV default silently strips
+    // properties a schema forbids with additionalProperties:false. That made an
+    // "unknown body fields are rejected" requirement unenforceable: the
+    // handler never sees the field and cannot refuse it. With removal off an
+    // unknown property is a validation error (400) instead of a silent drop.
+    ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
     // QT-04: behind a tunnel/edge proxy the socket peer is the proxy, so
     // request.ip is identical for every caller unless the forwarded chain is
     // trusted. Off by default — see resolveTrustProxy().
