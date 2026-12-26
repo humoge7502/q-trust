@@ -398,6 +398,13 @@ jobs:
         run: pip install fastapi==0.115.6 pydantic==2.10.4 pytest httpx
       - name: Run ml-inference health/auth contract tests (D-09)
         run: pytest services/ml-inference/tests/ -v
+      # Regression gate for the transformers 5.x break: requirements.txt pinned
+      # transformers 5.25.0 next to huggingface_hub 0.27.1, which cannot
+      # resolve together, so the Docker image stopped building on main while
+      # this job stayed green. Resolve the real file, hoisted out of the
+      # services constraints, and fail on any conflict.
+      - name: Requirements resolve (no conflict)
+        run: pip install --dry-run --ignore-installed -r services/ml-inference/requirements.txt
 
   metric-consistency:
     name: Metric Consistency Gate
