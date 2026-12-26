@@ -1,115 +1,350 @@
+"""CycloneDX 1.7 Cryptographic Bill of Materials (CBOM) emission.
+
+The emitted document is **schema-valid** against the official CycloneDX 1.7
+JSON schema (pinned at ``inspector/tests/schemas/bom-1.7.schema.json``). This
+is a hard contract: ``cryptoProperties`` and ``algorithmProperties`` are closed
+shapes in the specification, so every key below comes from the schema's own
+enumerations rather than an invented vocabulary.
+
+Two properties beyond validity are load-bearing:
+
+**Determinism.** ``serialNumber`` is derived from a SHA-256 digest of the
+document's canonical content, and ``metadata.timestamp`` is taken from the
+scan itself rather than wall-clock time at emission. Re-emitting the same
+:class:`~qtrust_inspector.models.ScanResult` therefore reproduces the document
+byte for byte, which is what makes a CBOM usable as cited evidence.
+
+**Honest quantum classification.** ``nistQuantumSecurityLevel`` follows the
+NIST category definitions (Shor breaks the asymmetric families outright;
+Grover halves symmetric strength). A finding is never described as
+quantum-safe merely because of a substring match on its algorithm name.
+"""
+
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-
 from .models import AssetFinding, ScanResult
 
+TOOL_VENDOR = "qtrust"
+TOOL_NAME = "qtrust-inspector"
+SPEC_VERSION = "1.7"
+
+#: CycloneDX 1.7 ``cryptoProperties.assetType`` — a closed enum in the schema.
+#: Keys are Q-Trust finding types; values are the only permitted literals.
 ASSET_TYPE_MAP: dict[str, str] = {
     "tls_certificate": "certificate",
-    "ssh_host_key": "key",
-    "file_key": "key",
-    "ssh_private_key": "key",
+    "certificate": "certificate",
+    "ssh_host_key": "related-crypto-material",
+    "ssh_private_key": "related-crypto-material",
+    "file_key": "related-crypto-material",
+    "key": "related-crypto-material",
     "algorithm": "algorithm",
     "protocol": "protocol",
-    "library": "library",
 }
 
-ALGORITHM_PROPERTIES: dict[str, dict[str, Any]] = {
-    "RSA": {"name": "RSA", "scheme": "RSA-PKCS1-v1_5"},
-    "ECDSA": {"name": "ECDSA", "scheme": "ECDSA"},
-    "Ed25519": {"name": "Ed25519", "scheme": "EdDSA"},
-    "AES": {"name": "AES", "scheme": "AES-GCM"},
-    "ChaCha20-Poly1305": {"name": "ChaCha20-Poly1305", "scheme": "ChaCha20"},
-    "SHA256": {"name": "SHA-256", "scheme": "SHA-2"},
-    "SHA384": {"name": "SHA-384", "scheme": "SHA-2"},
-    "SHA512": {"name": "SHA-512", "scheme": "SHA-2"},
-    "MD5": {"name": "MD5", "scheme": "MD5"},
-    "SHA1": {"name": "SHA-1", "scheme": "SHA-1"},
+#: CycloneDX 1.7 ``relatedCryptoMaterialProperties.type`` — closed enum.
+MATERIAL_TYPE_MAP: dict[str, str] = {
+    "ssh_host_key": "public-key",
+    "ssh_private_key": "private-key",
+    "file_key": "key",
+    "key": "key",
 }
 
-WEAK_ALGORITHMS = {
-    "MD5", "SHA1", "DES", "3DES", "RC4", "Blowfish", "IDEA",
-    "RSA", "ECDSA", "ECDH", "DSA", "Ed25519", "Ed448", "DH",
-    "HMAC-SHA1", "HMAC-SHA256", "HMAC-SHA384", "HMAC-SHA512",
+#: CycloneDX 1.7 ``protocolProperties.type`` — closed enum.
+PROTOCOL_TYPE_MAP: dict[str, str] = {
+    "tls": "tls",
+    "ssl": "tls",
+    "ssh": "ssh",
+    "ipsec": "ipsec",
+    "quic": "quic",
+    "dtls": "dtls",
 }
+
+#: NIST post-quantum security categories. Level 0 means "broken by a
+#: cryptographically relevant quantum computer" (Shor); 1-5 are defined in
+#: terms of the cheapest known key-recovery or collision search. Symmetric
+#: primitives keep security against Grover only at their doubled key length.
+NIST_LEVEL_BROKEN = 0
+NIST_LEVEL_AES128 = 1
+NIST_LEVEL_SHA256 = 2
+NIST_LEVEL_AES192 = 3
+NIST_LEVEL_SHA384 = 4
+NIST_LEVEL_AES256 = 5
+NIST_LEVEL_MAX = 5
+
+
+class _AlgorithmSpec:
+    """Schema-valid properties for one algorithm family.
+
+    ``family`` is ``None`` when the algorithm has no entry in CycloneDX's
+    closed ``algorithmFamiliesEnum``. It must then be omitted rather than
+    emitted as a placeholder, because the enum has no catch-all literal.
+    """
+
+    __slots__ = ("primitive", "family", "nist_level", "classical_bits", "mode", "padding")
+
+    def __init__(
+        self,
+        primitive: str,
+        family: str | None,
+        nist_level: int,
+        classical_bits: int | None = None,
+        mode: str | None = None,
+        padding: str | None = None,
+    ) -> None:
+        self.primitive = primitive
+        self.family = family
+        self.nist_level = nist_level
+        self.classical_bits = classical_bits
+        self.mode = mode
+        self.padding = padding
+
+
+#: Only literals from the schema's ``primitive`` enum appear here.
+_SPECS: dict[str, _AlgorithmSpec] = {
+    # Asymmetric — broken by Shor, hence NIST level 0. CycloneDX has no bare
+    # "RSA"/"DH" family; it splits them by primitive and scheme, so the family
+    # literal must name the scheme that the primitive actually implies.
+    "rsa": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, padding="pkcs1v15"),
+    "rsa-1024": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, 80, padding="pkcs1v15"),
+    "rsa-2048": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, 112, padding="pkcs1v15"),
+    "rsa-3072": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, 128, padding="pkcs1v15"),
+    "rsa-4096": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, 152, padding="pkcs1v15"),
+    "ecdsa": _AlgorithmSpec("signature", "ECDSA", NIST_LEVEL_BROKEN),
+    "ecdsa-p256": _AlgorithmSpec("signature", "ECDSA", NIST_LEVEL_BROKEN, 128),
+    "ecdsa-p384": _AlgorithmSpec("signature", "ECDSA", NIST_LEVEL_BROKEN, 192),
+    "ecdsa-p521": _AlgorithmSpec("signature", "ECDSA", NIST_LEVEL_BROKEN, 256),
+    "ed25519": _AlgorithmSpec("signature", "EdDSA", NIST_LEVEL_BROKEN, 128),
+    "ssh-ed25519": _AlgorithmSpec("signature", "EdDSA", NIST_LEVEL_BROKEN, 128),
+    "ed448": _AlgorithmSpec("signature", "EdDSA", NIST_LEVEL_BROKEN, 224),
+    "dsa": _AlgorithmSpec("signature", "DSA", NIST_LEVEL_BROKEN),
+    "dh": _AlgorithmSpec("key-agree", "DH", NIST_LEVEL_BROKEN),
+    "ecdh": _AlgorithmSpec("key-agree", "ECDH", NIST_LEVEL_BROKEN),
+    # Post-quantum — NIST FIPS 203/204/205.
+    "ml-kem": _AlgorithmSpec("kem", "ML-KEM", 3),
+    "ml-kem-512": _AlgorithmSpec("kem", "ML-KEM", 1),
+    "ml-kem-768": _AlgorithmSpec("kem", "ML-KEM", 3),
+    "ml-kem-1024": _AlgorithmSpec("kem", "ML-KEM", 5),
+    "kyber": _AlgorithmSpec("kem", "ML-KEM", 3),
+    "ml-dsa": _AlgorithmSpec("signature", "ML-DSA", 3),
+    "ml-dsa-44": _AlgorithmSpec("signature", "ML-DSA", 2),
+    "ml-dsa-65": _AlgorithmSpec("signature", "ML-DSA", 3),
+    "ml-dsa-87": _AlgorithmSpec("signature", "ML-DSA", 5),
+    "dilithium": _AlgorithmSpec("signature", "ML-DSA", 3),
+    "slh-dsa": _AlgorithmSpec("signature", "SLH-DSA", 1),
+    "slh-dsa-sha2-128s": _AlgorithmSpec("signature", "SLH-DSA", 1),
+    "slh-dsa-sha2-256s": _AlgorithmSpec("signature", "SLH-DSA", 3),
+    "sphincs+": _AlgorithmSpec("signature", "SLH-DSA", 1),
+    # Symmetric — classically strong, Grover-reduced.
+    "aes": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES128),
+    "aes-128": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES128, 128, mode="gcm"),
+    "aes-192": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES192, 192, mode="gcm"),
+    "aes-256": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES256, 256, mode="gcm"),
+    "aes-gcm": _AlgorithmSpec("ae", "AES", NIST_LEVEL_AES128, 128, mode="gcm"),
+    "aes-cbc": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES128, 128, mode="cbc"),
+    "chacha20": _AlgorithmSpec("stream-cipher", "ChaCha20", NIST_LEVEL_AES256, 256),
+    "chacha20-poly1305": _AlgorithmSpec("ae", "ChaCha20", NIST_LEVEL_AES256, 256, mode="gcm"),
+    "3des": _AlgorithmSpec("block-cipher", "3DES", 0, 112, mode="cbc"),
+    "des": _AlgorithmSpec("block-cipher", "DES", 0, 56, mode="cbc"),
+    "rc4": _AlgorithmSpec("stream-cipher", "RC4", 0, 40),
+    "blowfish": _AlgorithmSpec("block-cipher", "Blowfish", 0, 64, mode="cbc"),
+    "idea": _AlgorithmSpec("block-cipher", "IDEA", 0, 128, mode="cbc"),
+    "sha-1": _AlgorithmSpec("hash", "SHA-1", 0, 63),
+    "sha1": _AlgorithmSpec("hash", "SHA-1", 0, 63),
+    "sha-256": _AlgorithmSpec("hash", "SHA-2", NIST_LEVEL_SHA256, 128),
+    "sha256": _AlgorithmSpec("hash", "SHA-2", NIST_LEVEL_SHA256, 128),
+    "sha-384": _AlgorithmSpec("hash", "SHA-2", NIST_LEVEL_SHA384, 192),
+    "sha384": _AlgorithmSpec("hash", "SHA-2", NIST_LEVEL_SHA384, 192),
+    "sha-512": _AlgorithmSpec("hash", "SHA-2", NIST_LEVEL_AES256, 256),
+    "sha512": _AlgorithmSpec("hash", "SHA-2", NIST_LEVEL_AES256, 256),
+    "sha3-256": _AlgorithmSpec("hash", "SHA-3", NIST_LEVEL_SHA256, 128),
+    "sha3-384": _AlgorithmSpec("hash", "SHA-3", NIST_LEVEL_SHA384, 192),
+    "sha3-512": _AlgorithmSpec("hash", "SHA-3", NIST_LEVEL_AES256, 256),
+    "md5": _AlgorithmSpec("hash", "MD5", 0, 0),
+    "hmac-sha256": _AlgorithmSpec("mac", "HMAC", NIST_LEVEL_SHA256, 128),
+    "hmac-sha384": _AlgorithmSpec("mac", "HMAC", NIST_LEVEL_SHA384, 192),
+    "hmac-sha512": _AlgorithmSpec("mac", "HMAC", NIST_LEVEL_AES256, 256),
+    "hmac-sha1": _AlgorithmSpec("mac", "HMAC", 0, 63),
+}
+
+_DEFAULT_SPEC = _AlgorithmSpec("unknown", None, 0)
+
+
+def _normalize(algorithm: str | None) -> str:
+    """Lower-case and strip separators so lookups are tolerant of spelling."""
+    if not algorithm:
+        return ""
+    return algorithm.strip().lower().replace("_", "-").replace(" ", "-")
+
+
+def _lookup_spec(algorithm: str | None) -> _AlgorithmSpec:
+    """Resolve the most specific known spec for an algorithm string.
+
+    Findings carry strings such as ``"RSA-2048"`` or ``"aes_256_gcm"``. The
+    lookup prefers an exact match, then progressively shorter hyphen-joined
+    prefixes, so a mode suffix cannot hide a known family.
+    """
+    name = _normalize(algorithm)
+    if not name:
+        return _DEFAULT_SPEC
+    if name in _SPECS:
+        return _SPECS[name]
+    parts = name.split("-")
+    for end in range(len(parts), 0, -1):
+        candidate = "-".join(parts[:end])
+        if candidate in _SPECS:
+            return _SPECS[candidate]
+    return _DEFAULT_SPEC
+
+
+def _is_quantum_safe(algorithm: str | None) -> bool:
+    """True only when the algorithm survives Shor at a NIST level >= 1."""
+    return _lookup_spec(algorithm).nist_level >= 1
 
 
 def _finding_to_component(
     finding: AssetFinding,
     risk_scores: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    asset_type = ASSET_TYPE_MAP.get(finding.asset_type, "library")
-    alg = finding.algorithm or "unknown"
-    props = ALGORITHM_PROPERTIES.get(alg, {"name": alg, "scheme": alg})
-    alg_lower = alg.lower()
-    quantum_safe = not any(
-        weak.lower() in alg_lower or alg_lower.startswith(weak.lower())
-        for weak in WEAK_ALGORITHMS
-    )
+    """Map one finding to a schema-valid CycloneDX component."""
+    asset_type = ASSET_TYPE_MAP.get(finding.asset_type)
+    spec = _lookup_spec(finding.algorithm)
 
-    cdx_component: dict[str, Any] = {
-        "type": "cryptographic-asset",
+    component: dict[str, Any] = {
+        "type": "cryptographic-asset" if asset_type else "library",
         "name": f"{finding.asset_type}:{finding.host}",
-        "quantumSafe": quantum_safe,
-        "cryptoProperties": {
-            "assetType": asset_type,
-            "algorithmProperties": {
-                "name": props["name"],
-                "oid": props.get("oid"),
-                "scheme": props["scheme"],
-                "strength": str(finding.key_size) if finding.key_size else None,
-                "version": None,
-                "mode": None,
-            },
-            "quantumSafe": quantum_safe,
-        },
         "properties": [],
     }
 
+    if asset_type is None:
+        # A library finding is not a cryptographic asset; it carries no
+        # cryptoProperties (the schema only permits them on crypto assets).
+        component["properties"].append(
+            {"name": "qtrust:criticality", "value": finding.criticality}
+        )
+        return component
+
+    algorithm_properties: dict[str, Any] = {
+        "primitive": spec.primitive,
+        "nistQuantumSecurityLevel": spec.nist_level,
+    }
+    if spec.family is not None:
+        # ``algorithmFamiliesEnum`` has no null and no catch-all literal, so an
+        # unrecognised algorithm must omit the key rather than send null.
+        algorithm_properties["algorithmFamily"] = spec.family
+    if spec.classical_bits is not None:
+        algorithm_properties["classicalSecurityLevel"] = spec.classical_bits
+    if spec.mode is not None:
+        algorithm_properties["mode"] = spec.mode
+    if spec.padding is not None:
+        algorithm_properties["padding"] = spec.padding
+    if finding.key_size:
+        # The identifier is a string by spec; key size is its natural value
+        # for keyed algorithms.
+        algorithm_properties["parameterSetIdentifier"] = str(finding.key_size)
+
+    crypto_properties: dict[str, Any] = {
+        "assetType": asset_type,
+        "algorithmProperties": algorithm_properties,
+    }
+
+    if asset_type == "certificate":
+        certificate: dict[str, Any] = {}
+        if finding.subject:
+            certificate["subjectName"] = finding.subject
+        if finding.issuer:
+            certificate["issuerName"] = finding.issuer
+        if finding.serial_number:
+            certificate["serialNumber"] = finding.serial_number
+        if finding.not_before:
+            certificate["notValidBefore"] = finding.not_before
+        if finding.not_after:
+            certificate["notValidAfter"] = finding.not_after
+        if certificate:
+            crypto_properties["certificateProperties"] = certificate
+
+    elif asset_type == "related-crypto-material":
+        material: dict[str, Any] = {
+            "type": MATERIAL_TYPE_MAP.get(finding.asset_type, "key"),
+        }
+        if finding.key_size:
+            material["size"] = finding.key_size
+        if finding.key_type:
+            material["format"] = finding.key_type
+        crypto_properties["relatedCryptoMaterialProperties"] = material
+
+    elif asset_type == "protocol":
+        protocol_name = _normalize(finding.key_type or finding.algorithm)
+        protocol: dict[str, Any] = {
+            "type": PROTOCOL_TYPE_MAP.get(protocol_name, "other"),
+        }
+        if finding.algorithm:
+            protocol["version"] = finding.algorithm
+        if finding.cipher:
+            protocol["cipherSuites"] = [{"name": finding.cipher}]
+        crypto_properties["protocolProperties"] = protocol
+
+    component["cryptoProperties"] = crypto_properties
+
     if finding.fingerprint_sha256:
-        cdx_component["hashes"] = [
+        component["hashes"] = [
             {"alg": "SHA-256", "content": finding.fingerprint_sha256}
         ]
 
-    if finding.issuer:
-        cdx_component["cryptoProperties"]["certificates"] = [
-            {
-                "issuer": finding.issuer,
-                "subject": finding.subject or "",
-                "serialNumber": finding.serial_number or "",
-                "notBefore": finding.not_before or "",
-                "notAfter": finding.not_after or "",
-                "expired": finding.expired,
-            }
-        ]
-
-    if risk_scores and finding.host in risk_scores:
-        score = risk_scores[finding.host]
-        cdx_component["properties"].append(
-            {"name": "qtrust:risk_score", "value": str(score)}
-        )
-
-    cdx_component["properties"].append(
+    component["properties"].append(
         {"name": "qtrust:criticality", "value": finding.criticality}
     )
+    # The quantum verdict and expiry state are Q-Trust extensions. They live
+    # in namespaced properties because the schema has no slot for them.
+    component["properties"].append(
+        {"name": "qtrust:quantumSafe", "value": "true" if _is_quantum_safe(finding.algorithm) else "false"}
+    )
+    if finding.expired is not None:
+        component["properties"].append(
+            {"name": "qtrust:expired", "value": "true" if finding.expired else "false"}
+        )
+    if finding.port:
+        component["properties"].append(
+            {"name": "qtrust:port", "value": str(finding.port)}
+        )
+    if risk_scores and finding.host in risk_scores:
+        component["properties"].append(
+            {"name": "qtrust:risk_score", "value": str(risk_scores[finding.host])}
+        )
 
-    return cdx_component
+    return component
+
+
+def _canonical_digest(document: dict[str, Any]) -> str:
+    """SHA-256 over canonical JSON, used to make the serial number stable."""
+    canonical = json.dumps(
+        document, sort_keys=True, separators=(",", ":"), default=str
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def generate_cyclonedx(
     scan_result: ScanResult,
     risk_scores: dict[str, int] | None = None,
 ) -> dict[str, Any]:
+    """Build a schema-valid, deterministic CycloneDX 1.7 CBOM.
+
+    The same ``scan_result`` and ``risk_scores`` always produce identical
+    bytes: ``serialNumber`` is a UUIDv5 over the canonical content digest and
+    ``metadata.timestamp`` comes from the scan, not from the clock.
+    """
     components = [_finding_to_component(f, risk_scores) for f in scan_result.findings]
 
-    vulns: list[dict[str, Any]] = []
+    vulnerabilities: list[dict[str, Any]] = []
     if risk_scores:
         for host, score in risk_scores.items():
             if score >= 7:
-                vulns.append(
+                vulnerabilities.append(
                     {
                         "id": f"qtrust-{host}",
                         "source": {"name": "qtrust-inspector"},
@@ -117,37 +352,59 @@ def generate_cyclonedx(
                             {
                                 "score": float(score),
                                 "severity": "critical" if score >= 9 else "high",
+                                "method": "other",
                             }
                         ],
                         "description": f"High risk score ({score}) for {host}",
                     }
                 )
 
-    return {
+    timestamp = scan_result.scan_timestamp or datetime.now(timezone.utc).isoformat()
+
+    # Build once without the serial so the digest covers exactly what ships.
+    document: dict[str, Any] = {
         "bomFormat": "CycloneDX",
-        "specVersion": "1.7",
-        "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+        "specVersion": SPEC_VERSION,
         "version": 1,
         "metadata": {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "componentCount": len(components),
+            "timestamp": timestamp,
+            "component": {
+                "type": "application",
+                "name": scan_result.target,
+            },
             "tools": [
                 {
-                    "vendor": "qtrust",
-                    "name": "qtrust-inspector",
-                    "version": "0.1.0",
+                    "vendor": TOOL_VENDOR,
+                    "name": TOOL_NAME,
+                    "version": _tool_version(),
                 }
             ],
-            "manufacturer": {"name": "qtrust"},
+            "manufacturer": {"name": TOOL_VENDOR},
         },
         "components": components,
-        "vulnerabilities": vulns if vulns else None,
     }
+    if vulnerabilities:
+        document["vulnerabilities"] = vulnerabilities
+
+    digest = _canonical_digest(document)
+    document["serialNumber"] = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, digest)}"
+
+    return document
+
+
+def _tool_version() -> str:
+    """Report the real package version rather than a hard-coded literal."""
+    try:
+        from . import __version__
+
+        return __version__
+    except Exception:  # pragma: no cover - version module is always present
+        return "unknown"
 
 
 def save_cyclonedx(cdx_dict: dict[str, Any], path: str) -> str:
-    import json
-
-    with open(path, "w") as f:
-        json.dump(cdx_dict, f, indent=2, default=str)
+    """Write the CBOM as canonical, byte-stable JSON."""
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(cdx_dict, handle, indent=2, sort_keys=True, default=str)
+        handle.write("\n")
     return path

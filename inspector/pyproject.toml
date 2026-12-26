@@ -44,6 +44,11 @@ dev = [
     "pytest-cov>=4.0.0",
     "ruff>=0.1.0",
     "hypothesis>=6.100.0",
+    # The CBOM conformance gate validates the emitted document against the
+    # pinned CycloneDX 1.7 schemas. Without these the test module cannot
+    # import, so they are a hard test dependency, not an optional extra.
+    "jsonschema>=4.18.0",
+    "referencing>=0.30.0",
 ]
 
 [project.urls]
