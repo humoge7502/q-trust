@@ -229,12 +229,26 @@ function resolveTenantKey(plaintextKey: string): TenantKeyResolution {
 async function sessionIssuerStillValid(session: {
   keyFingerprint: string;
   org?: OrgBinding;
+  issuer?: 'static' | 'tenant-key';
 }): Promise<boolean> {
   const keys = configuredApiKeys();
   for (const k of keys) {
     if (safeEquals(keyFingerprint(k.key), session.keyFingerprint)) return true;
   }
-  if (session.org?.kind === 'did' && session.org.did.startsWith('did:qtrust:org:')) {
+  // QT-50: only a session minted from a CUSTOMER tenant key may fall through to
+  // the organisation check. A session minted from a static QTRUST_API_KEYS
+  // entry has a fingerprint that matches that entry, so reaching here means the
+  // key was rotated out and the session must die on this request — not survive
+  // until the 24h cap because the organisation still happens to exist.
+  //
+  // Records written before `issuer` existed carry no field and are treated as
+  // 'static' (fail-closed), so an org-bound static session that predates this
+  // fix is also terminated.
+  if (
+    session.issuer === 'tenant-key' &&
+    session.org?.kind === 'did' &&
+    session.org.did.startsWith('did:qtrust:org:')
+  ) {
     const orgId = session.org.did.slice('did:qtrust:org:'.length);
     return tenantStore.getOrganization(orgId) !== null;
   }
