@@ -1,0 +1,158 @@
+[
+  {
+    "text": "Guides",
+    "items": [
+      {
+        "text": "Scan your first CBOM",
+        "path": "guides/scan-first-cbom.md"
+      },
+      {
+        "text": "Gate pull requests in CI",
+        "path": "guides/github-action.md"
+      },
+      {
+        "text": "Deploy to Base Sepolia",
+        "path": "guides/deploy-base-sepolia.md"
+      },
+      {
+        "text": "Integrate the SDK",
+        "path": "guides/integrate-sdk.md"
+      },
+      {
+        "text": "Operate the stack",
+        "path": "guides/operate-stack.md"
+      }
+    ]
+  },
+  {
+    "text": "Architecture",
+    "items": [
+      {
+        "text": "Architecture",
+        "path": "ARCHITECTURE.md"
+      }
+    ]
+  },
+  {
+    "text": "Reference",
+    "items": [
+      {
+        "text": "Whitepaper",
+        "path": "WHITEPAPER.md"
+      },
+      {
+        "text": "Performance",
+        "path": "PERFORMANCE.md"
+      },
+      {
+        "text": "GPU Features",
+        "path": "GPU_FEATURES.md"
+      },
+      {
+        "text": "CBOM Conformance",
+        "path": "CBOM_CONFORMANCE.md"
+      },
+      {
+        "text": "Certification & Assurance",
+        "path": "CERTIFICATION_AND_ASSURANCE.md"
+      },
+      {
+        "text": "Testing Strategy",
+        "path": "TESTING.md"
+      }
+    ]
+  },
+  {
+    "text": "Deployment",
+    "items": [
+      {
+        "text": "Base Sepolia",
+        "path": "deployment/BASE_SEPOLIA.md"
+      },
+      {
+        "text": "Multi-Chain",
+        "path": "deployment/MULTI_CHAIN.md"
+      },
+      {
+        "text": "Go-Live Checklist",
+        "path": "deployment/GO_LIVE_CHECKLIST.md"
+      }
+    ]
+  },
+  {
+    "text": "Case Studies",
+    "items": [
+      {
+        "text": "example.com TLS Assessment",
+        "path": "case-studies/CASE_STUDY_EXAMPLE_COM.md"
+      }
+    ]
+  },
+  {
+    "text": "ADRs",
+    "items": [
+      {
+        "text": "ADR 0000 — Record architecture decisions",
+        "path": "adr/0000-record-architecture-decisions.md"
+      },
+      {
+        "text": "ADR 0001 — Base L2 selection",
+        "path": "adr/0001-base-l2-selection.md"
+      },
+      {
+        "text": "ADR 0002 — EIP-712 gasless relay (all writes)",
+        "path": "adr/0002-eip712-gasless-relay-all-writes.md"
+      },
+      {
+        "text": "ADR 0003 — UUPS + timelock governance",
+        "path": "adr/0003-uups-timelock-governance.md"
+      },
+      {
+        "text": "ADR 0004 — Postgres read model with RPC fallback",
+        "path": "adr/0004-postgres-read-model-with-rpc-fallback.md"
+      },
+      {
+        "text": "ADR 0005 — In-house Python VC/DID (Veramo for JS later)",
+        "path": "adr/0005-in-house-python-vc-did-veramo-for-js-later.md"
+      },
+      {
+        "text": "ADR 0006 — Deterministic content-addressed IDs",
+        "path": "adr/0006-deterministic-content-addressed-ids.md"
+      }
+    ]
+  },
+  {
+    "text": "Runbooks",
+    "items": [
+      {
+        "text": "Backup & Restore",
+        "path": "runbook/backup-restore.md"
+      },
+      {
+        "text": "Incident Response",
+        "path": "runbook/incident-response.md"
+      },
+      {
+        "text": "Issuer Key Rotation",
+        "path": "runbook/issuer-key-rotation.md"
+      }
+    ]
+  },
+  {
+    "text": "Project reference",
+    "items": [
+      {
+        "text": "API",
+        "path": "api.md"
+      },
+      {
+        "text": "Repository layout",
+        "path": "REPOSITORY_LAYOUT.md"
+      },
+      {
+        "text": "Artifact management",
+        "path": "ARTIFACT_MANAGEMENT.md"
+      }
+    ]
+  }
+]

@@ -9,7 +9,7 @@ Staged alongside the live mkdocs site; the switchover runbook is in
 
 ```bash
 cd docs-v2
-npm install
+npm ci
 npm run docs:dev      # dev server at http://localhost:5173/q-trust/
 npm run docs:build    # production build → .vitepress/dist
 npm run docs:preview  # preview the production build
@@ -30,6 +30,8 @@ docs-v2/
 ├── architecture/overview.md   # six subsystems + dataflow diagram
 ├── security/overview.md       # EIP-712, UUPS+timelock, testing, disclosure
 ├── packages/                  # sdk.md, inspector.md (real CLI/SDK usage)
+├── reference-pages.json       # canonical docs/ reference manifest
+├── scripts/prepare-reference.mjs # generates ignored reference/ and public/reference/
 ├── MIGRATION.md               # mkdocs → VitePress switchover runbook
 └── README.md                  # this file
 ```
@@ -44,7 +46,13 @@ The site references three brand images, sourced from the design-kit assets and
 - `public/og-github.png` — social preview image (also referenced by the
   absolute URL in `.vitepress/config.ts`)
 
-> Note: `.vitepress/config.ts` still points `OG_IMAGE` at the **mkdocs** GitHub
-> Pages URL (`https://humoge7502.github.io/q-trust/og-github.png`). Until the
-> production switch to docs-v2, that absolute URL is correct for the live site;
-> update it to the docs-v2 origin as the final step of the MIGRATION.md runbook.
+## Full reference and compatibility preview
+
+The Reference sidebar is generated on every dev/build invocation from the
+canonical Markdown under `../docs/`. Edit those sources and update
+`reference-pages.json` when adding a navigation page. Generated files are
+ignored by Git; never commit them.
+
+The production MkDocs workflow stays unchanged. See [MIGRATION.md](MIGRATION.md)
+for building the candidate at `/q-trust/next/` alongside all legacy URLs and
+for the required cutover and rollback gates.
