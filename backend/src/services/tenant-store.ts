@@ -229,6 +229,30 @@ function tenantKeyPepper(): string {
   return "qtrust-tenant-key-pepper-dev-only";
 }
 
+/**
+ * Rebuild a value with object keys in sorted order.
+ *
+ * QT-53: the audit hash covers `metadata`, which is round-tripped through
+ * Postgres `JSONB`. JSONB does not preserve key order, so the same logical
+ * object can stringify two different ways. Sorting keys makes the digest a
+ * function of content only, so a rehydrated chain still verifies while a
+ * changed value still fails.
+ */
+function canonicalizeForHash<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeForHash(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(source).sort()) {
+      out[key] = canonicalizeForHash(source[key]);
+    }
+    return out as unknown as T;
+  }
+  return value;
+}
+
 function hashAuditEntry(entry: {
   orgId: string;
   actorEmail: string;
@@ -245,7 +269,14 @@ function hashAuditEntry(entry: {
     action: entry.action,
     resourceType: entry.resourceType,
     resourceId: entry.resourceId,
-    metadata: entry.metadata,
+    // QT-53: metadata is persisted as JSONB, which does NOT preserve object key
+    // order — it normalises on write and returns keys in its own order. Hashing
+    // the raw object meant a rehydrated entry stringified differently and
+    // hashed differently, so every organisation with audit history reported
+    // "integrity_alert" forever and a real tamper was indistinguishable from
+    // the false positive. Sort keys first so the digest depends on content,
+    // not on storage order.
+    metadata: canonicalizeForHash(entry.metadata),
     prevHash: entry.prevHash,
     createdAt: entry.createdAt,
   });
