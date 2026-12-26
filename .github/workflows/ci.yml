@@ -397,7 +397,7 @@ jobs:
       - name: Install ml-inference test dependencies
         run: pip install fastapi==0.115.6 pydantic==2.10.4 pytest httpx
       - name: Run ml-inference health/auth contract tests (D-09)
-        run: pytest ml-inference/tests/ -v
+        run: pytest services/ml-inference/tests/ -v
 
   metric-consistency:
     name: Metric Consistency Gate
