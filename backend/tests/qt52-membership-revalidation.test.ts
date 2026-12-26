@@ -1,0 +1,165 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { buildServer } from "../src/server.js";
+import { tenantStore } from "../src/services/tenant-store.js";
+
+/**
+ * QT-52 (High) — an issued access token must not outlive the membership that
+ * justified it.
+ *
+ * `requireEnterpriseAuth` verifies the JWT signature and then trusts
+ * `claims.role` / `claims.orgId` for the token's whole 8-hour lifetime. It never
+ * consults the store. So:
+ *
+ *  - a member demoted from admin to viewer keeps admin permissions, and
+ *  - a member removed from the organisation entirely keeps full access,
+ *
+ * for up to 8 hours, with no way for an owner to cut them off. Revoking the
+ * refresh token does not help: the access token is self-contained and already
+ * minted.
+ *
+ * These tests use two separate organisations, as the audit requires.
+ */
+describe("QT-52 — membership is revalidated on every protected request", () => {
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = await buildServer({ logger: false });
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  async function onboardOrg(orgName: string, email: string) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/billing/onboard",
+      payload: {
+        organizationName: orgName,
+        ownerEmail: email,
+        ownerName: "Org Owner",
+        password: "StrongPassword2026!",
+        initialProjectName: "Initial Project",
+      },
+    });
+    expect(res.statusCode).toBe(201);
+    const body = res.json() as {
+      accessToken: string;
+      organization: { id: string };
+    };
+    return { accessToken: body.accessToken, organization: body.organization };
+  }
+
+  async function loginAs(email: string) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/login",
+      payload: { email, password: "StrongPassword2026!" },
+    });
+    expect(res.statusCode).toBe(200);
+    return (res.json() as { accessToken: string }).accessToken;
+  }
+
+  it("refuses a token whose membership was removed from the organisation", async () => {
+    const uniq = Date.now();
+    const owner = await onboardOrg(`QT52 Remove-${uniq}`, `owner-${uniq}@qt52.example`);
+
+    // Add an analyst, then log in as them to obtain a live access token.
+    const memberEmail = `analyst-${uniq}@qt52.example`;
+    const added = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+      payload: {
+        email: memberEmail,
+        fullName: "Analyst User",
+        password: "StrongPassword2026!",
+        role: "analyst",
+      },
+    });
+    expect(added.statusCode).toBe(201);
+
+    const memberToken = await loginAs(memberEmail);
+
+    // The token works while the membership exists.
+    const before = await app.inject({
+      method: "GET",
+      url: "/v1/enterprise/projects",
+      headers: { authorization: `Bearer ${memberToken}` },
+    });
+    expect(before.statusCode).toBe(200);
+
+    // The owner removes the membership.
+    const membershipId = tenantStore
+      .listOrgMembers(owner.organization.id)
+      .find((m) => m.email === memberEmail)!.membershipId;
+    const removed = await app.inject({
+      method: "DELETE",
+      url: `/v1/enterprise/org/members/${membershipId}`,
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+    });
+    expect(removed.statusCode).toBe(200);
+
+    // The already-issued token must stop working immediately.
+    const after = await app.inject({
+      method: "GET",
+      url: "/v1/enterprise/projects",
+      headers: { authorization: `Bearer ${memberToken}` },
+    });
+    expect(after.statusCode).toBe(401);
+  });
+
+  it("applies a demotion immediately instead of trusting the token's baked-in role", async () => {
+    const uniq = Date.now();
+    const owner = await onboardOrg(`QT52 Demote-${uniq}`, `owner2-${uniq}@qt52.example`);
+
+    const adminEmail = `admin-${uniq}@qt52.example`;
+    const added = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+      payload: {
+        email: adminEmail,
+        fullName: "Admin User",
+        password: "StrongPassword2026!",
+        role: "admin",
+      },
+    });
+    expect(added.statusCode).toBe(201);
+
+    const adminToken = await loginAs(adminEmail);
+    const adminUserId = tenantStore.getUserByEmail(adminEmail)!.id;
+
+    // As admin, writing a project is allowed.
+    const asAdmin = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/projects",
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: "Admin Project" },
+    });
+    expect(asAdmin.statusCode).toBe(201);
+
+    // Demote to viewer.
+    const membershipId = tenantStore
+      .listOrgMembers(owner.organization.id)
+      .find((m) => m.email === adminEmail)!.membershipId;
+    const demoted = await app.inject({
+      method: "PATCH",
+      url: `/v1/enterprise/org/members/${membershipId}`,
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+      payload: { role: "viewer" },
+    });
+    expect(demoted.statusCode).toBe(200);
+
+    // The same token must no longer carry admin rights.
+    const afterDemotion = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/projects",
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: "Should Be Refused" },
+    });
+    expect(afterDemotion.statusCode).toBe(403);
+  });
+});
