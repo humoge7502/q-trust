@@ -672,9 +672,19 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         environment?: "production" | "staging" | "development";
         crqcHorizonYears?: number;
       };
+      // QT-51: the tenant is taken from the authenticated claims and nowhere
+      // else. Spreading `body` here previously ran AFTER `orgId`, so a client
+      // that put `orgId` in the request body replaced its own tenant id and
+      // created the project inside another organisation. Fields are therefore
+      // listed explicitly: a request-body key can never reach createProject
+      // unless it is named below.
       const project = tenantStore.createProject({
         orgId: claims.orgId,
-        ...body,
+        name: body.name,
+        description: body.description,
+        repositoryRef: body.repositoryRef,
+        environment: body.environment,
+        crqcHorizonYears: body.crqcHorizonYears,
         createdBy: claims.sub,
       });
       tenantStore.appendAuditLog({
