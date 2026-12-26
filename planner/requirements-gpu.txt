@@ -12,7 +12,7 @@ torch-geometric>=2.8.1
 # auto-detects GPU Aer and falls back to CPU Aer / classical factoring with
 # honest method labels when unavailable.
 qiskit>=2.6.3
-qiskit-aer>=0.17.2
+qiskit-aer>=0.18.4
 
 # Side-channel analysis
 numpy>=2.5.5
