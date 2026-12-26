@@ -4,6 +4,7 @@ import {
   type AccessTokenClaims,
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
+import { tenantStore } from "../services/tenant-store.js";
 
 /**
  * Stage 5 — Role-Based Access Control (RBAC) & Tenant Isolation Middleware.
@@ -97,7 +98,21 @@ export async function requireEnterpriseAuth(
   if (!claims) {
     return reply.code(401).send({ error: "Invalid or expired access token" });
   }
-  request.enterpriseUser = claims;
+  // QT-52: the JWT carries `role` and `orgId` minted at login and lives for 8
+  // hours. Trusting those alone meant a member demoted to viewer kept admin
+  // permissions, and a member removed from the organisation kept full access,
+  // until the token expired — with no way for an owner to cut them off.
+  // Re-read the membership on every protected request so revocation and role
+  // changes take effect immediately.
+  const membership = tenantStore.getMembershipForUser(claims.sub, claims.orgId);
+  if (!membership) {
+    return reply.code(401).send({
+      error: "Membership is no longer active for this organisation",
+      code: "membership_revoked",
+    });
+  }
+  // Authority comes from the store, never from the token's stale copy.
+  request.enterpriseUser = { ...claims, role: membership.role };
   return undefined;
 }
 
