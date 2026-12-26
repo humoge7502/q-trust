@@ -1,0 +1,497 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "entrypoint": "scripts/README.md",
+      "implementation": "scripts/README.md",
+      "owner": "repository",
+      "lifecycle": "documentation"
+    },
+    {
+      "entrypoint": "scripts/_fix_f1_values.py",
+      "implementation": "scripts/_fix_f1_values.py",
+      "owner": "repository",
+      "lifecycle": "maintenance"
+    },
+    {
+      "entrypoint": "scripts/_forward.py",
+      "implementation": "scripts/_forward.py",
+      "owner": "repository",
+      "lifecycle": "support"
+    },
+    {
+      "entrypoint": "scripts/_paths.py",
+      "implementation": "scripts/_paths.py",
+      "owner": "repository",
+      "lifecycle": "maintenance"
+    },
+    {
+      "entrypoint": "scripts/analyze_ensemble_threshold.py",
+      "implementation": "scripts/analyze_ensemble_threshold.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/audit_eval_leakage.py",
+      "implementation": "scripts/audit_eval_leakage.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/automation-catalog.json",
+      "implementation": "scripts/automation-catalog.json",
+      "owner": "repository",
+      "lifecycle": "configuration"
+    },
+    {
+      "entrypoint": "scripts/backup_postgres.sh",
+      "implementation": "ops/scripts/backup_postgres.sh",
+      "owner": "ops",
+      "lifecycle": "database-operations"
+    },
+    {
+      "entrypoint": "scripts/build_campaign_notebook.py",
+      "implementation": "scripts/build_campaign_notebook.py",
+      "owner": "research",
+      "lifecycle": "training"
+    },
+    {
+      "entrypoint": "scripts/build_checkpoint_manifest.py",
+      "implementation": "scripts/build_checkpoint_manifest.py",
+      "owner": "repository",
+      "lifecycle": "release"
+    },
+    {
+      "entrypoint": "scripts/build_real_cboms.py",
+      "implementation": "scripts/build_real_cboms.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/build_real_datasets.py",
+      "implementation": "scripts/build_real_datasets.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/calibrate_codebert.py",
+      "implementation": "scripts/calibrate_codebert.py",
+      "owner": "research",
+      "lifecycle": "training"
+    },
+    {
+      "entrypoint": "scripts/check_artifact_inventory.py",
+      "implementation": "scripts/check_artifact_inventory.py",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/check_automation_catalog.py",
+      "implementation": "scripts/check_automation_catalog.py",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/check_docs_migration.py",
+      "implementation": "scripts/check_docs_migration.py",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/check_golive_blockers.sh",
+      "implementation": "scripts/check_golive_blockers.sh",
+      "owner": "operations",
+      "lifecycle": "operations"
+    },
+    {
+      "entrypoint": "scripts/check_repository_layout.py",
+      "implementation": "scripts/check_repository_layout.py",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/ci_gate_advisory.py",
+      "implementation": "scripts/ci_gate_advisory.py",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/clean_clone_check.sh",
+      "implementation": "scripts/clean_clone_check.sh",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/compare_chunked_evals.py",
+      "implementation": "scripts/compare_chunked_evals.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/compare_stable_models.py",
+      "implementation": "scripts/compare_stable_models.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/compare_v1_v3_checkpoint.py",
+      "implementation": "scripts/compare_v1_v3_checkpoint.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/compare_v1_v4_checkpoint.py",
+      "implementation": "scripts/compare_v1_v4_checkpoint.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/dedupe_code_corpus.py",
+      "implementation": "scripts/dedupe_code_corpus.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/env-preflight.mjs",
+      "implementation": "scripts/env-preflight.mjs",
+      "owner": "operations",
+      "lifecycle": "operations"
+    },
+    {
+      "entrypoint": "scripts/eval_outcome_loo.py",
+      "implementation": "planner/scripts/eval_outcome_loo.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/eval_real_cbom_loo.py",
+      "implementation": "planner/scripts/eval_real_cbom_loo.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/eval_rl_agent.py",
+      "implementation": "planner/scripts/eval_rl_agent.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/eval_rl_real_cbom.py",
+      "implementation": "planner/scripts/eval_rl_real_cbom.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/eval_vintage_split.py",
+      "implementation": "scripts/eval_vintage_split.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/evaluate_dedup_eval.py",
+      "implementation": "scripts/evaluate_dedup_eval.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/evaluate_detector_chunked.py",
+      "implementation": "scripts/evaluate_detector_chunked.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/expand_code_corpus.py",
+      "implementation": "scripts/expand_code_corpus.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/expand_code_corpus_v3.py",
+      "implementation": "scripts/expand_code_corpus_v3.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/expand_code_corpus_v4.py",
+      "implementation": "scripts/expand_code_corpus_v4.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/expand_code_corpus_v5.py",
+      "implementation": "scripts/expand_code_corpus_v5.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/expand_real_cbom.py",
+      "implementation": "scripts/expand_real_cbom.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/expand_real_corpus.py",
+      "implementation": "scripts/expand_real_corpus.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/export_detector_onnx.py",
+      "implementation": "scripts/export_detector_onnx.py",
+      "owner": "repository",
+      "lifecycle": "release"
+    },
+    {
+      "entrypoint": "scripts/generate_abis.py",
+      "implementation": "scripts/generate_abis.py",
+      "owner": "repository",
+      "lifecycle": "release"
+    },
+    {
+      "entrypoint": "scripts/label_review_pilot.py",
+      "implementation": "scripts/label_review_pilot.py",
+      "owner": "research",
+      "lifecycle": "data-pipeline"
+    },
+    {
+      "entrypoint": "scripts/labelling_efficiency.py",
+      "implementation": "scripts/labelling_efficiency.py",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/large-artifacts.json",
+      "implementation": "scripts/large-artifacts.json",
+      "owner": "repository",
+      "lifecycle": "configuration"
+    },
+    {
+      "entrypoint": "scripts/lint_tokens.mjs",
+      "implementation": "scripts/lint_tokens.mjs",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/paper_ceiling_audit.py",
+      "implementation": "paper/scripts/paper_ceiling_audit.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_codebert_config_sensitivity.py",
+      "implementation": "paper/scripts/paper_codebert_config_sensitivity.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_codebert_reeval.py",
+      "implementation": "paper/scripts/paper_codebert_reeval.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_cohort_audit.py",
+      "implementation": "paper/scripts/paper_cohort_audit.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_figures.py",
+      "implementation": "paper/scripts/paper_figures.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_final_stats.py",
+      "implementation": "paper/scripts/paper_final_stats.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_metric_taxonomy.py",
+      "implementation": "paper/scripts/paper_metric_taxonomy.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_near_dup.py",
+      "implementation": "paper/scripts/paper_near_dup.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_positive_control.py",
+      "implementation": "paper/scripts/paper_positive_control.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_transparent_baselines.py",
+      "implementation": "paper/scripts/paper_transparent_baselines.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/paper_zeroshot_baseline.py",
+      "implementation": "paper/scripts/paper_zeroshot_baseline.py",
+      "owner": "paper",
+      "lifecycle": "paper-analysis"
+    },
+    {
+      "entrypoint": "scripts/push_to_hf.py",
+      "implementation": "scripts/push_to_hf.py",
+      "owner": "repository",
+      "lifecycle": "release"
+    },
+    {
+      "entrypoint": "scripts/refresh_synthetic_benchmark.sh",
+      "implementation": "scripts/refresh_synthetic_benchmark.sh",
+      "owner": "research",
+      "lifecycle": "model-evaluation"
+    },
+    {
+      "entrypoint": "scripts/repository-root-layout.txt",
+      "implementation": "scripts/repository-root-layout.txt",
+      "owner": "repository",
+      "lifecycle": "configuration"
+    },
+    {
+      "entrypoint": "scripts/retrain_rl_feasible.py",
+      "implementation": "planner/scripts/retrain_rl_feasible.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/retrain_rl_real_cbom.py",
+      "implementation": "planner/scripts/retrain_rl_real_cbom.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/run_gnn_train.py",
+      "implementation": "planner/scripts/run_gnn_train.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/run_inspector_train.py",
+      "implementation": "inspector/scripts/run_inspector_train.py",
+      "owner": "inspector",
+      "lifecycle": "inspector-tooling"
+    },
+    {
+      "entrypoint": "scripts/run_rl_train.py",
+      "implementation": "planner/scripts/run_rl_train.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/scan_hosts.py",
+      "implementation": "inspector/scripts/scan_hosts.py",
+      "owner": "inspector",
+      "lifecycle": "inspector-tooling"
+    },
+    {
+      "entrypoint": "scripts/strengthen_planner_outcome.py",
+      "implementation": "planner/scripts/strengthen_planner_outcome.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/sweep_gnn.py",
+      "implementation": "planner/scripts/sweep_gnn.py",
+      "owner": "planner",
+      "lifecycle": "planner-experiment"
+    },
+    {
+      "entrypoint": "scripts/train_discovery_stable.py",
+      "implementation": "scripts/train_discovery_stable.py",
+      "owner": "research",
+      "lifecycle": "training"
+    },
+    {
+      "entrypoint": "scripts/train_discovery_v3.py",
+      "implementation": "scripts/train_discovery_v3.py",
+      "owner": "research",
+      "lifecycle": "training"
+    },
+    {
+      "entrypoint": "scripts/train_discovery_v4.py",
+      "implementation": "scripts/train_discovery_v4.py",
+      "owner": "research",
+      "lifecycle": "training"
+    },
+    {
+      "entrypoint": "scripts/train_factory.py",
+      "implementation": "scripts/train_factory.py",
+      "owner": "research",
+      "lifecycle": "training"
+    },
+    {
+      "entrypoint": "scripts/train_linear_code_baseline.py",
+      "implementation": "scripts/train_linear_code_baseline.py",
+      "owner": "research",
+      "lifecycle": "training"
+    },
+    {
+      "entrypoint": "scripts/train_qtrust_all.py",
+      "implementation": "scripts/train_qtrust_all.py",
+      "owner": "research",
+      "lifecycle": "training"
+    },
+    {
+      "entrypoint": "scripts/train_real_models.py",
+      "implementation": "scripts/train_real_models.py",
+      "owner": "research",
+      "lifecycle": "training"
+    },
+    {
+      "entrypoint": "scripts/train_real_side_channel.py",
+      "implementation": "inspector/scripts/train_real_side_channel.py",
+      "owner": "inspector",
+      "lifecycle": "inspector-tooling"
+    },
+    {
+      "entrypoint": "scripts/verify_all.sh",
+      "implementation": "scripts/verify_all.sh",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/verify_backup_restore.sh",
+      "implementation": "ops/scripts/verify_backup_restore.sh",
+      "owner": "ops",
+      "lifecycle": "database-operations"
+    },
+    {
+      "entrypoint": "scripts/verify_codebert_eval.py",
+      "implementation": "scripts/verify_codebert_eval.py",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/verify_live_routes.mjs",
+      "implementation": "scripts/verify_live_routes.mjs",
+      "owner": "operations",
+      "lifecycle": "operations"
+    },
+    {
+      "entrypoint": "scripts/verify_metric_consistency.py",
+      "implementation": "scripts/verify_metric_consistency.py",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/verify_models.sh",
+      "implementation": "scripts/verify_models.sh",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    },
+    {
+      "entrypoint": "scripts/verify_paper_claims.py",
+      "implementation": "scripts/verify_paper_claims.py",
+      "owner": "repository",
+      "lifecycle": "ci-verification"
+    }
+  ]
+}
