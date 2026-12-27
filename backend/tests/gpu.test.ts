@@ -108,6 +108,7 @@ describe("GET /v1/gpu/status", () => {
       device_name: "NVIDIA A100",
       gpu_enabled: true,
     });
+    expect(res.json()).not.toHaveProperty("planner_url");
     await app.close();
   });
 
