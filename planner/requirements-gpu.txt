@@ -4,7 +4,7 @@
 # GNN training (already installed, but pin for GPU)
 # Ceiling matches planner/requirements.txt: torch 2.16 removed `torch.jit.script`,
 # which torch-geometric 2.8.1 calls at import time. Raise both together.
-torch>=2.14.0,<2.16
+torch>=2.16.0,<2.17
 torch-geometric>=2.8.1,<2.9
 
 # Quantum simulation
