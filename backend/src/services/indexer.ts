@@ -512,7 +512,7 @@ export async function resolveEventOwner(
     const value = res.rows[0]?.[column];
     return typeof value === "string" && value.trim() ? value : null;
   } catch (err) {
-    console.warn(`Indexer: owner lookup failed for ${specKey}; webhook skipped:`, err);
+    console.warn("Indexer: owner lookup failed; webhook skipped:", specKey, err);
     return null;
   }
 }
@@ -593,9 +593,10 @@ async function runPollIteration(gen: number): Promise<void> {
               .then((m) => m.fanOut(orgDid, spec.key, payload))
               .catch(() => undefined);
           } else {
-            console.warn(
-              `Indexer: webhook skipped for ${spec.key} at block ${log.blockNumber}: owner unresolved`,
-            );
+            console.warn("Indexer: webhook skipped; owner unresolved:", {
+              event: spec.key,
+              block: log.blockNumber.toString(),
+            });
           }
         }
       } catch (err) {
