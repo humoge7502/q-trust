@@ -160,6 +160,7 @@ describe("baseline", () => {
   it("accepts the untouched bundle", async () => {
     const result = await verifyCertificationBundle(bundle, { now: NOW });
     expect(result.valid).toBe(true);
+    expect(result.issuer_trusted).toBe(true);
     expect(result.reasons).toEqual([]);
     expect(result.chain_anchor).toBe("skipped");
   });
@@ -434,14 +435,24 @@ describe("signature", () => {
     }
   });
 
-  it("documents what an unpinned verifier accepts: any self-consistent key", async () => {
+  it("rejects an untrusted issuer by default while still verifying its signature", async () => {
     const foreign = await issuedWithOtherKey();
     const result = await verifyCertificationBundle(foreign, { now: NOW });
-    // A different issuer, a valid signature over its own content. Without a
-    // pin the verifier can only say "whoever signed this holds that key" — it
-    // cannot say the platform signed it. This is the hole the pin closes.
     expect(foreign.issuer).not.toBe(bundle.issuer);
     expect(result.checked.signature).toBe(true);
+    expect(result.issuer_trusted).toBe(false);
+    expect(result.valid).toBe(false);
+    expect(result.reasons).toContain("issuer is not trusted by the platform");
+  });
+
+  it("accepts an untrusted issuer only with the explicit allow_any_issuer opt-in", async () => {
+    const foreign = await issuedWithOtherKey();
+    const result = await verifyCertificationBundle(foreign, {
+      now: NOW,
+      allow_any_issuer: true,
+    });
+    expect(result.checked.signature).toBe(true);
+    expect(result.issuer_trusted).toBe(true);
     expect(result.valid).toBe(true);
   });
 
@@ -451,7 +462,8 @@ describe("signature", () => {
       now: NOW,
       trust_anchor_did: bundle.issuer,
     });
-    expect(result.checked.signature).toBe(false);
+    expect(result.checked.signature).toBe(true);
+    expect(result.issuer_trusted).toBe(false);
     expect(result.valid).toBe(false);
     expect(result.reasons).toContain("issuer does not match the pinned trust anchor");
   });
@@ -459,6 +471,7 @@ describe("signature", () => {
   it("accepts a bundle pinned to the issuer it names", async () => {
     const result = await tamper([], { trust_anchor_did: bundle.issuer });
     expect(result.valid).toBe(true);
+    expect(result.issuer_trusted).toBe(true);
     expect(result.reasons).toEqual([]);
   });
 

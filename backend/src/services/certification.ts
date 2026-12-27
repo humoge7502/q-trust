@@ -449,13 +449,17 @@ export interface VerifyBundleOptions {
   /** Re-fetch the anchored block and compare its hash. Requires RPC. */
   check_chain?: boolean;
   /**
-   * Pin the expected issuer DID. Without a pin, a bundle signed by any
-   * self-consistent Ed25519 key verifies — the signature proves key possession,
-   * not that the key belongs to the party the caller intended to trust.
+   * Pin the expected issuer DID. Without a pin, the platform's current and
+   * non-compromised key-history issuers are trusted by default.
    */
   trust_anchor_did?: string;
   /** Pin a set of acceptable issuer DIDs (e.g. during a key rotation overlap window, TD-16). */
   trust_anchor_dids?: string[];
+  /**
+   * Explicit opt-in to verify a signature from an arbitrary self-consistent
+   * issuer. Explicit trust_anchor_did(s) take precedence when both are supplied.
+   */
+  allow_any_issuer?: boolean;
 }
 
 export interface BundleVerification {
@@ -477,6 +481,7 @@ export interface BundleVerification {
    */
   lifecycle_state: "ACTIVE" | "EXPIRED" | "NOT_YET_VALID" | "INVALID" | "REVOKED_UNCHECKED";
   checked: VerificationChecklist;
+  issuer_trusted: boolean;
   chain_anchor: "verified" | "mismatch" | "unavailable" | "skipped";
   timestamp: string;
 }
@@ -485,6 +490,33 @@ const HEX64 = /^0x[0-9a-f]{64}$/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function trustedIssuerDids(options: VerifyBundleOptions): Set<string> | null {
+  if (options.trust_anchor_did !== undefined || options.trust_anchor_dids !== undefined) {
+    const pins = new Set<string>();
+    if (options.trust_anchor_did !== undefined) pins.add(options.trust_anchor_did);
+    for (const did of options.trust_anchor_dids ?? []) pins.add(did);
+    return pins;
+  }
+  if (options.allow_any_issuer === true) return null;
+
+  try {
+    const identity = certificationIssuerIdentity();
+    const trusted = new Set<string>();
+    let currentListed = false;
+    for (const entry of identity.key_history) {
+      if (entry.issuer === identity.issuer) currentListed = true;
+      if (entry.status === "compromised") continue;
+      trusted.add(entry.issuer);
+    }
+    if (!currentListed) trusted.add(identity.issuer);
+    return trusted;
+  } catch {
+    // Missing platform issuer configuration must fail closed, not disable
+    // issuer trust for anonymous verifiers.
+    return new Set();
+  }
 }
 
 /**
@@ -508,6 +540,7 @@ export async function verifyCertificationBundle(
     expired: false,
     lifecycle_state: "INVALID",
     checked: { structure: false, digest: false, merkle: false, signature: false, validity: false },
+    issuer_trusted: false,
     chain_anchor: "skipped",
     timestamp: now.toISOString(),
   };
@@ -592,23 +625,22 @@ export async function verifyCertificationBundle(
   result.checked.merkle = merkleOk;
 
   // 4. Signature over the canonical bundle without `proof`
-  const pinnedDids: string[] | null =
-    options.trust_anchor_did || options.trust_anchor_dids !== undefined
-      ? [
-          ...(options.trust_anchor_did ? [options.trust_anchor_did] : []),
-          ...(Array.isArray(options.trust_anchor_dids) ? options.trust_anchor_dids : []),
-        ]
-      : null;
+  const trustedIssuers = trustedIssuerDids(options);
+  const issuerTrusted = trustedIssuers === null || trustedIssuers.has(bundle.issuer);
+  const explicitPins =
+    options.trust_anchor_did !== undefined || options.trust_anchor_dids !== undefined;
+  result.issuer_trusted = issuerTrusted;
+  const issuerTrustReason = !issuerTrusted
+    ? explicitPins
+      ? "issuer does not match the pinned trust anchor"
+      : "issuer is not trusted by the platform"
+    : null;
 
   let signatureOk = false;
   if (bundle.proof.type !== "Ed25519Signature2020") {
     result.reasons.push(`unsupported proof type: ${String(bundle.proof.type)}`);
   } else if (typeof bundle.proof.verificationMethod !== "string") {
     result.reasons.push("proof has no verificationMethod");
-  } else if (pinnedDids !== null && !pinnedDids.includes(bundle.issuer)) {
-    // Deliberately keeps signature false: a substituted-but-valid key must not
-    // pass an admission decision that named the issuer it expected.
-    result.reasons.push("issuer does not match the pinned trust anchor");
   } else {
     try {
       const publicKey = await resolveIssuerKey(bundle.issuer, bundle.proof.verificationMethod);
@@ -633,6 +665,7 @@ export async function verifyCertificationBundle(
     }
   }
   result.checked.signature = signatureOk;
+  if (issuerTrustReason && signatureOk) result.reasons.push(issuerTrustReason);
 
   // 5. Validity window
   const from = Date.parse(bundle.valid_from);
@@ -676,6 +709,7 @@ export async function verifyCertificationBundle(
     result.checked.merkle &&
     result.checked.signature &&
     result.checked.validity &&
+    result.issuer_trusted &&
     (result.chain_anchor === "skipped" || result.chain_anchor === "verified");
 
   // Lifecycle state (Mission 4 Phase 6): explicit freshness vocabulary for
@@ -684,7 +718,13 @@ export async function verifyCertificationBundle(
   // INVALID; window failures next; then the revocation-proof gap; else ACTIVE.
   const policyRequiresRevocation = (bundle.policy as CertificationPolicy | undefined)?.require_revocation_root === true;
   const revocationProven = isRecord(bundle.claims) && isRecord(bundle.claims.revocation) && bundle.claims.revocation.root !== null && bundle.claims.revocation.root !== undefined;
-  if (!result.checked.structure || !result.checked.digest || !result.checked.merkle || !result.checked.signature) {
+  if (
+    !result.checked.structure ||
+    !result.checked.digest ||
+    !result.checked.merkle ||
+    !result.checked.signature ||
+    !result.issuer_trusted
+  ) {
     result.lifecycle_state = "INVALID";
   } else if (result.expired) {
     result.lifecycle_state = "EXPIRED";
