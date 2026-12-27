@@ -175,6 +175,30 @@ export function presentedKeyBucket(request: Pick<FastifyRequest, "headers">): st
   return 'k?';
 }
 
+/**
+ * QT-97: async variant used by the rate-limiter key generator. A minted
+ * operator-session token is validated exactly like requireApiKey validates it
+ * and mapped to the bucket of the static key that issued it (or a stable
+ * session bucket for tenant-store sessions), instead of sharing the anonymous
+ * `k?` bucket. Static, tenant and anonymous credentials keep the synchronous
+ * classification, so unauthenticated traffic is never forced through Redis.
+ */
+export async function presentedKeyBucketForRateLimit(
+  request: Pick<FastifyRequest, 'headers'>,
+): Promise<string> {
+  const sync = presentedKeyBucket(request);
+  if (sync !== 'k?') return sync;
+  const provided = request.headers['x-api-key'];
+  if (typeof provided !== 'string' || !provided) return sync;
+  const session = await validateSession(provided);
+  if (!session || !(await sessionIssuerStillValid(session))) return sync;
+  const keys = configuredApiKeys();
+  for (let i = 0; i < keys.length; i++) {
+    if (safeEquals(keyFingerprint(keys[i].key), session.keyFingerprint)) return `k${i}`;
+  }
+  return `s${session.keyFingerprint}`;
+}
+
 const TENANT_KEY_PREFIX = 'qt_ent_';
 
 type TenantKeyResolution =
