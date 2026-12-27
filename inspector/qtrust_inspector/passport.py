@@ -581,13 +581,19 @@ def _from_cyclonedx(component: dict[str, Any]) -> AssetFinding:
         legacy_expired = cert_props.get("expired")
         expired = legacy_expired if isinstance(legacy_expired, bool) else None
 
-    key_size = _int_or_none(algo.get("classicalSecurityLevel"))
-    if key_size is None:
-        key_size = _int_or_none(parameter_set)
+    # ``key_size`` is the size of key material (RSA-2048 -> 2048). It is NOT
+    # the NIST security strength: RSA-2048 offers 112 classical bits, and
+    # those are different numbers. Reading ``classicalSecurityLevel`` first
+    # turned every RSA-2048 asset into ``key_size = 112`` on re-import.
+    key_size = _int_or_none(parameter_set)
     if key_size is None:
         key_size = _int_or_none(material.get("size"))
     if key_size is None:
         key_size = _int_or_none(algo.get("strength"))
+
+    # Strength is carried in its own field so it survives the round-trip
+    # without overwriting the key size.
+    classical_security_level = _int_or_none(algo.get("classicalSecurityLevel"))
 
     return AssetFinding(
         asset_type=str(crypto.get("assetType") or component.get("type") or "unknown"),
@@ -596,6 +602,7 @@ def _from_cyclonedx(component: dict[str, Any]) -> AssetFinding:
         algorithm=algorithm,
         key_type=material.get("type") or algo.get("scheme"),
         key_size=key_size,
+        classical_security_level=classical_security_level,
         criticality=props.get("qtrust:criticality", "medium"),
         fingerprint_sha256=fingerprint,
         expired=expired,
