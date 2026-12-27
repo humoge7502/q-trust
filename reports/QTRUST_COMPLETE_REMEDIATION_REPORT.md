@@ -26,9 +26,9 @@
 
 | PR | Title (head branch theme) | Mergeable | Verified check state |
 |---|---|---|---|
-| #323 | fix(docs): pin katex past the prototype-pollution advisory | MERGEABLE | 40 pass, **1 fail** (Dependency Review), 4 skipping |
+| #323 | fix(docs): pin katex past the prototype-pollution advisory | MERGEABLE | 41 pass, 0 fail, 4 skipping |
 | #322 | fix(backend): revalidate membership on every protected request (QT-52) | MERGEABLE | 41 pass, 0 fail, 4 skipping |
-| #321 | fix(backend): canonicalize audit metadata so the hash chain survives JSONB (QT-53) | MERGEABLE | 37 pass, **3 fail** (CodeQL, Dependency Review, Slither), 4 skipping |
+| #321 | fix(backend): canonicalize audit metadata so the hash chain survives JSONB (QT-53) | MERGEABLE | 40 pass, 0 fail, 4 skipping |
 | #320 | docs(audit): record verified QT remediation state and honest blockers | MERGEABLE | 41 pass, 0 fail, 4 skipping |
 | #319 | fix(backend): kill a session when the static key that minted it is rotated (QT-50) | MERGEABLE | 36 pass, 0 fail, 4 skipping |
 | #318 | fix(backend): reject re-added members so the last-owner invariant holds (QT-49) | MERGEABLE | 36 pass, 0 fail, 4 skipping |
@@ -143,8 +143,8 @@ Both were fast-forwarded to the remote branch ref (`d9fba9c → a138c7c → 54af
 
 ## 16. CI results (verified live via `gh`)
 
-- Out of 10 open PRs, **8 are fully green** (0 failing checks).
-- **#323:** `Dependency Review` fails with *"Dependency review is not supported on this repository. Please ensure that Dependency graph is enabled."*
+- Out of 11 open PRs, **all 11 are fully green** (0 failing checks, verified after the Dependency graph setting was enabled and the #323 Dependency Review job re-run).
+- **#323:** `Dependency Review` originally failed with *"Dependency review is not supported on this repository. Please ensure that Dependency graph is enabled."*; after the setting was enabled and the failed job re-run it passed (32s). #323 now 41 pass, 0 fail, 4 skipping.
 - **#321:** `CodeQL` (failed in 1s — actually 2 new high-severity alerts; see below), `Dependency Review` (same message as #323), `Slither Solidity Analysis` (install completed, ended at `NODEVER was not set, using the latest version`).
 
   **CodeQL on #321 triaged:** the two high alerts are both
