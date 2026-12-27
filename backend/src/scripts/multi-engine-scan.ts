@@ -12,8 +12,9 @@
  * (or run the compiled dist/scripts/multi-engine-scan.js with node.)
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
   mergeEngineEvidence,
@@ -26,9 +27,10 @@ function repoRoot(): string {
   return resolve(here, "..", "..", "..");
 }
 
-function semgrepInput(target: string): EngineInput {
+export function semgrepInput(target: string, workDir: string): EngineInput {
   const rulepack = join(repoRoot(), "backend", "rules", "qtrust-crypto.yaml");
-  const out = join(target, ".qt-semgrep.json");
+  // QT-95: analyzer outputs must not be written into the (untrusted) target tree.
+  const out = join(workDir, "semgrep.json");
   const proc = spawnSync(
     "semgrep",
     ["scan", "--config", rulepack, "--json", "--output", out, "--metrics=off", target],
@@ -87,8 +89,8 @@ function semgrepInput(target: string): EngineInput {
   }
 }
 
-function trivyInput(target: string): EngineInput {
-  const out = join(target, ".qt-trivy.sarif.json");
+export function trivyInput(target: string, workDir: string): EngineInput {
+  const out = join(workDir, "trivy.sarif.json");
   // Mission 4.1: the default DB mirror (mirror.gcr.io) repeatedly failed
   // mid-download on this network (OCI copy EOF; no resume in trivy).
   // GHCR direct + 20m timeout + --skip-db-update after a --download-db-only
@@ -137,14 +139,25 @@ function trivyInput(target: string): EngineInput {
 
 function main(): void {
   const target = resolve(process.argv[2] ?? ".");
-  const output = process.argv[3] ? resolve(process.argv[3]) : join(target, "multi-engine-evidence.json");
-  const merged = mergeEngineEvidence([semgrepInput(target), trivyInput(target)]);
-  writeFileSync(output, JSON.stringify(merged, null, 2) + "\n", "utf8");
-  console.log(
-    `multi_engine=${merged.multi_engine} findings=${merged.total_findings} ` +
-      `run=[${merged.engines_run.map((e) => `${e.engine_id}@${e.engine_version}:${e.finding_count}`).join(", ")}] ` +
-      `unavailable=[${merged.engines_unavailable.map((e) => e.engine_id).join(", ")}] digest=${merged.findings_digest}`,
-  );
+  // QT-95: default evidence output goes to the caller's CWD, not the scanned tree.
+  const output = process.argv[3] ? resolve(process.argv[3]) : resolve("multi-engine-evidence.json");
+  const workDir = mkdtempSync(join(tmpdir(), "qtrust-multi-engine-"));
+  try {
+    const merged = mergeEngineEvidence([semgrepInput(target, workDir), trivyInput(target, workDir)]);
+    writeFileSync(output, JSON.stringify(merged, null, 2) + "\n", "utf8");
+    console.log(
+      `multi_engine=${merged.multi_engine} findings=${merged.total_findings} ` +
+        `run=[${merged.engines_run.map((e) => `${e.engine_id}@${e.engine_version}:${e.finding_count}`).join(", ")}] ` +
+        `unavailable=[${merged.engines_unavailable.map((e) => e.engine_id).join(", ")}] digest=${merged.findings_digest}`,
+    );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
 }
 
-main();
+// Only run when executed directly; importing this module for tests/exports
+// must not spawn the engines.
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
+if (invokedPath && invokedPath === fileURLToPath(import.meta.url)) {
+  main();
+}
