@@ -23,8 +23,8 @@
 #   github: [humoge7502]
 #
 # The button appears on the repo homepage once a key is active. Sponsorship
-# only makes sense after the first public release — see AUTOMATION-GUIDE.md
-# for the v0.1.0-alpha.1 runbook.
+# only makes sense after the first public release — see docs/GIT_WORKFLOW.md
+# §10 "Release" for the release runbook.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # github: []

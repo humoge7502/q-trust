@@ -12,8 +12,10 @@
 #   Categories : feat, enhancement, fix, bug, security, perf, docs, chore, deps
 #   Versioning : major, minor
 #   Suppression: skip-changelog
-# The label → category mapping (incl. conventional-commit equivalents) is
-# documented in AUTOMATION-GUIDE.md.
+# The label → category mapping (incl. conventional-commit equivalents) is the
+# `categories:` block below — that block is the single source of truth. A PR
+# labelled with either spelling of a category (`feat` or `enhancement`, `fix`
+# or `bug`) lands in the same changelog section.
 # ─────────────────────────────────────────────────────────────────────────────
 
 name-template: 'v$NEXT_PATCH_VERSION 🛡'
