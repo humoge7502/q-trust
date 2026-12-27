@@ -6,9 +6,9 @@ import { configuredSharedRedisUrl, getSharedRedis } from "../services/shared-red
 
 /**
  * Liveness (`/health`, must stay dependency-free) vs readiness (`/ready`,
- * QT-16). The Docker HEALTHCHECK now targets /ready so an orchestrator
- * reports unhealthy when a CONFIGURED dependency (Postgres/Redis/RPC/
- * indexer) is actually down — not merely when the process answers HTTP.
+ * QT-16). The Docker HEALTHCHECK targets /health (QT-77): a liveness probe
+ * must not restart a live process because a dependency (Postgres/Redis/RPC/
+ * indexer) is briefly unavailable — /ready is for orchestrator readiness.
  * Unconfigured optional dependencies report "not_configured"/"disabled"
  * and do not gate readiness; the relayer gates only in production, where
  * write routes are part of the advertised service.
@@ -64,6 +64,18 @@ function indexerMaxLagBlocks(): number {
   return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 500;
 }
 
+/**
+ * QT-77: /ready is unauthenticated and every uncached call runs three
+ * outbound dependency probes. Cache the computed readiness for a few seconds
+ * so repeated probes (and cheap unauthenticated callers) cannot amplify into
+ * a dependency load. QTRUST_READY_CACHE_MS overrides the window (tests).
+ */
+function readyCacheTtlMs(): number {
+  const raw = Number(process.env.QTRUST_READY_CACHE_MS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  return 5_000;
+}
+
 export async function registerHealthRoutes(
   app: FastifyInstance,
   deps: ReadinessDeps = defaultDeps,
@@ -81,7 +93,13 @@ export async function registerHealthRoutes(
     return { status: "ok", version: PACKAGE_VERSION, chain_id: CHAIN_ID, relayer };
   });
 
+  let readyCache: { at: number; code: number; body: unknown } | null = null;
+
   const readyHandler = async (_request: unknown, reply: { code: (n: number) => { send: (b: unknown) => unknown } }) => {
+    const now = Date.now();
+    if (readyCache && now - readyCache.at < readyCacheTtlMs()) {
+      return reply.code(readyCache.code).send(readyCache.body);
+    }
     const [postgres, redis, rpcChainId] = await Promise.all([
       deps.checkPostgres().catch(() => "down" as DepStatus),
       deps.checkRedis().catch(() => "down" as DepStatus),
@@ -127,7 +145,9 @@ export async function registerHealthRoutes(
       chain_id: CHAIN_ID,
       checks,
     };
-    return reply.code(ready ? 200 : 503).send(body);
+    const code = ready ? 200 : 503;
+    readyCache = { at: Date.now(), code, body };
+    return reply.code(code).send(body);
   };
 
   app.get("/ready", readyHandler);
