@@ -34,6 +34,19 @@
     ]
   },
   {
+    "text": "Contributing",
+    "items": [
+      {
+        "text": "Git Workflow",
+        "path": "GIT_WORKFLOW.md"
+      },
+      {
+        "text": "GitHub Governance",
+        "path": "GITHUB_GOVERNANCE.md"
+      }
+    ]
+  },
+  {
     "text": "Reference",
     "items": [
       {
