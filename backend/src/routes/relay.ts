@@ -57,10 +57,9 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       if (err instanceof RelayValidationError) {
         return reply.status(400).send({ error: err.message });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/Nonce mismatch|signature verification|must be/.test(msg)) {
-        return reply.status(400).send({ error: msg });
-      }
+      // QT-68: only typed RelayValidationError messages are client-visible.
+      // Raw provider errors can embed RPC URLs/keys, so never echo or
+      // regex-match their message into a response.
       request.log.error(err, "Relay attestation failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }
@@ -97,10 +96,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       if (err instanceof RelayValidationError) {
         return reply.status(400).send({ error: err.message });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/Nonce mismatch|signature verification|must be/.test(msg)) {
-        return reply.status(400).send({ error: msg });
-      }
+      // QT-68: typed client errors only — see the attestation route.
       request.log.error(err, "Relay CBOM failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }
@@ -125,10 +121,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       if (err instanceof RelayValidationError) {
         return reply.status(400).send({ error: err.message });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/Nonce mismatch|signature verification|must be/.test(msg)) {
-        return reply.status(400).send({ error: msg });
-      }
+      // QT-68: typed client errors only — see the attestation route.
       request.log.error(err, "Relay migration failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }
@@ -166,9 +159,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       if (err instanceof RelayValidationError) {
         return reply.status(400).send({ error: err.message });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      const clientError = /signature|Nonce|must be|invalid|address|reportHash/i.test(msg);
-      if (clientError) return reply.status(400).send({ error: msg });
+      // QT-68: typed client errors only — see the attestation route.
       request.log.error(err, "Relay audit failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }

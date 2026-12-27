@@ -79,8 +79,17 @@ All errors return `application/json` with `ErrorResponse` (`backend/openapi.yaml
 { "error": "human-readable message" }
 ```
 
+Unexpected server failures return a generic body (never the internal exception
+message or stack), with a request id that can be quoted in a bug report and
+correlated with sanitized server logs:
+
+```json
+{ "error": "Internal server error", "code": "internal_error", "requestId": "req-12" }
+```
+
 | Code | Meaning | Typical cause |
 |---|---|---|
+| `500` | Internal Server Error | Unexpected handler failure; `code` is `internal_error` and `requestId` identifies the request |
 | `400` | Bad Request | Missing/invalid params, bad `0x` id, `cbomHash` shape |
 | `401` | Unauthorized | Missing or invalid `X-Api-Key` on write/relay |
 | `404` | Not Found | Unknown `asset_id`, `migration_id`, org DID not indexed |

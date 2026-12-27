@@ -30,6 +30,7 @@ import { registerWebhookRoutes } from "./routes/webhooks.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { gracefulShutdown, presentedKeyBucket, requireApiKey } from "./middleware/auth.js";
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
+import { registerErrorHandler, sanitizeErrorForLog } from "./plugins/error-handler.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
 import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
@@ -138,6 +139,9 @@ export async function buildServer(): Promise<FastifyInstance> {
     // QT-36: structured logger redacts credential-bearing headers/paths
     // before they reach stdout/log aggregation (pino redact).
     logger: {
+      // QT-68: error messages/stacks can embed RPC URLs with provider keys;
+      // redact strings before they reach any log sink.
+      serializers: { err: sanitizeErrorForLog },
       redact: {
         paths: [
           "req.headers.authorization",
@@ -168,6 +172,10 @@ export async function buildServer(): Promise<FastifyInstance> {
     // register*Routes() call below.
     trustProxy: resolveTrustProxy() as boolean | string | string[],
   }).withTypeProvider<TypeBoxTypeProvider>();
+
+  // QT-68: central error handler — generic 5xx bodies with a request id, no
+  // raw exception details in responses, sanitized error metadata in logs.
+  registerErrorHandler(server);
 
   // Preserve the exact raw JSON bytes for HMAC verification (the billing
   // webhook signs the bytes the provider sent, not a re-serialization).

@@ -1763,6 +1763,12 @@ components:
         error:
           type: string
           description: Human-readable error message
+        code:
+          type: string
+          description: Machine-readable error code when provided (for example internal_error, contracts_not_configured)
+        requestId:
+          type: string
+          description: Correlation id attached to unexpected 5xx responses; include it in bug reports
 
     HealthResponse:
       type: object
