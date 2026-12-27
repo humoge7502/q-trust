@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { keyFingerprint, revokeSession, validateSession } from '../services/operator-sessions.js';
 import { verifyAccessTokenShared } from '../services/enterprise-auth.js';
 import { tenantStore } from '../services/tenant-store.js';
+import { revalidatedEnterpriseUser } from './rbac.js';
 import {
   operatorOnlyViolation,
   orgScopeViolation,
@@ -442,11 +443,21 @@ export async function requireApiKeyOrEnterprise(
   if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
     const claims = await verifyAccessTokenShared(authorization.slice('Bearer '.length).trim());
     if (claims) {
-      request.enterpriseUser = claims;
+      // QT-52: this is the second JWT entry point. Without the same
+      // revalidation applied by requireEnterpriseAuth, a removed member's
+      // still-valid token would keep authenticating through the mixed gate.
+      const user = revalidatedEnterpriseUser(claims);
+      if (!user) {
+        return reply.code(401).send({
+          error: 'Membership is no longer active for this organisation',
+          code: 'membership_revoked',
+        });
+      }
+      request.enterpriseUser = user;
       request.operatorAuth = {
         type: 'tenant',
-        keyFingerprint: keyFingerprint(`${claims.sub}:${claims.orgId}`),
-        org: { kind: 'did', did: `did:qtrust:org:${claims.orgId}` },
+        keyFingerprint: keyFingerprint(`${user.sub}:${user.orgId}`),
+        org: { kind: 'did', did: `did:qtrust:org:${user.orgId}` },
         scopes: ['enterprise-jwt'],
       };
       return undefined;

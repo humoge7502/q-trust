@@ -162,4 +162,66 @@ describe("QT-52 — membership is revalidated on every protected request", () =>
     });
     expect(afterDemotion.statusCode).toBe(403);
   });
+
+  /**
+   * QT-52 regression: the mixed API-key/JWT gate (`requireApiKeyOrEnterprise`,
+   * behind /v1/write/*) is a second JWT entry point. It used to verify the
+   * token and grant org-scoped auth without consulting the store, so a removed
+   * member's still-valid token kept working there even after
+   * `requireEnterpriseAuth` was fixed.
+   */
+  it("refuses a removed member's token on the mixed API-key/JWT gate too", async () => {
+    const uniq = Date.now();
+    const owner = await onboardOrg(`QT52 Mixed-${uniq}`, `owner3-${uniq}@qt52.example`);
+
+    const memberEmail = `writer-${uniq}@qt52.example`;
+    const added = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+      payload: {
+        email: memberEmail,
+        fullName: "Writer User",
+        password: "StrongPassword2026!",
+        role: "security_engineer",
+      },
+    });
+    expect(added.statusCode).toBe(201);
+
+    const memberToken = await loginAs(memberEmail);
+    const orgDid = `did:qtrust:org:${owner.organization.id}`;
+    const writePayload = { cbomHash: `0x${"ab".repeat(32)}`, orgDid };
+
+    // 1. The JWT authenticates through the mixed gate while the membership
+    //    holds. Anything but 401 proves the gate accepted the credential.
+    const before = await app.inject({
+      method: "POST",
+      url: "/v1/write/assets",
+      headers: { authorization: `Bearer ${memberToken}` },
+      payload: writePayload,
+    });
+    expect(before.statusCode).not.toBe(401);
+
+    // 2. The owner removes the membership.
+    const membershipId = tenantStore
+      .listOrgMembers(owner.organization.id)
+      .find((m) => m.email === memberEmail)!.membershipId;
+    const removed = await app.inject({
+      method: "DELETE",
+      url: `/v1/enterprise/org/members/${membershipId}`,
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+    });
+    expect(removed.statusCode).toBe(200);
+
+    // 3. The same token must now be refused by the mixed gate, with the same
+    //    membership_revoked code the enterprise gate returns.
+    const after = await app.inject({
+      method: "POST",
+      url: "/v1/write/assets",
+      headers: { authorization: `Bearer ${memberToken}` },
+      payload: writePayload,
+    });
+    expect(after.statusCode).toBe(401);
+    expect((after.json() as { code?: string }).code).toBe("membership_revoked");
+  });
 });

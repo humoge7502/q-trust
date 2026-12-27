@@ -84,6 +84,32 @@ export function hasPermission(role: EnterpriseRole, perm: Permission): boolean {
   return ROLE_PERMISSIONS[role]?.has(perm) ?? false;
 }
 
+/**
+ * QT-52: re-read the caller's membership so authority always comes from the
+ * store rather than from the token.
+ *
+ * The JWT carries `role` and `orgId` minted at login and lives for 8 hours.
+ * Trusting those alone meant a member demoted to viewer kept admin
+ * permissions, and a member removed from the organisation kept full access,
+ * until the token expired — with no way for an owner to cut them off.
+ *
+ * Shared by every JWT entry point (requireEnterpriseAuth and the mixed
+ * API-key/JWT gate in middleware/auth.ts) so a second gate cannot silently
+ * reintroduce the bypass.
+ *
+ * Returns null when the membership is gone, in which case the caller must
+ * fail closed. The tenant store is currently replica-local (see
+ * docs/KNOWN_LIMITATIONS.md), so revocation is immediate on the replica that
+ * served the removal and converges as other replicas observe the change.
+ */
+export function revalidatedEnterpriseUser(
+  claims: AccessTokenClaims,
+): AccessTokenClaims | null {
+  const membership = tenantStore.getMembershipForUser(claims.sub, claims.orgId);
+  if (!membership) return null;
+  return { ...claims, role: membership.role };
+}
+
 /** Verify Bearer JWT and populate `request.enterpriseUser`. */
 export async function requireEnterpriseAuth(
   request: FastifyRequest,
@@ -98,21 +124,14 @@ export async function requireEnterpriseAuth(
   if (!claims) {
     return reply.code(401).send({ error: "Invalid or expired access token" });
   }
-  // QT-52: the JWT carries `role` and `orgId` minted at login and lives for 8
-  // hours. Trusting those alone meant a member demoted to viewer kept admin
-  // permissions, and a member removed from the organisation kept full access,
-  // until the token expired — with no way for an owner to cut them off.
-  // Re-read the membership on every protected request so revocation and role
-  // changes take effect immediately.
-  const membership = tenantStore.getMembershipForUser(claims.sub, claims.orgId);
-  if (!membership) {
+  const user = revalidatedEnterpriseUser(claims);
+  if (!user) {
     return reply.code(401).send({
       error: "Membership is no longer active for this organisation",
       code: "membership_revoked",
     });
   }
-  // Authority comes from the store, never from the token's stale copy.
-  request.enterpriseUser = { ...claims, role: membership.role };
+  request.enterpriseUser = user;
   return undefined;
 }
 
