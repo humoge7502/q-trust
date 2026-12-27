@@ -224,6 +224,11 @@ function slugify(name: string): string {
 function tenantKeyPepper(): string {
   const p = process.env.QTRUST_TENANT_KEY_PEPPER?.trim();
   if (p && p.length >= 16) return p;
+  // QT-90: production must use its own pepper, so rotating the JWT secret
+  // cannot silently invalidate every stored tenant API-key digest.
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("QTRUST_TENANT_KEY_PEPPER (>= 16 chars) must be configured in production");
+  }
   const jwt = process.env.QTRUST_JWT_SECRET?.trim();
   if (jwt && jwt.length >= 16) return jwt;
   return "qtrust-tenant-key-pepper-dev-only";

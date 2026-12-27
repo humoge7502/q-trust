@@ -63,6 +63,16 @@ export function sha256Hex(value: string): string {
 
 const FINGERPRINT_SALT = "qtrust:operator-key-fingerprint:v1";
 const fingerprintCache = new Map<string, string>();
+// QT-90: the memo is keyed by a SHA-256 digest of the credential, never by the
+// credential itself, so no plaintext key is retained in this cache.
+function fingerprintCacheKey(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+/** Test seam: the memo's keys, to assert plaintext credentials are not retained. */
+export function fingerprintCacheKeysForTests(): string[] {
+  return Array.from(fingerprintCache.keys());
+}
 
 /**
  * First 16 hex chars of the scrypt-derived digest of `value`: a stable,
@@ -72,10 +82,11 @@ const fingerprintCache = new Map<string, string>();
  * persisting the secret.
  */
 export function keyFingerprint(value: string): string {
-  let fp = fingerprintCache.get(value);
+  const cacheKey = fingerprintCacheKey(value);
+  let fp = fingerprintCache.get(cacheKey);
   if (fp === undefined) {
     fp = scryptSync(value, FINGERPRINT_SALT, 32).toString("hex").slice(0, 16);
-    fingerprintCache.set(value, fp);
+    fingerprintCache.set(cacheKey, fp);
   }
   return fp;
 }
@@ -87,11 +98,12 @@ export function keyFingerprint(value: string): string {
  */
 const scryptAsync = promisify(scrypt);
 export async function keyFingerprintAsync(value: string): Promise<string> {
-  let fp = fingerprintCache.get(value);
+  const cacheKey = fingerprintCacheKey(value);
+  let fp = fingerprintCache.get(cacheKey);
   if (fp === undefined) {
     const derived = (await scryptAsync(value, FINGERPRINT_SALT, 32)) as Buffer;
     fp = derived.toString("hex").slice(0, 16);
-    fingerprintCache.set(value, fp);
+    fingerprintCache.set(cacheKey, fp);
   }
   return fp;
 }

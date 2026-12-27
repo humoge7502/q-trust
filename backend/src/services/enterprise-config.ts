@@ -24,6 +24,17 @@ export function enterpriseConfigIssues(env: NodeJS.ProcessEnv = process.env): st
     issues.push("QTRUST_BILLING_WEBHOOK_SECRET must be set to at least 16 characters in production");
   }
 
+  // QT-90: purpose-scoped peppers are separate from the JWT secret so that
+  // rotating one credential class does not invalidate another.
+  const tenantPepper = env.QTRUST_TENANT_KEY_PEPPER?.trim() ?? "";
+  if (tenantPepper.length < 16) {
+    issues.push("QTRUST_TENANT_KEY_PEPPER must be set to at least 16 characters in production");
+  }
+  const scanPepper = env.QTRUST_SCAN_TARGET_PEPPER?.trim() ?? "";
+  if (scanPepper.length < 16) {
+    issues.push("QTRUST_SCAN_TARGET_PEPPER must be set to at least 16 characters in production");
+  }
+
   return issues;
 }
 

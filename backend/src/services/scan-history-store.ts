@@ -28,6 +28,11 @@ const { Pool } = pg;
 function scanTargetPepper(): string {
   const dedicated = process.env.QTRUST_SCAN_TARGET_PEPPER?.trim();
   if (dedicated && dedicated.length >= 16) return dedicated;
+  // QT-90: production must use its own pepper, so rotating the JWT secret
+  // cannot change every stored scan-target label.
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("QTRUST_SCAN_TARGET_PEPPER (>= 16 chars) must be configured in production");
+  }
   const jwt = process.env.QTRUST_JWT_SECRET?.trim();
   if (jwt && jwt.length >= 16) return jwt;
   return "qtrust-scan-target-pepper-dev-only";
