@@ -281,3 +281,18 @@ pass (2 files, 7 tests) and emit no `Server listening`.
   of query.
 - All remediation PRs remain unmerged; merge authority is the owner's per
   `AGENTS.md`. Issues linked to open PRs are therefore not closed.
+
+### Additional remediation PRs (#337?#346)
+
+| PR | Commit | Finding | Status at time of writing |
+|---|---|---|---|
+| #337 | 3738f34 | #270 (QT-88) full enterprise asset PATCH schema, AJV rejects unknown fields, store clamp | green (40 pass) |
+| #338 | 2fa20e7 | #267 (QT-87) dummy-hash equal work, async scrypt, bounded per-account login throttle | green (40 pass) |
+| #339 | c9236f6 | #288 (QT-104) operator-only /v1/stats, honest retained-window counters | green (41 pass) |
+| #340 | b901cae | #289 (QT-105) operation-id dedupe for scan-history (memory + Postgres column/index) | green (40 pass) |
+| #342 | 7b4103f | #277 (QT-94) digest-pinned base image, unused wget removed (built and smoke-tested) | green (40 pass) |
+| #343 | 4866380 | #271 (QT-91) durable security-event sink for refused credentials | green (40 pass) |
+| #345 | d501fd5 | #276 (QT-92) canonical extracted-tree evidence digest; production HTTPS scanner URL | green (40 pass) |
+| #346 | 4078ee4 | #273 (QT-90) purpose-scoped peppers required in production; credential cache keyed by digest | CI running, no failures |
+
+All are unmerged (owner-only merge authority). Postgres-backed paths in #339/#340/#343 were typechecked but not exercised against a live database here; #346 requires new production env vars QTRUST_TENANT_KEY_PEPPER and QTRUST_SCAN_TARGET_PEPPER.
