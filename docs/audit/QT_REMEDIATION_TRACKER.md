@@ -23,21 +23,29 @@ with the PR named, which is the honest state rather than an optimistic one.
 ## Method
 
 Each fix followed the same sequence: locate the defect in current `main` (not
-the audit's line numbers), write a regression test, **confirm the test fails on
-unmodified `main`**, apply the minimal fix, confirm it passes, then run the full
-suite for regressions. A test that passes before the fix proves nothing, so the
-negative run is recorded for every row below.
+the audit's line numbers), write a regression test, apply the minimal fix,
+confirm the suite passes, then run the full suite for regressions.
+
+**The negative run is only claimed where it was actually performed.** For two
+fixes (#322, #321) the production file was reverted with the new test left in
+place, and the observed failure is recorded verbatim below. For the other
+open PRs the negative run was **not** independently reproduced by this
+revision, and those rows are marked accordingly rather than asserting a claim
+the evidence does not support.
+
+Every row names the **PR head SHA** it was verified against, because the state
+of a review branch changes and a status without a commit is not traceable.
 
 ## Reproduced and fixed — awaiting approval
 
-| Finding | Issue | Severity | Component | Evidence on unmodified `main` | Fix | PR | Status |
+| Finding | Issue | Severity | Component | Fix | PR + head SHA | Negative run reproduced | Status |
 |---|---|---|---|---|---|---|---|
-| QT-47 acknowledged writes not durable | #229 | **Critical** | `backend/src/server.ts` | `onSend` caught every `flush()` rejection and logged only it, so a signup, key creation or role change returned 2xx while existing solely in memory | Mutation-path flush failures now return `503 state_not_durable`; reads and already-errored responses are untouched | #303 | STILL_OPEN |
-| QT-49 last-owner demotion | #233 | High | `backend/src/routes/enterprise.ts` | `addMembership` overwrites an existing membership's role, so re-POSTing the sole owner's email with `role: "viewer"` demoted them, bypassing both `last_owner_protected` guards | POST returns `409 membership_exists`; PATCH stays the only role-change path | #318 | STILL_OPEN |
-| QT-50 session outlives its issuing key | #232 | High | `backend/src/middleware/auth.ts`, `services/operator-sessions.ts` | An org-bound static key (`key=did:…`) mints sessions with `org.kind === 'did'`; after rotation the fingerprint missed but the org-existence fall-through returned `true`, keeping the session alive to its 24h cap | `SessionIssuer` recorded at mint; only `tenant-key` may use the org check. Legacy records read as `static` (fail-closed) | #319 | STILL_OPEN |
-| QT-51 cross-tenant project creation | #231 | High | `backend/src/routes/enterprise.ts` | `createProject({ orgId: claims.orgId, ...body })` spread `body` **after** `orgId`, so a client-supplied `orgId` placed the project in another tenant. `createdBy` was injectable the same way | The five legitimate fields are named explicitly; no body key can reach `createProject` unless listed | #316 | STILL_OPEN |
-| QT-52 membership not revalidated | #236 | High | `backend/src/middleware/rbac.ts` | `requireEnterpriseAuth` trusted the JWT's baked-in `role`/`orgId` for its 8h lifetime without consulting the store: a removed member's token still returned 200, and a demoted admin's token passed the permission check to the quota gate (402 instead of 403) | Membership re-read per protected request: gone → `401 membership_revoked`; `role` taken from the store | #322 | STILL_OPEN |
-| QT-53 audit chain false tamper alarm | #235 | High | `backend/src/services/tenant-store.ts` | `hashAuditEntry` hashed `metadata` with plain `JSON.stringify`, but the chain is stored as JSONB, which does not preserve key order. After a round trip the digest no longer matched, so every org with history reported `integrity_alert` forever | `canonicalizeForHash` sorts object keys before hashing, so the digest depends on content not storage order | #321 | STILL_OPEN |
+| QT-52 membership not revalidated | #236 | High | `middleware/rbac.ts`, `middleware/auth.ts` | Membership re-read per protected request: gone → `401 membership_revoked`; `role` taken from the store. Applies to **both** JWT entry points | #322 `a406bae3f1d1` | **Yes.** Reverting only `auth.ts` → `expected 422 to be 401` (removed member still authenticated through the mixed API-key/JWT gate) | STILL_OPEN |
+| QT-53 audit chain false tamper alarm | #235 | High | `services/tenant-store.ts` | Versioned digest. `hashVersion` stamped per entry, original insertion-order algorithm kept verbatim as `hashAuditEntryV1`, verification selects by recorded version. `canonicalizeForHash` uses a null-prototype record so `__proto__` survives | #321 `03423dd75cb1` | **Yes.** Reverting `tenant-store.ts` → legacy chain `false`, mixed chain `false`, `__proto__` tamper `true` (**undetected collision**) | STILL_OPEN |
+| QT-47 acknowledged writes not durable | #229 | **Critical** | `backend/src/server.ts` | Mutation-path flush failures now return `503 state_not_durable`; reads and already-errored responses are untouched | #303 `1db170326553` | **Not reproduced by this revision** — the blocking review holds that the test mirrors its own predicate instead of exercising the real `onSend` hook | STILL_OPEN |
+| QT-49 last-owner demotion | #233 | High | `routes/enterprise.ts` | POST returns `409 membership_exists`; PATCH stays the only role-change path | #318 `e0bfa25b59c1` | Not verified by this revision | STILL_OPEN |
+| QT-50 session outlives its issuing key | #232 | High | `middleware/auth.ts`, `services/operator-sessions.ts` | `SessionIssuer` recorded at mint; only `tenant-key` may use the org check. Legacy records read as `static` (fail-closed) | #319 `08fe39285a1a` | Not verified by this revision | STILL_OPEN |
+| QT-51 cross-tenant project creation | #231 | High | `routes/enterprise.ts` | The five legitimate fields are named explicitly; no body key can reach `createProject` unless listed | #316 `ed8314d9123c` | Not verified by this revision | STILL_OPEN |
 
 ## New findings from this round
 
@@ -73,12 +81,35 @@ rate limiting, and the roadmap estimate defect.
 ## Remaining blockers
 
 1. **Merge authority.** `main` requires one code-owner approval with
-   `enforce_admins: true`. Every PR above is green on all required checks and
-   blocked solely on `REVIEW_REQUIRED`. Nothing can reach `main` without a human
-   approver.
-2. **No live Postgres, Redis or RPC endpoint in this environment.** Durability,
-   outbox and indexer findings are asserted at the store and handler boundary
-   with fakes; they are **not** proven against real infrastructure and are not
-   claimed to be. This is the main gap between "tested" and "production-verified".
-3. **`QTRUST_DEPLOYER_PRIVATE_KEY` and production credentials are absent**, so
+   `enforce_admins: true` and no bypass actors, so nothing reaches the default
+   branch without a human approver. Every row above is therefore `STILL_OPEN`
+   even where the fix is complete and tested.
+
+2. **Substantive review blockers — not merely `REVIEW_REQUIRED`.** Several PRs
+   carry `CHANGES_REQUESTED` with findings that must be fixed before merge, and
+   they are *not* waiting only on an approval:
+
+   | PR | Review state | Outstanding finding |
+   |---|---|---|
+   | #303 | CHANGES_REQUESTED | Regression defines its own `shouldFailClosed` instead of exercising the real `onSend` hook, so it cannot detect reverting the fix; `reply.send()` is called again inside the send lifecycle |
+   | #297 | CHANGES_REQUESTED | `_from_cyclonedx` prefers `classicalSecurityLevel` over material size, so RSA-2048 reimports as 112 bits; bare RSA/AES are labelled with cipher schemes that were never observed |
+   | #320 | CHANGES_REQUESTED | This file previously overstated its evidence (claiming every negative run was reproduced, and describing review-blocked PRs as approval-only) |
+   | #316 | CHANGES_REQUESTED | Field-allowlisting criticism resolved; open points remain on explicit allowlisting rationale |
+   | #321 | CHANGES_REQUESTED | Historical-hash compatibility and `__proto__` canonicalization — **both now addressed** in `03423dd75cb1`; awaiting re-review |
+   | #322 | CHANGES_REQUESTED | Second JWT gate (`requireApiKeyOrEnterprise`) — **now addressed** in `a406bae3f1d1`; awaiting re-review |
+
+3. **No live Postgres, Redis or RPC endpoint in this environment.** Durability,
+   outbox, indexer and JSONB round-trip findings are asserted at the store and
+   handler boundary with fakes and simulated key reordering. They are **not**
+   proven against real infrastructure and are not claimed to be. This is the
+   main gap between "tested" and "production-verified".
+
+4. **`QTRUST_DEPLOYER_PRIVATE_KEY` and production credentials are absent**, so
    no on-chain or deployment verification is claimed.
+
+5. **Automated dependency-update coverage is currently switched off.**
+   `dependabot_security_updates` is disabled repository-wide and open PR #326
+   would delete `.github/dependabot.yml` entirely. Vulnerability alerts remain
+   enabled, but no automated upgrade or security-fix PRs would be raised. This
+   is recorded here as an **accepted risk requiring an owner decision**, not as
+   a resolved state.
