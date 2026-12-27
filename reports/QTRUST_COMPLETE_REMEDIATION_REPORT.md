@@ -221,3 +221,63 @@ Not assessed in this increment. No deployment was performed.
 ---
 
 *Generated from live `gh` output and local test runs in this session. Any status not directly observed is marked as not verified rather than assumed.*
+
+---
+
+## Addendum — 2026-12-27 (later state, re-verified via live `gh` and local runs)
+
+This addendum records state observed after the sections above were written. It
+supersedes sections 2, 18 and 20 where they differ; the original text is kept
+as the record of that earlier point in time.
+
+### Inventory at this checkpoint
+
+- **67 open issues**, **18 open pull requests** (counted after #335 was closed
+  as a duplicate; see below).
+- `#323` 41 pass, `#322` 41, `#321` 40, `#320` 41, `#319` 36, `#318` 36,
+  `#316` 36, `#303` 36, `#302` 37, `#297` 40 — each with 4 skipping and **0
+  failing**. All report `MERGEABLE`; none merged (owner-only merge authority).
+
+### Remediation PRs added after the original report
+
+| PR | Issue | Branch / commit | Change and evidence |
+|---|---|---|---|
+| #328 | #290 (QT-109) | `fix/qt109-empty-roadmap-phases` / `5957109` | Empty roadmap phases contribute zero days/cost (`phaseDays` returns 0 for empty phases). Tests in `risk-roadmap.test.ts` (empty + already-safe); reverting the helper fails both. vitest 6/6, `tsc --noEmit` 0. CI 40 pass, 4 skipping. |
+| #330 | #279 (QT-96) | `fix/qt96-cbom-export-metadata` / `6136ba1` | CBOM export gets `serialNumber: urn:uuid:<uuid>` and real package version; removed the "30-day retention" claim and lists all six RBAC roles. `production-enterprise.test.ts` assertions; vitest 2/2, tsc 0. CI 40 pass. |
+| #332 | #275 (QT-95) | `fix/qt95-scan-outputs-tempdir` / `2b5063b` | `multi-engine-scan.ts` writes analyzer output to `mkdtempSync(tmpdir())` and removes it in `finally`; default evidence output is the caller's CWD; `main()` guarded. New `multi-engine-scan-isolation.test.ts` mocks `spawnSync`; reverting the temp dir fails it. vitest 2/2, tsc 0. CI 40 pass. |
+| #334 | #280 (QT-97) | `fix/qt97-operator-session-identity` / `ccb7eb7` | Async `presentedKeyBucketForRateLimit` maps a validated operator-session token to the issuing static key's bucket (`k0`) instead of the shared anonymous `k?`; `rateLimitKey` is now async (`@fastify/rate-limit` `keyGenerator` accepts a Promise). Fingerprint cache capped at 4096, in-memory session fallback capped at 10000 (override `QTRUST_OPERATOR_SESSION_MEMORY_MAX`, oldest evicted). New `operator-session-bounds.test.ts`; reverting `operator-sessions.ts` fails the eviction test. vitest 3 files 18/18, tsc 0. |
+
+Owner-created PRs observed at this checkpoint (not authored in this session):
+#329 (QT-54 BigInt webhook serialization), #331 (QT-317 pin
+`QTRUST_STANDALONE=0` in Vitest plus a harness assertion), #333 (master
+remediation tracker under `reports/remediation/`). #329 and #331 show 40 pass,
+#333 38 pass with 2 in progress at the time of query.
+
+### Duplicate closed
+
+PR #335 (`fix/backend-vitest-no-listener`, commit `4866bc2`) pinned the same
+`QTRUST_STANDALONE=0` after #331 had already done so. It was **closed as a
+duplicate of #331** and its branch deleted; the reproduction it recorded
+stands: with port 3001 held by a local listener, the base revision of
+`tests/production-enterprise.test.ts` fails with
+`listen EADDRINUSE: address already in use 0.0.0.0:3001` and
+`process.exit unexpectedly called with "1"` (0 tests run), while with the pin
+`tests/production-enterprise.test.ts` + `tests/dependency-discovery.test.ts`
+pass (2 files, 7 tests) and emit no `Server listening`.
+
+### Previously recorded blockers now resolved
+
+- **Dependency graph:** enabled on the repository with explicit owner
+  permission. `Dependency Review` now runs and passes; the stale failed job on
+  #323 was re-run and passed (32 s).
+- **CodeQL on #321:** the two `js/insufficient-password-hash` alerts (#185,
+  #186) were dismissed as false positives via the code-scanning API (SHA-256
+  audit-chain content digest, not password hashing); 0 open alerts for the
+  rule on the PR ref. #321 is green (40 pass, 4 skipping).
+
+### Still open
+
+- #334 has 39 passing checks and 1 in progress (`Solidity Tests`) at the time
+  of query.
+- All remediation PRs remain unmerged; merge authority is the owner's per
+  `AGENTS.md`. Issues linked to open PRs are therefore not closed.
