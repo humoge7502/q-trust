@@ -66,7 +66,7 @@ export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
       "Dependency discovery (npm, PyPI, Go, Cargo, Maven)",
       "Cryptographic algorithm identification & NIST PQC mapping",
       "Post-quantum readiness scorecard",
-      "Tamper-evident audit log (30-day retention)",
+      "Tamper-evident audit log",
     ],
     purchasable: true,
     purchaseNote: "Free tier — self-serve onboarding available immediately.",
@@ -87,7 +87,7 @@ export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
     features: [
       "Everything in Developer Free",
       "CodeBERTa v4 AI vulnerability classification & code-level migration assist (ML-alone ~0.9047 F1)",
-      "Role-Based Access Control (Owner, Admin, Security Engineer, Auditor)",
+      "Role-Based Access Control (Owner, Admin, Security Engineer, Analyst, Auditor, Viewer)",
       "Per-tenant KMS key ring with Hybrid Ed25519 + ML-DSA-65 (FIPS 204) attestation signing",
       "Readiness & gap-analysis dashboards (NIST IR 8547, CNSA 2.0, NIST SP 800-131A, DORA heuristic mapping — not a legal compliance determination)",
     ],
