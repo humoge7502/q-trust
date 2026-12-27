@@ -122,6 +122,8 @@ describe("QT-53 — audit chain survives key reordering in JSONB", () => {
     };
     const legacyEntry = snapshot.auditLogsByOrg[org.id]![0]!;
     delete legacyEntry.hashVersion;
+    // lgtm[js/insufficient-password-hash] - SHA-256 content digest of an audit-chain
+    // entry, not a password hash; the algorithm must stay SHA-256 for chain compatibility.
     const legacyHash = createHash("sha256")
       .update(
         JSON.stringify({
@@ -177,6 +179,7 @@ describe("QT-53 — audit chain survives key reordering in JSONB", () => {
     const chain = snapshot.auditLogsByOrg[org.id]!;
     const legacy = chain[1]!;
     delete legacy.hashVersion;
+    // lgtm[js/insufficient-password-hash] - see above: audit-chain digest, not a password hash.
     legacy.entryHash = createHash("sha256")
       .update(
         JSON.stringify({
