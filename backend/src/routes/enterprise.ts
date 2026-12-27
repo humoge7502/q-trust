@@ -6,9 +6,14 @@ import {
   signAccessToken,
   signEmailVerificationToken,
   verifyEmailVerificationToken,
-  verifyPassword,
+  verifyPasswordOrDummy,
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
+import {
+  loginThrottleState,
+  recordLoginFailure,
+  recordLoginSuccess,
+} from "../services/login-throttle.js";
 import {
   issueRefreshToken,
   revokeRefreshToken,
@@ -112,11 +117,22 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     },
     async (request, reply) => {
       const body = request.body as { email: string; password: string };
+      const throttle = loginThrottleState(body.email);
+      if (throttle.throttled) {
+        trackAnalytics(request.log, "login_failed", { reason: "throttled" });
+        reply.header("Retry-After", String(throttle.retryAfterSeconds));
+        return reply.code(429).send({ error: "Too many failed login attempts. Try again later." });
+      }
       const user = tenantStore.getUserByEmail(body.email);
-      if (!user || !verifyPassword(body.password, user.passwordHash)) {
+      // QT-87: unknown accounts verify against a dummy hash with the same
+      // scrypt work, and hashing is async so attempts do not block the loop.
+      const passwordOk = await verifyPasswordOrDummy(body.password, user?.passwordHash);
+      if (!user || !passwordOk) {
+        recordLoginFailure(body.email);
         trackAnalytics(request.log, "login_failed", { reason: "invalid_credentials" });
         return reply.code(401).send({ error: "Invalid email or password" });
       }
+      recordLoginSuccess(body.email);
       const membership = tenantStore.getMembershipForUser(user.id);
       if (!membership) {
         trackAnalytics(request.log, "login_failed", { reason: "no_membership" });
