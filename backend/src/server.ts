@@ -29,6 +29,7 @@ import { registerAssuranceRoutes } from "./routes/assurance.js";
 import { registerWebhookRoutes } from "./routes/webhooks.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { gracefulShutdown, presentedKeyBucket, requireApiKey } from "./middleware/auth.js";
+import { applyProxiedRouteGuards } from "./middleware/scanner-proxy-guards.js";
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
@@ -115,6 +116,9 @@ export function rateLimitKey(request: FastifyRequest): string {
  * The same applies when QTRUST_SERVERLESS=1 is set explicitly.
  */
 const IS_SERVERLESS = Boolean(process.env.VERCEL) || process.env.QTRUST_SERVERLESS === "1";
+
+/** QT-80: hosted scanner proxy body cap (matches the server JSON bodyLimit). */
+const MAX_HOSTED_PROXY_BODY_BYTES = 1 * 1024 * 1024;
 
 let redisClient: Redis | null = null;
 let processHandlersInstalled = false;
@@ -367,31 +371,40 @@ export async function buildServer(): Promise<FastifyInstance> {
   if (scannerProxy) {
     server.addHook("preHandler", async (request, reply) => {
       const path = request.url.split("?")[0] ?? "";
-      // Repository ingestion, snippet scanning, and dependency discovery run
-      // in-process (or via the hosted scanner service), never through the
-      // operator tunnel.
+      // QT-80: only registered host-compute routes are proxied, and the same
+      // auth/authorization/quota guards as local mode run BEFORE forwarding.
+      // In-process routes (repo/snippet/dependency discovery) and unknown
+      // paths fall through to normal local routing.
+      if (!(await applyProxiedRouteGuards(request, reply))) return;
+      if (reply.sent) return reply;
+      const rawBody = (request as FastifyRequest & { rawBody?: string }).rawBody;
+      const bodyToForward =
+        rawBody !== undefined
+          ? rawBody
+          : request.body === undefined
+            ? undefined
+            : JSON.stringify(request.body);
       if (
-        path === "/v1/scan/repo" ||
-        path === "/v1/scan/snippet" ||
-        path === "/v1/scan/dependencies" ||
-        path === "/v1/scan/dependencies/ecosystems"
+        bodyToForward !== undefined &&
+        Buffer.byteLength(bodyToForward, "utf8") > MAX_HOSTED_PROXY_BODY_BYTES
       ) {
-        return;
-      }
-      if (
-        !path.startsWith("/v1/scan/") &&
-        !path.startsWith("/v1/gpu/")
-      ) {
-        return;
+        return reply.code(413).send({
+          error: "Request body too large for the hosted scanner proxy",
+          code: "payload_too_large",
+        });
       }
       try {
         const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
-        const key = request.headers["x-api-key"];
-        if (typeof key === "string" && key) headers["x-api-key"] = key;
+        // Forward every credential header the backend can authenticate from.
+        // Never forward cookies or arbitrary client headers.
+        for (const name of ["x-api-key", "authorization", "x-qtrust-session", "x-qtrust-api-key"]) {
+          const value = request.headers[name];
+          if (typeof value === "string" && value) headers[name] = value;
+        }
         const upstream = await fetchWithRetry(`${scannerProxy}${request.url}`, {
           method: request.method,
           headers,
-          body: request.body === undefined ? undefined : JSON.stringify(request.body),
+          body: bodyToForward,
         }, {
           attempts: 3,
           timeoutMs: 45_000,
