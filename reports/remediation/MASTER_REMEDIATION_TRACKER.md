@@ -23,9 +23,9 @@
 Total open issues tracked: **67**
 
 - `CI_VERIFIED`: 14
-- `PR_OPEN`: 16
+- `PR_OPEN`: 17
 - `INVESTIGATING`: 1
-- `NOT_STARTED`: 36
+- `NOT_STARTED`: 35
 
 ## Open pull request inventory
 
@@ -144,6 +144,7 @@ Total open issues tracked: **67**
   (bcc5100) to keep PR #333 docs-only as requested by review; no separate Slither PR exists yet.
 - PR #354 adds the QT-56 leased/signing-outbox fix; it was refreshed with main at c6070ec and its
   local evidence is recorded here. PR #352 was refreshed to 7a988e8 after the latest main merges.
+
 
 
 
