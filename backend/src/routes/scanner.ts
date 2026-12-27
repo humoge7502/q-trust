@@ -708,19 +708,25 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     const medium = scored.filter((f) => f.riskLevel === "MEDIUM");
     const safe = scored.filter((f) => f.riskLevel === "NONE" || f.riskLevel === "LOW");
 
+    // QT-109: an empty phase has no work to plan, so it must contribute zero
+    // days and zero cost. Previously Math.max(1, ...) gave every empty phase
+    // at least one day, so even an already-safe inventory produced cost.
+    const phaseDays = (count: number, daysPerFinding: number): number =>
+      count === 0 ? 0 : Math.max(1, count * daysPerFinding);
+
     const phases = [
       {
         phase: 1,
         title: "Critical: Replace Broken Cryptography",
         findings: broken,
-        estimatedDays: Math.max(1, broken.length * 3),
+        estimatedDays: phaseDays(broken.length, 3),
         priority: "CRITICAL",
       },
       {
         phase: 2,
         title: "High: Strengthen Weakened Algorithms",
         findings: weakened,
-        estimatedDays: Math.max(1, weakened.length * 2),
+        estimatedDays: phaseDays(weakened.length, 2),
         priority: "HIGH",
       },
       {
@@ -730,14 +736,14 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
         phase: 3,
         title: "Medium: Review Weakened Cryptography",
         findings: medium,
-        estimatedDays: Math.max(1, medium.length * 1),
+        estimatedDays: phaseDays(medium.length, 1),
         priority: "MEDIUM",
       },
       {
         phase: 4,
         title: "Standard: Validate Safe Algorithms",
         findings: safe,
-        estimatedDays: Math.max(1, safe.length * 0.5),
+        estimatedDays: phaseDays(safe.length, 0.5),
         priority: "LOW",
       },
     ];
