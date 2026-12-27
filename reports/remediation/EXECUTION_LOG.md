@@ -1,6 +1,6 @@
 # Remediation Execution Log
 
-**Last snapshot:** 2026-12-27 12:12 UTC
+**Last snapshot:** 2026-12-27 12:50 UTC
 **Goal status:** ACTIVE - work continues in subsequent rounds.
 
 ## Baseline and preserved state
@@ -10,7 +10,7 @@
 - Existing uncommitted work in the baseline worktree was preserved untouched
   (`backend/tests/qt227-regressions.test.ts`, inspector CycloneDX/passport files and tests,
   deleted dependabot draft, untracked audit files).
-- Live backlog at this snapshot: **67 open issues**, **17 open pull requests**.
+- Live backlog at this snapshot: **67 open issues**, **20 open pull requests**.
 - No PR was merged by this agent. Merge authority remains with the owner.
 
 ## Round 1 completed work
@@ -47,17 +47,33 @@
   `conclusion=cancelled`, checkout slow). Reran the failed job; final ABI regeneration passed
   in 3m44s and PR #329 ended fully green. Details are in `TEST_EVIDENCE.md`.
 
-## Round 2 in progress
+### QT-67 / issue #248 (round 2)
 
-- Re-fetched live GitHub state and discovered new open PRs #328, #330, #332 plus updated #321.
+- Branch: `fix/qt67-chain-read-failures` (worktree `C:/Users/shubh/Qtrust-qt67`)
+- Commit: `e4179f4554dba7b15ab34e2f7834db4b6316b300`
+- PR: https://github.com/humoge7502/q-trust/pull/336 (Fixes #248)
+- Root cause: revocation, policy, schema and trust-anchor reads caught every exception and
+  returned HTTP 200 defaults, so RPC outages looked like an authoritative zero/false/not-found.
+- Implemented: block-pinned chain reads with `as_of_block`; decoded custom not-found reverts
+  map to 404; transport, timeout, block-header and unknown failures map to 503.
+- Evidence: `qt67-chain-read-failures.test.ts` 12 passed; full backend 697 passed / 2 skipped;
+  typecheck/build passed; lint 0 errors; gitleaks no leaks; PR #336 head e4179f4; CI 40 pass / 4 skip / 0 fail / 0 pending; review=REVIEW_REQUIRED; merge=BLOCKED.
+- Status in generated tracker: `CI_VERIFIED` once all PR #336 checks are green; owner review and
+  merge always remain required.
+
+## Round 2 tracker progress
+
+- Re-fetched live GitHub state and discovered additional open PRs #328, #330, #332, #334 and #337;
+  #321 was also updated.
 - Created docs branch `docs/master-remediation-tracker` from `origin/main` (`173114e4`) in
   worktree `C:/Users/shubh/Qtrust-tracker`.
 - Generated the 67-issue tracker with explicit PR/evidence/status mapping and the two evidence
   records. Tracker commit: `32ab91e4a2e84173673056d56eb6235054fbcb55`; PR:
-  https://github.com/humoge7502/q-trust/pull/333. The live PR inventory is refreshed to 17 after
-  opening this docs PR.
+  https://github.com/humoge7502/q-trust/pull/333.
+- A follow-up tracker commit records PR #333, refreshes to the current open PR inventory and
+  now records the QT-67 result/evidence.
 - Next engineering candidates remain unclaimed high-severity issues; do not duplicate PRs
-  #297, #302, #303, #316, #318, #319, #321, #322, #328, #329, #330, #331 or #332.
+  #297, #302, #303, #316, #318, #319, #321, #322, #328, #329, #330, #331, #332, #334, #336 or #337.
 
 ## Resume checklist
 
