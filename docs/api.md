@@ -101,8 +101,8 @@ Rate limits are documented in [`PERFORMANCE.md`](PERFORMANCE.md) — 147.8 req/s
 | `GET` | `/health` | Server health, `chain_id`, `relayer` | — | `backend/openapi.yaml:72` |
 | `GET` | `/docs` | Swagger UI | — | `@fastify/swagger-ui` |
 | `GET` | `/docs/json` | Raw OpenAPI JSON | — | Proxied from `backend/openapi.yaml` |
-| `GET` | `/metrics` | Prometheus metrics | `X-Api-Key` in production | `prom-client` histogram + gauges |
-| `GET` | `/v1/stats` | Scan counters, history and `historyPersistent` (Postgres-backed when `QTRUST_PG_URL` is set); API-key gated | `X-Api-Key` | `routes/scanner.ts` |
+| `GET` | `/metrics` | Prometheus metrics (host process and internal route labels) | Operator `X-Api-Key` | `prom-client` histogram + gauges |
+| `GET` | `/v1/stats` | Host scan counters, history and `historyPersistent` (Postgres-backed when `QTRUST_PG_URL` is set) | Operator `X-Api-Key` | `routes/scanner.ts` |
 
 ### Scan
 
@@ -110,11 +110,13 @@ CBOM/scan routes invoke the real `qtrust_inspector` engine end-to-end (not stubs
 
 | Method | Path | Description | Auth |
 |---|---|---|---|
-| `POST` | `/v1/scan/source` | Source-code crypto scan (`ast_scanner` + `source_scanner`) | `X-Api-Key` |
-| `POST` | `/v1/scan/manifests` | Manifest dependency scan (10+ formats) | `X-Api-Key` |
-| `POST` | `/v1/scan/full` | Full target scan (TLS + source + manifests + binaries + config + PCAP) | `X-Api-Key` |
+| `POST` | `/v1/scan/source` | Host-filesystem source-code crypto scan (`ast_scanner` + `source_scanner`) | Operator `X-Api-Key` |
+| `POST` | `/v1/scan/manifests` | Host-filesystem manifest dependency scan (10+ formats) | Operator `X-Api-Key` |
+| `POST` | `/v1/scan/full` | Host-filesystem full scan (TLS + source + manifests + binaries + config + PCAP) | Operator `X-Api-Key` |
 
 All three accept `ScanRequest` with `target`, `options` (detectors toggles) and return `ScanResult` serialized as CBOM JSON (`qtrust.cbom.v1`) plus optional risk/compliance enrichment.
+
+The three host-filesystem scan routes above, plus `GET /v1/stats` and `GET /metrics`, require an operator credential; tenant-scoped API keys are rejected with `403`. Tenant-scoped keys continue to use `/v1/scan/repo`, `/v1/scan/snippet`, and uploaded-manifest dependency scanning. GPU compute and assurance report requests are metered through the caller's quota.
 
 ### Risk
 
