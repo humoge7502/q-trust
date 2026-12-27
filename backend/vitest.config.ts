@@ -24,6 +24,11 @@ export default defineConfig({
     env: {
       QTRUST_TENANT_PERSISTENCE: "0",
       QTRUST_PG_URL: "",
+      // Importing src/server.ts must not start its standalone bootstrap: every
+      // suite drives the app through Fastify's inject(), and letting each
+      // worker bind 0.0.0.0:3001 makes runs fail with EADDRINUSE/process.exit
+      // depending on worker scheduling.
+      QTRUST_STANDALONE: "0",
     },
   },
 });
