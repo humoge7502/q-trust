@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { PythonSaturatedError, withPythonSlot } from "./python-limiter.js";
+import { subprocessEnv } from "./subprocess-env.js";
 import { fileURLToPath } from "node:url";
 import * as dotenv from "dotenv";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -20,6 +21,19 @@ dotenv.config({ quiet: true });
 
 const GPU_BRIDGE = process.env.QTRUST_GPU_BRIDGE ||
   fileURLToPath(new URL("../../scripts/gpu_bridge.py", import.meta.url));
+
+// QT-82: the bridge only needs model/allowlist configuration — never the
+// backend's secret/DB/API-key environment.
+const GPU_BRIDGE_ENV_KEYS = [
+  "QTRUST_MODEL_PATH",
+  "QTRUST_MODEL_PATH_V3",
+  "QTRUST_MODEL_PATH_DDP",
+  "QTRUST_PLANNER_MODEL_REAL",
+  "QTRUST_PLANNER_MODEL",
+  "QTRUST_SIDE_CHANNEL_MODEL",
+  "QTRUST_ANOMALY_MODEL",
+  "QTRUST_SIDE_CHANNEL_ALLOWED_COMMANDS",
+] as const;
 
 const STATUS_CACHE_TTL_MS = 60_000;
 let cachedStatus: { at: number; data: GpuStatus } | null = null;
@@ -85,6 +99,7 @@ function ensureDaemon(): ChildProcess | null {
   try {
     daemonProc = spawn(process.env.QTRUST_INSPECTOR_PYTHON || "python3", [GPU_BRIDGE, "daemon"], {
       stdio: ["pipe", "pipe", "pipe"],
+      env: subprocessEnv({ forward: GPU_BRIDGE_ENV_KEYS }),
     });
     daemonProc.stdout?.on("data", (d: Buffer) => {
       daemonBuf += d.toString();
@@ -139,6 +154,13 @@ function runBridgeViaDaemon(
     const timer = setTimeout(() => {
       daemonPending.delete(id);
       resolve({ code: -1, payload: { error: "daemon_timeout" } });
+      // A timed-out daemon can no longer be trusted to process later lines;
+      // SIGKILL it so the next request starts from a clean worker.
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Already exited; the close handler resets daemonProc.
+      }
     }, timeoutMs);
     daemonPending.set(id, { resolve, timer });
     try {
@@ -163,15 +185,19 @@ async function runBridge(
   payload: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<BridgeResult> {
-  // Prefer daemon for side-channel/anomaly/quantum where model load matters
-  if (process.env.QTRUST_GPU_DAEMON === "true") {
-    const viaDaemon = await runBridgeViaDaemon(subcommand, payload, timeoutMs);
-    if (viaDaemon !== null) return viaDaemon;
-  }
-  // Fallback: per-request spawn (original path, used for status or when daemon disabled).
-  // QT-21: shares the global Python worker cap; saturation reports
-  // bridge_saturated (routes map to 503 + Retry-After via the thrown error).
   try {
+    // Prefer daemon for side-channel/anomaly/quantum where model load matters.
+    // QT-82: daemon requests share the same bounded Python worker pool as
+    // one-shot spawns — previously they bypassed the limiter entirely.
+    if (process.env.QTRUST_GPU_DAEMON === "true") {
+      const viaDaemon = await withPythonSlot(() =>
+        runBridgeViaDaemon(subcommand, payload, timeoutMs),
+      );
+      if (viaDaemon !== null) return viaDaemon;
+    }
+    // Fallback: per-request spawn (used for status or when the daemon is disabled).
+    // QT-21: shares the global Python worker cap; saturation reports
+    // bridge_saturated (routes map to 503 + Retry-After via the thrown error).
     return await withPythonSlot(() => spawnBridgeOnce(subcommand, payload, timeoutMs));
   } catch (err) {
     if (err instanceof PythonSaturatedError) {
@@ -190,6 +216,7 @@ function spawnBridgeOnce(
   return new Promise((resolve) => {
     const child = spawn(process.env.QTRUST_INSPECTOR_PYTHON || "python3", [GPU_BRIDGE, subcommand], {
       stdio: ["pipe", "pipe", "pipe"],
+      env: subprocessEnv({ forward: GPU_BRIDGE_ENV_KEYS }),
     });
     let stdout = "";
     let stderr = "";
