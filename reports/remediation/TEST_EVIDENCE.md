@@ -110,3 +110,14 @@ checks were all green.
 - Review-fix CI states above distinguish the green run at the code commit from fresh runs on
   reviewer-advanced merge-main heads; only the latter are pending at this snapshot.
 - No PR was merged by this agent. Owner review/merge remains required.
+
+## QT-56 webhook outbox evidence (2026-12-27 19:40 UTC)
+
+- Worktree: `C:/Users/shubh/Qtrust-qt56/backend`
+- `npm test -- tests/qt56-webhook-outbox.test.ts tests/issue218-fixes.test.ts tests/webhook.test.ts` — **PASS** (40 tests across 3 files).
+- `npm test` — **PASS** (67 files, 698 passed, 2 skipped; before the latest main merge).
+- `npm run typecheck` — **PASS**.
+- `npm run build` — **PASS**.
+- `npm run lint` — **PASS with 11 pre-existing warnings; 0 errors**.
+- After merging latest main (`1d5e725`), `npm test -- tests/qt56-webhook-outbox.test.ts` — **PASS** (4 tests) and typecheck **PASS**.
+- The outbox tests use a hermetic fake Postgres/deliverer; no live Postgres, Redis or external webhook receiver was contacted.
