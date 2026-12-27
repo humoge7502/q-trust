@@ -118,6 +118,13 @@ export interface EnterpriseAuditLogRecord {
   prevHash: string;
   entryHash: string;
   createdAt: string;
+  /**
+   * Digest algorithm version. Absent (or 1) means the entry was hashed with
+   * the original insertion-order algorithm; 2 means key-order-independent
+   * canonicalization. Stored so historical entries keep verifying with the
+   * algorithm that produced them instead of being silently invalidated.
+   */
+  hashVersion?: number;
 }
 
 export interface SubscriptionRecord {
@@ -244,13 +251,57 @@ function canonicalizeForHash<T>(value: T): T {
   }
   if (value !== null && typeof value === "object") {
     const source = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
+    // Null-prototype record plus defineProperty: with a plain `{}` and
+    // `out[key] = ...`, a JSON own key named "__proto__" hits the inherited
+    // setter and is not stored as data, so a change to that field could
+    // disappear from the digest entirely.
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(source).sort()) {
-      out[key] = canonicalizeForHash(source[key]);
+      Object.defineProperty(out, key, {
+        value: canonicalizeForHash(source[key]),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out as unknown as T;
   }
   return value;
+}
+
+/** Digest algorithm version stamped on newly appended entries. */
+const CURRENT_AUDIT_HASH_VERSION = 2;
+
+/**
+ * Original digest algorithm, retained verbatim.
+ *
+ * Entries written before versioning were hashed with insertion-ordered
+ * metadata. They must keep verifying under the algorithm that produced them:
+ * re-canonicalizing a stored entry would invalidate every historical digest
+ * and destroy the evidence value of the chain.
+ */
+function hashAuditEntryV1(entry: {
+  orgId: string;
+  actorEmail: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  metadata: Record<string, unknown>;
+  prevHash: string;
+  createdAt: string;
+}): string {
+  const canonical = JSON.stringify({
+    orgId: entry.orgId,
+    actorEmail: entry.actorEmail,
+    action: entry.action,
+    resourceType: entry.resourceType,
+    resourceId: entry.resourceId,
+    metadata: entry.metadata,
+    prevHash: entry.prevHash,
+    createdAt: entry.createdAt,
+  });
+  // codeql[js/insufficient-password-hash]
+  return createHash("sha256").update(canonical).digest("hex");
 }
 
 function hashAuditEntry(entry: {
@@ -284,6 +335,20 @@ function hashAuditEntry(entry: {
   // a password hash.
   // codeql[js/insufficient-password-hash]
   return createHash("sha256").update(canonical).digest("hex");
+}
+
+/**
+ * Verify one entry under the algorithm it was written with.
+ *
+ * Entries are never re-hashed under the current algorithm: a stored digest is
+ * evidence, and silently upgrading it would destroy the ability to show that
+ * a historical entry was not altered.
+ */
+function hashAuditEntryForVersion(
+  version: number | undefined,
+  entry: Parameters<typeof hashAuditEntry>[0],
+): string {
+  return (version ?? 1) >= 2 ? hashAuditEntry(entry) : hashAuditEntryV1(entry);
 }
 
 export interface TenantStoreSnapshot {
@@ -991,6 +1056,9 @@ export class TenantStore {
       prevHash,
       entryHash,
       createdAt,
+      // Stamp the algorithm that produced entryHash so verification never has
+      // to guess, and so a future change cannot silently reinterpret history.
+      hashVersion: CURRENT_AUDIT_HASH_VERSION,
     };
     chain.push(record);
     this.auditLogsByOrg.set(params.orgId, chain);
@@ -1011,7 +1079,12 @@ export class TenantStore {
         chainVerified = false;
         break;
       }
-      const recomputed = hashAuditEntry({
+      // Verify with the algorithm the entry was written under. Historical
+      // entries (no version, or version 1) were hashed with insertion-ordered
+      // metadata; re-hashing them under the canonical form would invalidate
+      // every stored digest and turn a genuine tamper into indistinguishable
+      // noise.
+      const recomputed = hashAuditEntryForVersion(e.hashVersion, {
         orgId: e.orgId,
         actorEmail: e.actorEmail,
         action: e.action,

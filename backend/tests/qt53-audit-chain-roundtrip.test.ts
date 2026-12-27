@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { TenantStore, type TenantStoreSnapshot } from "../src/services/tenant-store.js";
 
 /**
@@ -95,5 +96,151 @@ describe("QT-53 — audit chain survives key reordering in JSONB", () => {
     rehydratedStore.importState(tampered as unknown as TenantStoreSnapshot);
 
     expect(rehydratedStore.getAuditLogs(org.id).chainVerified).toBe(false);
+  });
+
+  it("keeps verifying a chain written before hash versioning existed", () => {
+    // A pre-fix entry was hashed with insertion-ordered metadata and has no
+    // `hashVersion`. Re-canonicalizing it would change its digest and silently
+    // invalidate history, so verification must select the original algorithm.
+    const store = new TenantStore();
+    const org = store.createOrganization("QT53 Legacy Corp");
+
+    store.appendAuditLog({
+      orgId: org.id,
+      actorUserId: null,
+      actorEmail: "owner@qt53.example",
+      action: "project.created",
+      resourceType: "project",
+      resourceId: "proj-legacy",
+      metadata: { severity: "info", category: "lifecycle" },
+    });
+
+    // Rewrite the persisted entry the way pre-versioning code stored it: no
+    // hashVersion, and a digest computed over insertion order.
+    const snapshot = JSON.parse(JSON.stringify(store.exportState())) as {
+      auditLogsByOrg: Record<string, Array<Record<string, unknown>>>;
+    };
+    const legacyEntry = snapshot.auditLogsByOrg[org.id]![0]!;
+    delete legacyEntry.hashVersion;
+    const legacyHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          orgId: legacyEntry.orgId,
+          actorEmail: legacyEntry.actorEmail,
+          action: legacyEntry.action,
+          resourceType: legacyEntry.resourceType,
+          resourceId: legacyEntry.resourceId,
+          metadata: legacyEntry.metadata,
+          prevHash: legacyEntry.prevHash,
+          createdAt: legacyEntry.createdAt,
+        }),
+      )
+      .digest("hex");
+    legacyEntry.entryHash = legacyHash;
+
+    const rehydrated = new TenantStore();
+    rehydrated.importState(snapshot as unknown as TenantStoreSnapshot);
+
+    expect(rehydrated.getAuditLogs(org.id).chainVerified).toBe(true);
+  });
+
+  it("verifies a mixed chain of legacy and versioned entries", () => {
+    const store = new TenantStore();
+    const org = store.createOrganization("QT53 Mixed Corp");
+
+    // Entry 0: written by the current code (version 2).
+    store.appendAuditLog({
+      orgId: org.id,
+      actorUserId: null,
+      actorEmail: "owner@qt53.example",
+      action: "project.created",
+      resourceType: "project",
+      resourceId: "proj-1",
+      metadata: { severity: "info", category: "lifecycle" },
+    });
+    // Entry 1: written by the current code (version 2).
+    store.appendAuditLog({
+      orgId: org.id,
+      actorUserId: null,
+      actorEmail: "owner@qt53.example",
+      action: "member.added",
+      resourceType: "member",
+      resourceId: "mem-1",
+      metadata: { severity: "info", category: "lifecycle" },
+    });
+
+    // Downgrade entry 1 to a legacy entry, exactly as an un-upgraded row would
+    // appear after the first post-deploy append.
+    const snapshot = JSON.parse(JSON.stringify(store.exportState())) as {
+      auditLogsByOrg: Record<string, Array<Record<string, unknown>>>;
+    };
+    const chain = snapshot.auditLogsByOrg[org.id]!;
+    const legacy = chain[1]!;
+    delete legacy.hashVersion;
+    legacy.entryHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          orgId: legacy.orgId,
+          actorEmail: legacy.actorEmail,
+          action: legacy.action,
+          resourceType: legacy.resourceType,
+          resourceId: legacy.resourceId,
+          metadata: legacy.metadata,
+          prevHash: legacy.prevHash,
+          createdAt: legacy.createdAt,
+        }),
+      )
+      .digest("hex");
+
+    const rehydrated = new TenantStore();
+    rehydrated.importState(snapshot as unknown as TenantStoreSnapshot);
+
+    // Both algorithms coexist: the versioned head and the legacy tail verify.
+    expect(rehydrated.getAuditLogs(org.id).chainVerified).toBe(true);
+  });
+
+  it("does not lose a __proto__ metadata key from the digest", () => {
+    // With a plain `{}` accumulator, `out[key] = ...` for the own key
+    // "__proto__" invokes the inherited setter instead of storing data, so the
+    // field would silently vanish and two different payloads could hash equal.
+    const store = new TenantStore();
+    const org = store.createOrganization("QT53 Proto Corp");
+
+    const base = {
+      orgId: org.id,
+      actorUserId: null,
+      actorEmail: "owner@qt53.example",
+      action: "project.created",
+      resourceType: "project",
+      resourceId: "proj-proto",
+    };
+    // Build metadata with "__proto__" as an own enumerable data property.
+    const meta = JSON.parse('{"severity":"info","__proto__":"ALPHA"}') as Record<
+      string,
+      unknown
+    >;
+    store.appendAuditLog({ ...base, metadata: meta });
+
+    const snapshot = JSON.parse(JSON.stringify(store.exportState())) as {
+      auditLogsByOrg: Record<string, Array<Record<string, unknown>>>;
+    };
+    const entry = snapshot.auditLogsByOrg[org.id]![0]!;
+    // Flip only the __proto__ field; the digest must change.
+    const changed = JSON.parse(JSON.stringify(entry)) as Record<string, unknown>;
+    changed.metadata = JSON.parse('{"severity":"info","__proto__":"BETA"}');
+    changed.entryHash = entry.entryHash;
+
+    const rehydrated = new TenantStore();
+    rehydrated.importState({
+      ...(snapshot as unknown as TenantStoreSnapshot),
+    });
+    expect(rehydrated.getAuditLogs(org.id).chainVerified).toBe(true);
+
+    const tampered = new TenantStore();
+    tampered.importState({
+      ...(snapshot as unknown as TenantStoreSnapshot),
+      auditLogsByOrg: { [org.id]: [changed] },
+    } as unknown as TenantStoreSnapshot);
+    expect(tampered.getAuditLogs(org.id).chainVerified).toBe(false);
   });
 });
