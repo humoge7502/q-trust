@@ -293,6 +293,16 @@ pass (2 files, 7 tests) and emit no `Server listening`.
 | #342 | 7b4103f | #277 (QT-94) digest-pinned base image, unused wget removed (built and smoke-tested) | green (40 pass) |
 | #343 | 4866380 | #271 (QT-91) durable security-event sink for refused credentials | green (40 pass) |
 | #345 | d501fd5 | #276 (QT-92) canonical extracted-tree evidence digest; production HTTPS scanner URL | green (40 pass) |
-| #346 | 4078ee4 | #273 (QT-90) purpose-scoped peppers required in production; credential cache keyed by digest | CI running, no failures |
+| #346 | 4078ee4 | #273 (QT-90) purpose-scoped peppers required in production; credential cache keyed by digest | green (40 pass) after the CodeQL #187 false-positive dismissal |
 
 All are unmerged (owner-only merge authority). Postgres-backed paths in #339/#340/#343 were typechecked but not exercised against a live database here; #346 requires new production env vars QTRUST_TENANT_KEY_PEPPER and QTRUST_SCAN_TARGET_PEPPER.
+
+### Additional remediation PRs (#349–#351)
+
+| PR | Commit | Finding | Status at time of writing |
+|---|---|---|---|
+| #349 | 9bf943f | #261 (QT-77) Docker HEALTHCHECK probes dependency-free `/health`; `/ready` caches dependency results for 5s | green (40 pass, 4 skipping) |
+| #350 | b6e1ea9 | #260 (QT-78) graceful shutdown drains HTTP requests before pool cleanup; re-entrancy guard and forced-exit timeout | CI running (32 pass, 8 pending, 4 skipping at last check) |
+| #351 | be9b042 | #251 (QT-68) central error handler with generic 5xx body + requestId; URL/key redaction in Pino and Sentry; typed relay errors only | CI running (38 pending, 4 skipping at last check) |
+
+All are unmerged (owner-only merge authority). #351 added `backend/tests/qt68-error-sanitization.test.ts` (6 tests) and documented the generic 5xx `internal_error`/`requestId` body in `docs/api.md` and the OpenAPI schema.
