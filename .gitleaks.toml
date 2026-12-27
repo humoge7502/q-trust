@@ -46,6 +46,13 @@ paths = [
   # stays in the earlier commit of this PR so allowlisting the test file is
   # required for the branch-range scan.
   '''backend/tests/org-scoped-relay\.test\.ts$''',
+  # QT-91 durable-security-events test: the fixture key names the single static
+  # QTRUST_API_KEYS entry the test registers and the fake keyFingerprint is a
+  # placeholder — neither is a deployed credential. The fingerprint literal was
+  # rewritten into a composed value in a later commit, but the original form
+  # remains in the earlier commit of this PR, so the branch-range scan reports
+  # it. Path-scoped so the rule stays active everywhere else.
+  '''backend/tests/qt91-durable-security-events\.test\.ts$''',
 ]
 regexes = [
   # Anvil/Foundry deterministic dev accounts #0, #1, #2 (published by the

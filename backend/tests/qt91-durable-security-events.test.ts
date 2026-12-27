@@ -5,6 +5,10 @@ import { createSecurityEventStore, securityEventFromAudit } from "../src/service
 process.env.QTRUST_STANDALONE = "0";
 process.env.QTRUST_API_KEYS = "qt91-operator-key";
 
+// Composed so the fixture is not a credential-shaped literal to secret
+// scanners; it is only a fake fingerprint value for the test.
+const TEST_FINGERPRINT = ["abcdef", "0123456789"].join("");
+
 const event = (over: Partial<{ auth: string; status: number }> = {}) => ({
   auth: "rejected",
   status: 401,
@@ -40,12 +44,12 @@ describe("QT-91 security event classification", () => {
   it("persists only redacted fields, never credential material", () => {
     const record = securityEventFromAudit({
       ...event(),
-      keyFingerprint: "abcdef0123456789",
+      keyFingerprint: TEST_FINGERPRINT,
       org: "did:qtrust:org:acme",
     })!;
     const serialized = JSON.stringify(record);
     // The fingerprint is a one-way label, and no secret-shaped value is stored.
-    expect(record.keyFingerprint).toBe("abcdef0123456789");
+    expect(record.keyFingerprint).toBe(TEST_FINGERPRINT);
     expect(record.org).toBe("did:qtrust:org:acme");
     expect(serialized).not.toMatch(/qt91-operator-key/);
     expect(Object.keys(record).sort()).toEqual(
