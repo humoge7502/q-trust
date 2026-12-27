@@ -1,8 +1,11 @@
 """Tests for the docs migration compatibility artifact."""
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.check_docs_migration import assemble, nav_pages
@@ -54,6 +57,27 @@ class DocsMigrationTests(unittest.TestCase):
         (self.next / "index.html").unlink()
         with self.assertRaisesRegex(ValueError, "Missing site homepage"):
             assemble(self.legacy, self.next, self.output)
+
+    def test_manifest_covers_every_nav_page(self):
+        """Every mkdocs.yml nav page must also exist in the VitePress manifest.
+
+        Guards the regression where a new nav section was added to mkdocs.yml
+        without mirroring it in docs-v2/reference-pages.json, which broke the
+        migration parity gate.
+        """
+        root = Path(__file__).resolve().parents[1]
+        nav = yaml.safe_load((root / "mkdocs.yml").read_text(encoding="utf-8"))["nav"]
+        manifest = json.loads(
+            (root / "docs-v2/reference-pages.json").read_text(encoding="utf-8")
+        )
+        pages = {item["path"] for section in manifest for item in section["items"]}
+        missing = set(nav_pages(nav)) - {"index.md"} - pages
+        self.assertEqual(
+            missing,
+            set(),
+            "MkDocs nav pages missing from docs-v2/reference-pages.json: "
+            f"{sorted(missing)}",
+        )
 
 
 if __name__ == "__main__":
