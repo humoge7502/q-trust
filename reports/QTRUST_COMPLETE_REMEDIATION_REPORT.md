@@ -297,13 +297,16 @@ pass (2 files, 7 tests) and emit no `Server listening`.
 
 All are unmerged (owner-only merge authority). Postgres-backed paths in #339/#340/#343 were typechecked but not exercised against a live database here; #346 requires new production env vars QTRUST_TENANT_KEY_PEPPER and QTRUST_SCAN_TARGET_PEPPER.
 
-### Additional remediation PRs (#349–#353)
+### Additional remediation PRs (#349–#355)
 
 | PR | Commit | Finding | Status at time of writing |
 |---|---|---|---|
 | #349 | 9bf943f | #261 (QT-77) Docker HEALTHCHECK probes dependency-free `/health`; `/ready` caches dependency results for 5s | green (40 pass, 4 skipping) |
 | #350 | b6e1ea9 | #260 (QT-78) graceful shutdown drains HTTP requests before pool cleanup; re-entrancy guard and forced-exit timeout | green (40 pass, 4 skipping) |
-| #351 | be9b042 + eaed067 | #251 (QT-68) central error handler with generic 5xx body + requestId; URL/key redaction in Pino and Sentry; typed relay errors only | CI re-running (38 pending, 4 skipping at last check; first run had one CodeQL test false positive, fixed) |
-| #353 | 17fc5bc | #264 (QT-82) allowlisted subprocess env; assurance SIGKILL + close-before-release; GPU daemon shares the Python limiter | CI running (37 pending, 4 skipping at last check) |
+| #351 | be9b042 + eaed067 | #251 (QT-68) central error handler with generic 5xx body + requestId; URL/key redaction in Pino and Sentry; typed relay errors only | green (41 pass, 4 skipping) |
+| #353 | 17fc5bc | #264 (QT-82) allowlisted subprocess env; assurance SIGKILL + close-before-release; GPU daemon shares the Python limiter | green (40 pass, 4 skipping) |
+| #355 | 628a298 | #265 (QT-80) hosted scanner proxy runs route auth/operator/quota guards before forwarding; registered routes only; credential header allowlist; raw body + 1 MiB cap | CI running (2 pass, 35 pending at last check) |
 
-All are unmerged (owner-only merge authority). #351 added `backend/tests/qt68-error-sanitization.test.ts` (6 tests) and documented the generic 5xx `internal_error`/`requestId` body in `docs/api.md` and the OpenAPI schema. #353 added `backend/tests/qt82-subprocess-env.test.ts` and `backend/tests/qt82-subprocess-safety.test.ts` (4 tests).
+All are unmerged (owner-only merge authority). #351 added `backend/tests/qt68-error-sanitization.test.ts` (6 tests) and documented the generic 5xx `internal_error`/`requestId` body in `docs/api.md` and the OpenAPI schema. #353 added `backend/tests/qt82-subprocess-env.test.ts` and `backend/tests/qt82-subprocess-safety.test.ts` (4 tests). #355 added `backend/tests/qt80-hosted-scanner-proxy.test.ts` (5 integration tests).
+
+Since the previous checkpoint, #347 (QT-70, #252) merged into `main` as `fa42058` and closed issue #252; its tracker row is now `CI_VERIFIED`.
