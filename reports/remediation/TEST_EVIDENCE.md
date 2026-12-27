@@ -1,8 +1,9 @@
 # Remediation Test Evidence
 
-**Recorded:** 2026-12-27 12:50 UTC
-**Scope:** local and GitHub CI evidence for the round-1 fixes, the round-2 QT-67 fix and the
-documentation sync. No production deployment or testnet transaction is claimed.
+**Recorded:** 2026-12-27 12:50 UTC; updated 2026-12-27 17:50 UTC
+**Scope:** local and GitHub CI evidence for the round-1 fixes, the round-2 QT-67 fix, the
+review-response fixes (#332/#337/#338/#334), the QT-55 (#352) fix and the documentation sync.
+No production deployment or testnet transaction is claimed.
 
 ## Environment
 
@@ -80,3 +81,32 @@ checks were all green.
   per-PR state shown in the table above.
 - Tracker generation itself does not execute application tests; it records the live GitHub
   issue/PR state and the recorded round-1/QT-67 results above.
+
+## Review-response and QT-55 evidence (2026-12-27 17:50 UTC)
+
+### QT-55 / PR #352 (`C:/Users/shubh/Qtrust-qt55/backend`)
+
+| Command | Result |
+|---|---|
+| `npm test -- tests/indexer.test.ts --reporter=dot` | **PASS** - 8 tests passed (rerun after main merge) |
+| `npm test` | **PASS** - 65 files, 690 passed, 2 skipped (before the docs-only main merge) |
+| `npm run typecheck` | **PASS** |
+| `npm run build` | **PASS** |
+| `npm run lint` | **PASS with 11 pre-existing warnings; 0 errors** |
+
+### Review fixes (targeted and full backend checks)
+
+| PR / issue | Worktree | Targeted | Full backend | Typecheck | CI / review state at snapshot |
+|---|---|---|---|---|---|
+| #332 / QT-95 | `C:/Users/shubh/Qtrust/.audit-tmp/wt-qt95/backend` | 6 passed | 691 passed / 2 skipped | PASS | 40 passed at fa79bf6; review APPROVED; head c4a8e68 after main merge, fresh CI running |
+| #337 / QT-88 | `C:/Users/shubh/Qtrust/.audit-tmp/wt-qt88/backend` | 6 passed | 691 passed / 2 skipped | PASS | 40 passed at 84f1d8c; review APPROVED; head 93cb468 after main merge, fresh CI running |
+| #338 / QT-87 | `C:/Users/shubh/Qtrust/.audit-tmp/wt-qt87/backend` | 7 passed | 692 passed / 2 skipped | PASS | head 0588b3a CI green; refreshed to 1cd5e69, targeted 7 passed + typecheck after merge; review awaiting re-review |
+| #334 / QT-97 | `C:/Users/shubh/Qtrust/.audit-tmp/wt-qt97/backend` | 21 passed across 3 files | 692 passed / 2 skipped | PASS | 40 passed at d312ea7; review APPROVED; head 50e26a8 after main merge, fresh CI running |
+
+### Limitations and non-claims
+
+- QT-55 ownership tests use the existing mocked `pg`/RPC/webhook harness; no live Postgres, RPC or
+  external webhook receiver was contacted.
+- Review-fix CI states above distinguish the green run at the code commit from fresh runs on
+  reviewer-advanced merge-main heads; only the latter are pending at this snapshot.
+- No PR was merged by this agent. Owner review/merge remains required.

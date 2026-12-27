@@ -1,6 +1,6 @@
 # Remediation Execution Log
 
-**Last snapshot:** 2026-12-27 12:50 UTC
+**Last snapshot:** 2026-12-27 17:50 UTC
 **Goal status:** ACTIVE - work continues in subsequent rounds.
 
 ## Baseline and preserved state
@@ -81,3 +81,36 @@
 2. Verify the root cause on current `origin/main`, create a dedicated worktree/branch, add
    regression coverage, run local checks, open a PR with `Fixes #...` only when acceptance is met.
 3. Never merge without owner authorization; never close issues merely because a PR exists.
+
+## Review-response and QT-55 progress (2026-12-27 17:50 UTC)
+
+- Resumed from the tracker checkpoint with live inventory refreshed to **65 open issues and 32 open
+  pull requests** (PR #352 is new; PRs #323/#330 and issues #279/#290 are merged/closed).
+- Addressed review blockers on existing remediation PRs:
+  - **PR #332 / QT-95:** canonical output-path guard rejects in-tree and symlinked evidence output;
+    default `target === cwd` requires explicit external output; CLI tests added (6). Commit
+    `fa79bf6`; local full suite 691 passed/2 skipped; typecheck passed; reviewer APPROVED and
+    merged main into the branch (`c4a8e68`).
+  - **PR #337 / QT-88:** bounded integer key size (1..65536) or null on create/update, route-local
+    unknown-field rejection, persisted-state tests, global AJV change removed to leave #316 as
+    owner (6 tests). Commit `84f1d8c`; full suite 691 passed/2 skipped; typecheck passed; reviewer
+    APPROVED and merged main (`93cb468`).
+  - **PR #338 / QT-87:** atomic in-flight admission tokens with cap 4 and finally release;
+    concurrent known/unknown regressions (7 tests); per-process limitation documented. Commit
+    `0588b3a`; full suite 692 passed/2 skipped; typecheck passed; branch refreshed with main at
+    `1cd5e69`, targeted 7 passed/typecheck after merge; awaiting re-review.
+  - **PR #334 / QT-97:** session-token shape gate, per-IP lookup budget, short positive cache,
+    storage-failure anonymous fallback; tests across 3 files (21). Commit `d312ea7`; full suite 692
+    passed/2 skipped; typecheck passed; reviewer APPROVED and merged main (`50e26a8`).
+- Opened **PR #352 / QT-55 (#237)** on `fix/qt55-webhook-event-ownership`: resolves owners for
+  id-only revocation/update/retirement/verification events from the canonical read model, skips
+  fan-out on unresolved ownership, and keeps indexing moving. Code commit `c6564bc`, merged main
+  `e13ea05`; local full suite 690 passed/2 skipped, targeted 8 passed, typecheck/build/lint passed;
+  CI was pending at this snapshot.
+- Updated the tracker to reflect current PR heads/review states and reverted the Slither toolchain
+  pin commit (`428df9b`) from the docs branch (`bcc5100`) to keep PR #333 documentation-only per
+  review. No separate Slither PR exists yet.
+- Next engineering candidates remain unclaimed high-severity issues: #230, #238, #239, #240, #241,
+  #242, #243, #244, #245, #246, #247, #253, #278, #281, #283, #284. Do not duplicate existing open
+  PRs #297, #302, #303, #316, #318, #319, #321, #322, #328, #329, #330, #331, #332, #334, #336,
+  #337, #338, #342, #343, #344, #345, #346, #347, #349, #352.
