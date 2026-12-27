@@ -27,6 +27,7 @@ import { registerWriteRoutes } from "./routes/write.js";
 import { registerCertifyRoutes } from "./routes/certify.js";
 import { registerAssuranceRoutes } from "./routes/assurance.js";
 import { registerWebhookRoutes } from "./routes/webhooks.js";
+import { startOutboxWorker, stopOutboxWorker } from "./services/webhook.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { gracefulShutdown, presentedKeyBucket, requireApiKey } from "./middleware/auth.js";
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
@@ -478,6 +479,7 @@ if (isStandalone) {
         process.exit(1);
       }
       await startIndexer();
+      startOutboxWorker();
       if (!allContractsConfigured()) {
         server.log.warn(
           "Contract addresses are NOT configured (0x0). On-chain read/write and the indexer are DISABLED — scans/plans still work against local data. Run deploy-contracts.ps1 or set the QTRUST_*_ADDRESS env vars to enable on-chain features."
@@ -488,6 +490,7 @@ if (isStandalone) {
       // leaving a half-bound listener.
       gracefulShutdown(server, "SIGTERM", async () => {
         stopIndexer();
+        stopOutboxWorker();
         if (redisClient) { try { await redisClient.quit(); } catch {} }
         if (pgPool) { await pgPool.end(); }
       });

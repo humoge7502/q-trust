@@ -1,0 +1,256 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  DELIVERY_TTL_MS,
+  buildDeliveryBody,
+  enqueueWebhook,
+  listDeadLetters,
+  processOutboxOnce,
+  refreshDeliveryBody,
+  signWebhookBody,
+  type OutboxDb,
+} from "../src/services/webhook.js";
+
+interface Row {
+  id: string;
+  url: string;
+  secret_enc: string;
+  body: string;
+  attempts: number;
+  status: string;
+  next_attempt_at: number;
+  last_error: string | null;
+  lease_owner: string | null;
+  lease_expires_at: number | null;
+  created_at: number;
+}
+
+function fakeDb(): OutboxDb & { rows: Map<string, Row>; now: number } {
+  const state = {
+    rows: new Map<string, Row>(),
+    now: 1_000_000,
+    async query(sql: string, params: unknown[] = []) {
+      const p = params;
+      if (sql.includes("CREATE TABLE") || sql.includes("ALTER TABLE")) return { rows: [] };
+      if (sql.includes("INSERT INTO webhook_outbox")) {
+        const [id, url, secretEnc, body] = p as [string, string, string, string];
+        if (state.rows.has(id)) return { rows: [], rowCount: 0 };
+        state.rows.set(id, {
+          id,
+          url,
+          secret_enc: secretEnc,
+          body,
+          attempts: 0,
+          status: "pending",
+          next_attempt_at: state.now - 1,
+          last_error: null,
+          lease_owner: null,
+          lease_expires_at: null,
+          created_at: state.now,
+        });
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes("WITH due AS")) {
+        const limit = Number(p[0]);
+        const worker = String(p[1]);
+        const leaseMs = Number(p[2]);
+        const due = [...state.rows.values()]
+          .filter(
+            (row) =>
+              (row.status === "pending" && row.next_attempt_at <= state.now) ||
+              (row.status === "processing" &&
+                row.lease_expires_at !== null &&
+                row.lease_expires_at <= state.now),
+          )
+          .sort((a, b) => a.created_at - b.created_at)
+          .slice(0, limit);
+        for (const row of due) {
+          row.status = "processing";
+          row.lease_owner = worker;
+          row.lease_expires_at = state.now + leaseMs;
+        }
+        return {
+          rows: due.map((row) => ({
+            id: row.id,
+            url: row.url,
+            secret_enc: row.secret_enc,
+            body: row.body,
+            attempts: row.attempts,
+          })),
+        };
+      }
+      if (sql.includes("COUNT(*)::int AS count") && sql.includes("status = 'dead'")) {
+        return { rows: [{ count: [...state.rows.values()].filter((row) => row.status === "dead").length }] };
+      }
+      if (sql.includes("SELECT id, url, attempts, last_error, created_at")) {
+        return {
+          rows: [...state.rows.values()]
+            .filter((row) => row.status === "dead")
+            .sort((a, b) => b.created_at - a.created_at)
+            .slice(0, Number(p[0]))
+            .map((row) => ({
+              id: row.id,
+              url: row.url,
+              attempts: row.attempts,
+              last_error: row.last_error,
+              created_at: new Date(row.created_at).toISOString(),
+            })),
+        };
+      }
+      if (sql.includes("DELETE FROM webhook_outbox")) {
+        const row = state.rows.get(String(p[0]));
+        if (!row || row.lease_owner !== String(p[1])) return { rows: [], rowCount: 0 };
+        state.rows.delete(row.id);
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes("SET status = 'dead'")) {
+        const row = state.rows.get(String(p[0]));
+        if (!row || row.lease_owner !== String(p[2])) return { rows: [], rowCount: 0 };
+        row.status = "dead";
+        row.attempts += 1;
+        row.last_error = String(p[1]);
+        row.lease_owner = null;
+        row.lease_expires_at = null;
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes("attempts = attempts + 1")) {
+        const row = state.rows.get(String(p[0]));
+        if (!row || row.lease_owner !== String(p[3])) return { rows: [], rowCount: 0 };
+        row.status = "pending";
+        row.attempts += 1;
+        row.next_attempt_at = state.now + Number(p[1]);
+        row.last_error = String(p[2]);
+        row.lease_owner = null;
+        row.lease_expires_at = null;
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [] };
+    },
+  };
+  return state as unknown as OutboxDb & { rows: Map<string, Row>; now: number };
+}
+
+describe("QT-56 webhook outbox leases, freshness and dead letters", () => {
+  it("claims pending and expired-lease rows but not an active lease", async () => {
+    const db = fakeDb();
+    const body = buildDeliveryBody({ type: "assets", orgDid: "0xorg", payload: { eventId: "e1" } });
+    await enqueueWebhook("https://example.com/hook", body, "secret-one-1234", db);
+    db.rows.get("e1")!.status = "processing";
+    db.rows.get("e1")!.lease_owner = "dead-worker";
+    db.rows.get("e1")!.lease_expires_at = db.now - 1;
+    db.rows.set("e2", {
+      id: "e2",
+      url: "https://example.com/hook",
+      secret_enc: db.rows.get("e1")!.secret_enc,
+      body,
+      attempts: 0,
+      status: "processing",
+      next_attempt_at: 0,
+      last_error: null,
+      lease_owner: "live-worker",
+      lease_expires_at: db.now + 60_000,
+      created_at: db.now,
+    });
+    const deliver = vi.fn(async () => true);
+    expect(await processOutboxOnce(db, deliver)).toBe(1);
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(db.rows.has("e1")).toBe(false);
+    expect(db.rows.get("e2")?.status).toBe("processing");
+  });
+
+  it("prevents concurrent workers from claiming and delivering the same lease", async () => {
+    const db = fakeDb();
+    const body = buildDeliveryBody({ type: "assets", orgDid: "0xorg", payload: { eventId: "race" } });
+    await enqueueWebhook("https://example.com/hook", body, "secret-one-1234", db);
+    let release!: () => void;
+    const gate = new Promise<boolean>((resolve) => {
+      release = () => resolve(true);
+    });
+    const deliver = vi.fn(() => gate);
+    const first = processOutboxOnce(db, deliver);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const second = processOutboxOnce(db, deliver);
+    expect(await second).toBe(0);
+    release();
+    expect(await first).toBe(1);
+    expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the timestamp per attempt while keeping the id and signature valid", async () => {
+    const stored = JSON.stringify({
+      id: "event-1",
+      timestamp: 1,
+      expires_at: 2,
+      type: "assets",
+      orgDid: "0xorg",
+      payload: { eventId: "event-1" },
+    });
+    const refreshed = refreshDeliveryBody(stored, 5_000_000);
+    expect(refreshed).not.toBeNull();
+    const parsed = JSON.parse(refreshed!) as { id: string; timestamp: number; expires_at: number };
+    expect(parsed).toMatchObject({
+      id: "event-1",
+      timestamp: 5_000_000,
+      expires_at: 5_000_000 + DELIVERY_TTL_MS,
+    });
+    expect(refreshDeliveryBody("not-json", 5_000_000)).toBeNull();
+    const secret = "secret-one-1234";
+    expect(signWebhookBody(refreshed!, secret)).not.toBe(signWebhookBody(stored, secret));
+
+    const db = fakeDb();
+    db.rows.set("event-1", {
+      id: "event-1",
+      url: "https://example.com/hook",
+      secret_enc: "",
+      body: stored,
+      attempts: 0,
+      status: "pending",
+      next_attempt_at: 0,
+      last_error: null,
+      lease_owner: null,
+      lease_expires_at: null,
+      created_at: db.now,
+    });
+    // Keep the row valid but simulate an older timestamp in the stored body.
+    const body = buildDeliveryBody({ type: "assets", orgDid: "0xorg", payload: { eventId: "fresh" } });
+    await enqueueWebhook("https://example.com/hook", body, secret, db);
+    const delivered: string[] = [];
+    await processOutboxOnce(db, async (_url, sent) => {
+      delivered.push(sent);
+      return true;
+    });
+    expect(JSON.parse(delivered[0]!).id).toBe("fresh");
+    expect(JSON.parse(delivered[0]!).timestamp).toBeGreaterThan(0);
+  });
+
+  it("refuses unsigned deliveries and exposes dead letters without secrets or bodies", async () => {
+    const db = fakeDb();
+    const body = buildDeliveryBody({ type: "assets", orgDid: "0xorg", payload: { eventId: "unsigned" } });
+    expect(await enqueueWebhook("https://example.com/hook", body, undefined, db)).toBe(false);
+
+    db.rows.set("unsigned", {
+      id: "unsigned",
+      url: "https://example.com/hook",
+      secret_enc: "",
+      body,
+      attempts: 0,
+      status: "pending",
+      next_attempt_at: 0,
+      last_error: null,
+      lease_owner: null,
+      lease_expires_at: null,
+      created_at: db.now,
+    });
+    const deliver = vi.fn(async () => true);
+    expect(await processOutboxOnce(db, deliver)).toBe(0);
+    expect(deliver).not.toHaveBeenCalled();
+    const dead = await listDeadLetters(db);
+    expect(dead).toEqual([
+      expect.objectContaining({
+        id: "unsigned",
+        attempts: 1,
+        lastError: "missing signing secret",
+      }),
+    ]);
+    expect(JSON.stringify(dead)).not.toContain("payload");
+  });
+});

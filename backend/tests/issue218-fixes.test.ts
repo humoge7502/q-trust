@@ -497,7 +497,9 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
     expect(rows.get("0xtx:0")?.attempts).toBe(2);
     expect(await processOutboxOnce(db, deliver)).toBe(1);
     expect(rows.has("0xtx:0")).toBe(false);
-    expect(new Set(seenBodies).size).toBe(1); // identical body/id across retries
+    const deliveredBodies = seenBodies.map((entry) => JSON.parse(entry) as { id: string; timestamp: number });
+    expect(new Set(deliveredBodies.map((entry) => entry.id)).size).toBe(1); // stable id across retries
+    expect(deliveredBodies[1]!.timestamp).toBeGreaterThanOrEqual(deliveredBodies[0]!.timestamp);
   });
 });
 

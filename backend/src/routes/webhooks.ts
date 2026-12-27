@@ -2,8 +2,15 @@
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { Redis } from "ioredis";
-import { bindingAddress, orgScopeViolation, requireApiKey, subjectAddress } from "../middleware/auth.js";
+import {
+  bindingAddress,
+  orgScopeViolation,
+  requireApiKey,
+  requireOperatorKey,
+  subjectAddress,
+} from "../middleware/auth.js";
 import { isPublicHttpsUrl } from "../services/webhook.js"; // REG-19
+import { listDeadLetters } from "../services/webhook.js";
 import { encryptSecret, decryptSecret } from "../services/secret-box.js";
 import { setSubscriberResolver } from "../services/webhook.js";
 import { isValidAddress } from "../config.js";
@@ -258,6 +265,21 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     }
     return { subscribers: Array.from(byId.values()), storage: useRedis() ? "redis" : "memory" };
   });
+
+  // QT-56: dead-letter rows are operator-visible only. The listing exposes
+  // delivery metadata for diagnosis, never the payload body or signing secret.
+  app.get(
+    "/v1/webhooks/dead-letters",
+    { preHandler: [requireApiKey, requireOperatorKey] },
+    async (request, reply) => {
+      try {
+        return { deadLetters: await listDeadLetters() };
+      } catch (err) {
+        request.log.warn({ err }, "Webhook dead-letter listing failed");
+        return reply.status(503).send({ error: "Webhook storage unavailable" });
+      }
+    },
+  );
 
   // Delivery fan-out consults the same store the routes write to, so
   // subscriptions work with or without Redis.

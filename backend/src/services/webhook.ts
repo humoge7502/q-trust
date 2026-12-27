@@ -5,11 +5,12 @@
  *  - Bounded retries with exponential backoff + jitter
  *  - Fan-out to all registered webhooks for an org
  */
-import { createHmac, createHash } from "node:crypto";
+import { createHmac, createHash, randomUUID } from "node:crypto";
 import * as dns from "node:dns";
 import * as https from "node:https";
 import { pool as pgPool } from "./indexer.js";
 import { decryptSecret, encryptSecret } from "./secret-box.js";
+import { setWebhookDeadLetterCount } from "../plugins/metrics.js";
 
 const MAX_ATTEMPTS = 3;
 const BASE_BACKOFF_MS = 500;
@@ -165,7 +166,7 @@ export async function resolvePublicAddress(
   return results[0];
 }
 
-function signPayload(body: string, secret: string): string {
+export function signWebhookBody(body: string, secret: string): string {
   return createHmac("sha256", secret).update(body).digest("hex");
 }
 
@@ -201,7 +202,34 @@ export function buildDeliveryBody(event: WebhookEvent): string {
   });
 }
 
+/**
+ * QT-56: refresh replay-protection timestamps per delivery attempt while
+ * keeping the stable body id. Retries that take longer than DELIVERY_TTL_MS
+ * were rejected by receivers as stale even though the delivery was legitimate.
+ * Returns null for a malformed body so the worker dead-letters it instead of
+ * sending unsigned/unverifiable bytes.
+ */
+export function refreshDeliveryBody(body: string, now = Date.now()): string | null {
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    if (typeof record.id !== "string" || !record.id) return null;
+    return JSON.stringify({
+      ...record,
+      timestamp: now,
+      expires_at: now + DELIVERY_TTL_MS,
+    });
+  } catch {
+    return null;
+  }
+}
+
 function deliverOnce(url: string, body: string, secret?: string): Promise<boolean> {
+  if (!secret) {
+    console.warn("Webhook delivery refused: signing secret required");
+    return Promise.resolve(false);
+  }
   return new Promise<boolean>((resolve) => {
     (async () => {
       try {
@@ -219,7 +247,7 @@ function deliverOnce(url: string, body: string, secret?: string): Promise<boolea
           host: parsed.hostname,
         };
         if (secret) {
-          headers["x-webhook-signature"] = signPayload(body, secret);
+          headers["x-webhook-signature"] = signWebhookBody(body, secret);
         }
         const req = https.request(
           {
@@ -285,6 +313,8 @@ export interface OutboxDb {
 const OUTBOX_MAX_ATTEMPTS = 8;
 const OUTBOX_BATCH = 10;
 const OUTBOX_POLL_MS = 15_000;
+const OUTBOX_LEASE_MS = 60_000;
+const OUTBOX_WORKER_ID = `outbox:${process.pid}:${randomUUID()}`;
 
 const OUTBOX_DDL = `CREATE TABLE IF NOT EXISTS webhook_outbox (
   id TEXT PRIMARY KEY,
@@ -295,9 +325,14 @@ const OUTBOX_DDL = `CREATE TABLE IF NOT EXISTS webhook_outbox (
   status TEXT NOT NULL DEFAULT 'pending',
   next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_error TEXT,
+  lease_owner TEXT,
+  lease_expires_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS idx_webhook_outbox_due ON webhook_outbox (status, next_attempt_at);`;
+ALTER TABLE webhook_outbox ADD COLUMN IF NOT EXISTS lease_owner TEXT;
+ALTER TABLE webhook_outbox ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_webhook_outbox_due ON webhook_outbox (status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_outbox_lease ON webhook_outbox (status, lease_expires_at);`;
 
 let outboxSchemaReady: Promise<void> | null = null;
 let outboxSchemaDb: OutboxDb | null = null;
@@ -328,7 +363,7 @@ export async function enqueueWebhook(
   secret?: string,
   db: OutboxDb | null = pgPool as unknown as OutboxDb | null,
 ): Promise<boolean> {
-  if (!db) return false;
+  if (!db || !secret) return false;
   await ensureOutboxSchema(db);
   const id = (JSON.parse(body) as { id?: unknown }).id;
   if (typeof id !== "string" || !id) return false;
@@ -349,12 +384,25 @@ export async function processOutboxOnce(
   if (!db) return 0;
   await ensureOutboxSchema(db);
   const { rows } = await db.query(
-    `SELECT id, url, secret_enc, body, attempts FROM webhook_outbox
-     WHERE status = 'pending' AND next_attempt_at <= now()
-     ORDER BY created_at ASC LIMIT $1`,
-    [OUTBOX_BATCH],
+    `WITH due AS (
+       SELECT id FROM webhook_outbox
+       WHERE (status = 'pending' AND next_attempt_at <= now())
+          OR (status = 'processing' AND lease_expires_at IS NOT NULL AND lease_expires_at <= now())
+       ORDER BY created_at ASC
+       FOR UPDATE SKIP LOCKED
+       LIMIT $1
+     )
+     UPDATE webhook_outbox AS w
+     SET status = 'processing',
+         lease_owner = $2,
+         lease_expires_at = now() + ($3::text || ' milliseconds')::interval
+     FROM due
+     WHERE w.id = due.id
+     RETURNING w.id, w.url, w.secret_enc, w.body, w.attempts`,
+    [OUTBOX_BATCH, OUTBOX_WORKER_ID, OUTBOX_LEASE_MS],
   );
   let delivered = 0;
+  let deadLettered = false;
   for (const row of rows) {
     const id = String(row.id);
     const url = String(row.url);
@@ -366,52 +414,129 @@ export async function processOutboxOnce(
     } catch {
       secret = undefined;
     }
+    const attemptBody = refreshDeliveryBody(body);
+    const failureReason = !secret
+      ? "missing signing secret"
+      : attemptBody === null
+        ? "invalid delivery body"
+        : "delivery failed";
     let ok = false;
-    try {
-      ok = await deliver(url, body, secret);
-    } catch {
-      ok = false;
+    if (attemptBody && secret) {
+      try {
+        ok = await deliver(url, attemptBody, secret);
+      } catch {
+        ok = false;
+      }
     }
     if (ok) {
-      await db.query("DELETE FROM webhook_outbox WHERE id = $1", [id]);
-      delivered += 1;
-    } else if (attempts + 1 >= OUTBOX_MAX_ATTEMPTS) {
-      await db.query(
-        "UPDATE webhook_outbox SET status = 'dead', attempts = attempts + 1, last_error = 'delivery failed' WHERE id = $1",
-        [id],
+      const res = await db.query(
+        "DELETE FROM webhook_outbox WHERE id = $1 AND lease_owner = $2",
+        [id, OUTBOX_WORKER_ID],
       );
-      console.warn(`Webhook delivery dead-lettered after ${attempts + 1} attempts: ${url} (${id})`);
+      if ((res.rowCount ?? 0) > 0) delivered += 1;
+    } else if (failureReason !== "delivery failed" || attempts + 1 >= OUTBOX_MAX_ATTEMPTS) {
+      await db.query(
+        `UPDATE webhook_outbox
+         SET status = 'dead', attempts = attempts + 1, last_error = $2,
+             lease_owner = NULL, lease_expires_at = NULL
+         WHERE id = $1 AND lease_owner = $3`,
+        [id, failureReason, OUTBOX_WORKER_ID],
+      );
+      deadLettered = true;
+      console.warn("Webhook delivery dead-lettered after", attempts + 1, "attempts:", url, id, failureReason);
     } else {
       await db.query(
-        "UPDATE webhook_outbox SET attempts = attempts + 1, next_attempt_at = now() + ($2::text || ' milliseconds')::interval, last_error = 'delivery failed' WHERE id = $1",
-        [id, outboxBackoffMs(attempts)],
+        `UPDATE webhook_outbox
+         SET status = 'pending', attempts = attempts + 1,
+             next_attempt_at = now() + ($2::text || ' milliseconds')::interval,
+             last_error = $3, lease_owner = NULL, lease_expires_at = NULL
+         WHERE id = $1 AND lease_owner = $4`,
+        [id, outboxBackoffMs(attempts), failureReason, OUTBOX_WORKER_ID],
       );
+    }
+  }
+  if (deadLettered) {
+    try {
+      const count = await db.query("SELECT COUNT(*)::int AS count FROM webhook_outbox WHERE status = 'dead'");
+      setWebhookDeadLetterCount(Number(count.rows[0]?.count ?? 0));
+    } catch {
+      // Metrics are best-effort; delivery state has already been persisted.
     }
   }
   return delivered;
 }
 
+export interface DeadLetterSummary {
+  id: string;
+  url: string;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string | null;
+}
+
+/** QT-56: operator-visible dead-letter listing (no body or secret exposed). */
+export async function listDeadLetters(
+  db: OutboxDb | null = pgPool as unknown as OutboxDb | null,
+  limit = 100,
+): Promise<DeadLetterSummary[]> {
+  if (!db) return [];
+  await ensureOutboxSchema(db);
+  const safeLimit = Math.min(500, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : 100));
+  const { rows } = await db.query(
+    `SELECT id, url, attempts, last_error, created_at FROM webhook_outbox
+     WHERE status = 'dead' ORDER BY created_at DESC LIMIT $1`,
+    [safeLimit],
+  );
+  return rows.map((row) => ({
+    id: String(row.id),
+    url: String(row.url),
+    attempts: Number(row.attempts ?? 0),
+    lastError: typeof row.last_error === "string" ? row.last_error : null,
+    createdAt:
+      row.created_at instanceof Date
+        ? row.created_at.toISOString()
+        : typeof row.created_at === "string"
+          ? row.created_at
+          : null,
+  }));
+}
+
 let outboxTimer: NodeJS.Timeout | null = null;
 let outboxProcessing = false;
+
+function runOutboxCycle(): void {
+  if (outboxProcessing) return;
+  outboxProcessing = true;
+  void processOutboxOnce()
+    .catch((err) => console.warn("Webhook outbox processing failed:", err))
+    .finally(() => {
+      outboxProcessing = false;
+    });
+}
 
 /** Start the background outbox worker (idempotent; no-op without Postgres). */
 export function startOutboxWorker(): void {
   if (!pgPool || outboxTimer) return;
-  outboxTimer = setInterval(() => {
-    if (outboxProcessing) return;
-    outboxProcessing = true;
-    void processOutboxOnce()
-      .catch((err) => console.warn("Webhook outbox processing failed:", err))
-      .finally(() => {
-        outboxProcessing = false;
-      });
-  }, OUTBOX_POLL_MS);
+  outboxTimer = setInterval(runOutboxCycle, OUTBOX_POLL_MS);
   outboxTimer.unref?.();
+  // QT-56: process pending/expired-lease rows immediately on boot, not after
+  // the first 15s interval, so restart recovery does not add another delay.
+  runOutboxCycle();
+}
+
+export function stopOutboxWorker(): void {
+  if (!outboxTimer) return;
+  clearInterval(outboxTimer);
+  outboxTimer = null;
 }
 
 export async function deliverWebhook(url: string, event: WebhookEvent, secret?: string): Promise<boolean> {
   if (!isPublicHttpsUrl(url)) {
     console.warn(`Webhook delivery blocked: non-HTTPS or private URL (${url})`);
+    return false;
+  }
+  if (!secret) {
+    console.warn("Webhook delivery refused: signing secret required");
     return false;
   }
   const body = buildDeliveryBody(event);
@@ -428,9 +553,10 @@ export async function deliverWebhook(url: string, event: WebhookEvent, secret?: 
     }
   }
   // In-process fallback (no Postgres configured — local dev): bounded
-  // retries with the SAME body/id across attempts.
+  // retries with a stable id and fresh timestamps/signatures per attempt.
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    if (await deliverOnce(url, body, secret)) return true;
+    const attemptBody = refreshDeliveryBody(body);
+    if (attemptBody && (await deliverOnce(url, attemptBody, secret))) return true;
     if (attempt < MAX_ATTEMPTS - 1) {
       const jitter = Math.random() * 250;
       const delay = Math.min(BASE_BACKOFF_MS * 2 ** attempt + jitter, MAX_BACKOFF_MS);
@@ -467,8 +593,8 @@ let subscriberResolver: SubscriberResolver | null = null;
  * got unsigned deliveries and could not authenticate origin. Operators who
  * need origin verification set QTRUST_STATIC_WEBHOOK_SECRET (>= 16 chars);
  * every static endpoint then receives the same x-webhook-signature header as
- * per-subscriber endpoints. Without it, deliveries stay unsigned but a
- * warning is logged once per process so the gap is visible in ops logs.
+ * per-subscriber endpoints. Without it, unsigned static deliveries are refused;
+ * a warning is logged once per process so the gap is visible in ops logs.
  */
 let staticSecretWarned = false;
 export function staticWebhookSecret(): string | undefined {
@@ -483,7 +609,7 @@ export function staticWebhookSecret(): string | undefined {
   if (!staticSecretWarned) {
     staticSecretWarned = true;
     console.warn(
-      "QTRUST_WEBHOOKS deliveries are UNSIGNED; set QTRUST_STATIC_WEBHOOK_SECRET to enable HMAC signing",
+      "QTRUST_STATIC_WEBHOOK_SECRET is not configured; unsigned static webhook deliveries are refused",
     );
   }
   return undefined;
