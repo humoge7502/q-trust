@@ -38,6 +38,12 @@ jobs:
           # incorrect-equality on explicit zero-checks) — gate on HIGH only.
           slither-args: --filter-paths "lib/openzeppelin-contracts"
           fail-on: high
+          # Pin the toolchain to the same compiler/node contract as the rest
+          # of CI. Without these inputs the action guesses solc and asks for
+          # the latest Node, which intermittently aborts before analysis.
+          solc-version: "0.8.24"
+          node-version: "22"
+          slither-version: "0.11.6"
         continue-on-error: false
 
       - name: Upload Slither SARIF
