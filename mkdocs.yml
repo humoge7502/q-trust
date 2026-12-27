@@ -107,6 +107,7 @@ nav:
       - CBOM Conformance: CBOM_CONFORMANCE.md
       - Certification & Assurance: CERTIFICATION_AND_ASSURANCE.md
       - Testing Strategy: TESTING.md
+      - Known Limitations: KNOWN_LIMITATIONS.md
   - Deployment:
       - Base Sepolia: deployment/BASE_SEPOLIA.md
       - Multi-Chain: deployment/MULTI_CHAIN.md
