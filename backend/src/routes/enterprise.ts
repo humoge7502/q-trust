@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
@@ -29,6 +30,7 @@ import {
 } from "../services/migration-simulator.js";
 import { kmsManager } from "../services/kms-provider.js";
 import { trackAnalytics } from "../services/analytics.js";
+import { PACKAGE_VERSION } from "../config.js";
 
 /**
  * Stages 4 & 5 — Enterprise Multi-Tenant API Routes.
@@ -939,7 +941,9 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const cbom = {
         bomFormat: "CycloneDX",
         specVersion: "1.6",
-        serialNumber: `urn:uuid:${project.id}`,
+        // A CycloneDX serialNumber must be unique per BOM document. Deriving it
+        // from project.id made every export of a project share one identifier.
+        serialNumber: `urn:uuid:${randomUUID()}`,
         version: 1,
         metadata: {
           timestamp: now,
@@ -948,7 +952,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
               {
                 type: "application",
                 name: "Q-Trust Enterprise CBOM Exporter",
-                version: "2.2.0",
+                version: PACKAGE_VERSION,
               },
             ],
           },
