@@ -39,6 +39,7 @@ import {
   SchemaRegistryAbi,
   TrustAnchorRegistryAbi,
 } from "../lib/abis.js";
+import { sanitizeErrorForLog } from "../services/error-sanitizer.js";
 
 function validateDid(did: string, reply: FastifyReply): string | undefined {
   if (!isValidAddress(did)) {
@@ -73,7 +74,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await verifyAsset((request.params as { id: string }).id);
     } catch (err) {
-      request.log.warn({ err }, "asset verify failed");
+      request.log.warn({ err: sanitizeErrorForLog(err) }, "asset verify failed");
       return reply.status(400).send({ error: "Verification failed — check asset ID format" });
     }
   });
@@ -92,7 +93,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
       }
       return res;
     } catch (err) {
-      request.log.warn({ err }, "tx verification failed");
+      request.log.warn({ err: sanitizeErrorForLog(err) }, "tx verification failed");
       return reply.status(503).send({ error: "Blockchain RPC unavailable while verifying transaction" });
     }
   });
@@ -105,7 +106,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await getOrgPassport(did as `0x${string}`);
     } catch (err) {
-      request.log.warn({ err }, "on-chain passport lookup failed");
+      request.log.warn({ err: sanitizeErrorForLog(err) }, "on-chain passport lookup failed");
       return reply.status(503).send({ error: "Failed to build on-chain passport from configured chain" });
     }
   });
@@ -199,7 +200,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await getOrgSummary(did as `0x${string}`);
     } catch (err) {
-      request.log.warn({ err }, "org summary failed");
+      request.log.warn({ err: sanitizeErrorForLog(err) }, "org summary failed");
       return reply.status(400).send({ error: "Failed to load organization summary" });
     }
   });
@@ -245,7 +246,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
       if (!migration) return reply.status(404).send({ error: "Migration not found" });
       return migration;
     } catch (err) {
-      request.log.warn({ err }, "migration fetch failed");
+      request.log.warn({ err: sanitizeErrorForLog(err) }, "migration fetch failed");
       return reply.status(400).send({ error: "Failed to load migration" });
     }
   });
@@ -312,14 +313,17 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
         }
         request.log.warn("Remote planner unhealthy — falling back to embedded ONNX planner");
       } catch (err) {
-        request.log.warn({ err }, "Remote planner unreachable — falling back to embedded ONNX planner");
+        request.log.warn(
+          { err: sanitizeErrorForLog(err) },
+          "Remote planner unreachable — falling back to embedded ONNX planner",
+        );
       }
     }
 
     try {
       return await planEmbedded(payload);
     } catch (err) {
-      request.log.error({ err }, "Embedded planner failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Embedded planner failed");
       const mapped = plannerErrorResponse(err);
       return reply.status(mapped.status).send(mapped.body);
     }
@@ -372,7 +376,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await planObjectiveEmbedded(payload);
     } catch (err) {
-      request.log.error({ err }, "Embedded objective planner failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Embedded objective planner failed");
       const mapped = plannerErrorResponse(err);
       return reply.status(mapped.status).send(mapped.body);
     }
