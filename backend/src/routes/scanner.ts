@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { Type } from "@sinclair/typebox";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { PACKAGE_VERSION } from "../config.js";
-import { isUnboundOperatorKey, requireApiKey } from "../middleware/auth.js";
+import { isUnboundOperatorKey, requireApiKey, requireOperatorKey } from "../middleware/auth.js";
 import {
   anchorConfigured,
   readLatestAnchor,
@@ -758,13 +758,23 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   app.get("/v1/stats", {
     // Audit M-7: only keyed target hashes are stored, never the absolute
     // resolved filesystem paths of scanned directories.
-    preHandler: requireApiKey,
+    //
+    // QT-104: scan history is deployment-wide (it carries no org ownership),
+    // so an org-bound tenant key must not read it. requireApiKey resolves the
+    // credential, then requireOperatorKey refuses tenant credentials with 403.
+    preHandler: [requireApiKey, requireOperatorKey],
   }, async (request, reply) => {
     let totals: { totalScans: number; totalFindings: number };
+    let retention: {
+      maxEntries: number;
+      rollingWindow: boolean;
+      oldestEntryAt: string | null;
+    };
     let scanHistory: ScanHistoryEntry[];
     try {
-      [totals, scanHistory] = await Promise.all([
+      [totals, retention, scanHistory] = await Promise.all([
         scanHistoryStore.stats(),
+        scanHistoryStore.retention(),
         scanHistoryStore.list(500),
       ]);
     } catch (err) {
@@ -776,9 +786,16 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     // (all-zero / 100) — scan history stores only per-scan finding counts,
     // so honest per-severity or per-framework aggregates cannot be derived
     // here. Removed rather than reported as real metrics.
+    //
+    // QT-104: rows older than `retention.maxEntries` are pruned, so these
+    // counters describe the RETAINED window, not lifetime totals. They are
+    // named and labelled accordingly; `retention` states the bound and the
+    // oldest retained timestamp.
     return {
-      totalScans: totals.totalScans,
-      totalFindings: totals.totalFindings,
+      retainedScans: totals.totalScans,
+      retainedFindings: totals.totalFindings,
+      scope: "deployment",
+      retention,
       historyPersistent: scanHistoryStore.mode === "postgres",
       scanHistory,
       timestamp: new Date().toISOString(),
