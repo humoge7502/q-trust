@@ -825,7 +825,12 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       preHandler: requirePermission("assets:write"),
       schema: {
         body: Type.Object({
+          name: Type.Optional(Type.String({ minLength: 1, maxLength: 140 })),
           algorithm: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+          keySize: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+          location: Type.Optional(Type.String({ maxLength: 240 })),
+          internetFacing: Type.Optional(Type.Boolean()),
+          dataShelfLifeYears: Type.Optional(Type.Number({ minimum: 0, maximum: 50 })),
           migrationStatus: Type.Optional(
             Type.Union([
               Type.Literal("discovered"),
@@ -844,7 +849,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
             ]),
           ),
           notes: Type.Optional(Type.String({ maxLength: 500 })),
-        }),
+        }, { additionalProperties: false }),
       },
     },
     async (request, reply) => {
