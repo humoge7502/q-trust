@@ -109,7 +109,10 @@ describe("QT-68 error sanitization", () => {
           },
         },
       },
-      async (request) => request.query,
+      // Validation rejects non-integers before this handler runs. Returning a
+      // constant (not request.query) keeps the test free of tainted-response
+      // false positives in CodeQL.
+      async () => ({ ok: true }),
     );
     await app.ready();
 
