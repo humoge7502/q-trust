@@ -1,22 +1,32 @@
 /**
- * QT-87: per-account login failure backoff.
+ * QT-87: per-account login failure backoff and bounded in-flight verification.
  *
  * The key is the normalized email exactly as tenantStore.getUserByEmail keys
- * it. Failures are recorded for unknown accounts too, and the throttle check
- * runs before password verification, so a locked-out unknown account behaves
- * the same as a locked-out existing account and the state does not reveal
+ * it. Failures are recorded for unknown accounts too, and admission runs
+ * before password verification, so a locked-out unknown account behaves the
+ * same as a locked-out existing account and the state does not reveal
  * membership.
  *
+ * Admission is synchronous and atomic within one Node process: each request
+ * must reserve an in-flight slot before it starts the async password KDF, and
+ * the route releases that slot in a finally block. This prevents a concurrent
+ * burst from all passing the precheck before the first failure is recorded.
+ * At most MAX_IN_FLIGHT_LOGIN_ATTEMPTS verifications run concurrently for one
+ * account; excess requests get the same 429 response for known and unknown
+ * accounts.
+ *
  * State is in-memory per process; the global IP rate limit still applies in
- * front of it, and this layer is what makes credential stuffing from rotating
- * IPs slow down for a single account. The map is bounded so a flood of distinct
- * emails cannot grow process memory without limit.
+ * front of it. Multi-replica deployments do not share this map: each replica
+ * enforces its own per-account counter, so a cluster-wide account lockout would
+ * require a shared store such as Redis or Postgres. The map is bounded so a
+ * flood of distinct emails cannot grow process memory without limit.
  */
 
 interface FailureEntry {
   failures: number;
   firstFailureAt: number;
   lockedUntil: number;
+  inFlightTokens: Set<number>;
 }
 
 /** A failure streak is forgotten after this long without a new failure. */
@@ -25,9 +35,12 @@ const WINDOW_MS = 15 * 60_000;
 const MAX_FAILURES = 5;
 const BASE_LOCKOUT_MS = 60_000;
 const MAX_LOCKOUT_MS = 15 * 60_000;
+/** Upper bound on concurrent password verifications for one account. */
+export const MAX_IN_FLIGHT_LOGIN_ATTEMPTS = 4;
 const MAX_ENTRIES = 10_000;
 
 const failuresByEmail = new Map<string, FailureEntry>();
+let nextToken = 1;
 
 export interface LoginThrottleState {
   throttled: boolean;
@@ -35,14 +48,33 @@ export interface LoginThrottleState {
   retryAfterSeconds: number;
 }
 
+export interface LoginAttemptAdmission {
+  admitted: boolean;
+  /** Opaque slot token; pass it to finishLoginAttempt in a finally block. */
+  token: number;
+  retryAfterSeconds: number;
+}
+
 function loginKey(email: string): string {
   return email.trim().toLowerCase();
 }
 
+function removeIfIdle(key: string, entry: FailureEntry): void {
+  if (entry.failures === 0 && entry.inFlightTokens.size === 0) {
+    failuresByEmail.delete(key);
+  }
+}
+
 function evictOldest(): void {
   if (failuresByEmail.size < MAX_ENTRIES) return;
-  const oldest = failuresByEmail.keys().next().value;
-  if (oldest !== undefined) failuresByEmail.delete(oldest);
+  for (const [key, entry] of failuresByEmail) {
+    // Never evict an entry while an async verification may still account for
+    // its outcome; those entries are transient and bounded by live requests.
+    if (entry.inFlightTokens.size === 0) {
+      failuresByEmail.delete(key);
+      return;
+    }
+  }
 }
 
 /** QT-87: check whether this account (known or unknown) is locked out. */
@@ -56,10 +88,51 @@ export function loginThrottleState(email: string, now = Date.now()): LoginThrott
       retryAfterSeconds: Math.max(1, Math.ceil((entry.lockedUntil - now) / 1000)),
     };
   }
-  if (now - entry.firstFailureAt > WINDOW_MS) {
-    failuresByEmail.delete(key);
+  if (entry.failures > 0 && now - entry.firstFailureAt > WINDOW_MS) {
+    entry.failures = 0;
+    entry.firstFailureAt = 0;
+    entry.lockedUntil = 0;
+    removeIfIdle(key, entry);
   }
   return { throttled: false, retryAfterSeconds: 0 };
+}
+
+/**
+ * QT-87: atomically reserve an in-flight verification slot for this account.
+ * Callers must pair every admitted token with finishLoginAttempt.
+ */
+export function beginLoginAttempt(email: string, now = Date.now()): LoginAttemptAdmission {
+  const key = loginKey(email);
+  const state = loginThrottleState(email, now);
+  if (state.throttled) {
+    return { admitted: false, token: 0, retryAfterSeconds: state.retryAfterSeconds };
+  }
+
+  let entry = failuresByEmail.get(key);
+  if (!entry) {
+    evictOldest();
+    entry = { failures: 0, firstFailureAt: 0, lockedUntil: 0, inFlightTokens: new Set() };
+  }
+  if (entry.inFlightTokens.size >= MAX_IN_FLIGHT_LOGIN_ATTEMPTS) {
+    return { admitted: false, token: 0, retryAfterSeconds: 1 };
+  }
+
+  // Move to the most-recent position so eviction drops the stalest account.
+  failuresByEmail.delete(key);
+  failuresByEmail.set(key, entry);
+  const token = nextToken;
+  nextToken += 1;
+  entry.inFlightTokens.add(token);
+  return { admitted: true, token, retryAfterSeconds: 0 };
+}
+
+/** QT-87: release an in-flight verification slot after success or failure. */
+export function finishLoginAttempt(email: string, token: number): void {
+  const key = loginKey(email);
+  const entry = failuresByEmail.get(key);
+  if (!entry) return;
+  entry.inFlightTokens.delete(token);
+  removeIfIdle(key, entry);
 }
 
 /**
@@ -70,12 +143,16 @@ export function loginThrottleState(email: string, now = Date.now()): LoginThrott
 export function recordLoginFailure(email: string, now = Date.now()): LoginThrottleState {
   const key = loginKey(email);
   let entry = failuresByEmail.get(key);
-  if (!entry || now - entry.firstFailureAt > WINDOW_MS) {
+  if (!entry) {
     evictOldest();
-    entry = { failures: 0, firstFailureAt: now, lockedUntil: 0 };
-  } else {
-    // Move to the most-recent position so eviction drops the stalest account.
-    failuresByEmail.delete(key);
+    entry = { failures: 0, firstFailureAt: 0, lockedUntil: 0, inFlightTokens: new Set() };
+  }
+  if (entry.failures > 0 && now - entry.firstFailureAt > WINDOW_MS) {
+    entry.failures = 0;
+    entry.lockedUntil = 0;
+  }
+  if (entry.failures === 0) {
+    entry.firstFailureAt = now;
   }
   entry.failures += 1;
   if (entry.failures >= MAX_FAILURES) {
@@ -83,13 +160,21 @@ export function recordLoginFailure(email: string, now = Date.now()): LoginThrott
     const growth = 2 ** Math.min(over, 10);
     entry.lockedUntil = now + Math.min(BASE_LOCKOUT_MS * growth, MAX_LOCKOUT_MS);
   }
+  // Move to the most-recent position so eviction drops the stalest account.
+  failuresByEmail.delete(key);
   failuresByEmail.set(key, entry);
   return loginThrottleState(email, now);
 }
 
 /** QT-87: a successful login clears the account's failure streak. */
 export function recordLoginSuccess(email: string): void {
-  failuresByEmail.delete(loginKey(email));
+  const key = loginKey(email);
+  const entry = failuresByEmail.get(key);
+  if (!entry) return;
+  entry.failures = 0;
+  entry.firstFailureAt = 0;
+  entry.lockedUntil = 0;
+  removeIfIdle(key, entry);
 }
 
 /** Number of tracked accounts; exposed for the bounded-memory regression test. */

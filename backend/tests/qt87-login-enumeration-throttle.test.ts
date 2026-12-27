@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import {
+  beginLoginAttempt,
+  finishLoginAttempt,
   loginThrottleEntryCount,
   loginThrottleState,
+  MAX_IN_FLIGHT_LOGIN_ATTEMPTS,
   recordLoginFailure,
   resetLoginThrottleForTests,
 } from "../src/services/login-throttle.js";
@@ -105,6 +108,50 @@ describe("QT-87 login enumeration and per-account throttling", () => {
       expect((await login(email, "wrong-password")).statusCode).toBe(401);
     }
     expect((await login(email, password)).statusCode).toBe(200);
+  });
+
+  it("atomically bounds concurrent verification slots per account", () => {
+    resetLoginThrottleForTests();
+    const now = 1_000_000;
+    const attempts = Array.from({ length: MAX_IN_FLIGHT_LOGIN_ATTEMPTS + 3 }, () =>
+      beginLoginAttempt("race@login.example", now),
+    );
+    const admitted = attempts.filter((attempt) => attempt.admitted);
+    const rejected = attempts.filter((attempt) => !attempt.admitted);
+    expect(admitted).toHaveLength(MAX_IN_FLIGHT_LOGIN_ATTEMPTS);
+    expect(rejected.length).toBeGreaterThan(0);
+    expect(rejected.every((attempt) => attempt.retryAfterSeconds > 0)).toBe(true);
+
+    for (const attempt of admitted) {
+      finishLoginAttempt("race@login.example", attempt.token);
+    }
+    expect(loginThrottleEntryCount()).toBe(0);
+    expect(beginLoginAttempt("race@login.example", now).admitted).toBe(true);
+  });
+
+  it("throttles concurrent attempts for known and unknown accounts identically", async () => {
+    const known = await onboard();
+    const unknown = `concurrent-${Date.now()}@login.example`;
+
+    async function burst(email: string) {
+      const results = await Promise.all(
+        Array.from({ length: 12 }, () => login(email, "wrong-password")),
+      );
+      const statuses = results.map((result) => result.statusCode);
+      expect(statuses.every((status) => status === 401 || status === 429)).toBe(true);
+      expect(statuses.filter((status) => status === 401).length).toBeLessThanOrEqual(
+        MAX_IN_FLIGHT_LOGIN_ATTEMPTS,
+      );
+      expect(statuses.filter((status) => status === 429).length).toBeGreaterThan(0);
+      const throttled = results.find((result) => result.statusCode === 429);
+      expect(throttled?.json()).toEqual({
+        error: "Too many failed login attempts. Try again later.",
+      });
+      expect(Number(throttled?.headers["retry-after"])).toBeGreaterThan(0);
+    }
+
+    await burst(known.email);
+    await burst(unknown);
   });
 
   it("backs off exponentially, expires the lock, and forgets stale streaks", () => {
