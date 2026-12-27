@@ -2,8 +2,10 @@
 # These are ADDITIONAL to the existing requirements in planner/requirements.txt
 
 # GNN training (already installed, but pin for GPU)
-torch>=2.14.0,<3.0
-torch-geometric>=2.8.1
+# Ceiling matches planner/requirements.txt: torch 2.16 removed `torch.jit.script`,
+# which torch-geometric 2.8.1 calls at import time. Raise both together.
+torch>=2.14.0,<2.16
+torch-geometric>=2.8.1,<2.9
 
 # Quantum simulation
 # NOTE: the legacy `qiskit-aer-gpu` package stopped at Python 3.12 wheels.

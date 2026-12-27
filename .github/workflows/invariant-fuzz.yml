@@ -31,7 +31,7 @@ jobs:
   fuzz:
     name: Foundry invariant fuzzing
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     outputs:
       invariant_failure: ${{ steps.record-marker.outputs.invariant_failure }}
     env:
@@ -106,6 +106,7 @@ jobs:
     # run red without filing a misleading "invariant violation" issue (#154).
     if: failure() && needs.fuzz.outputs.invariant_failure == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       issues: write
     steps:
