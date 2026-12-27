@@ -126,6 +126,16 @@ function sessionExceededMaxAge(issuedAtMs: number | null | undefined): boolean {
 
 const TOKEN_PREFIX = "qtrust:opsess:";
 const INDEX_PREFIX = "qtrust:opsess-key:";
+const SESSION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * QT-97: session tokens are 32 random bytes encoded as unpadded base64url
+ * (always 43 characters). The rate limiter uses this cheap shape check to
+ * avoid sending arbitrary unknown API-key traffic through session storage.
+ */
+export function isOperatorSessionToken(value: string): boolean {
+  return SESSION_TOKEN_PATTERN.test(value);
+}
 
 function isProduction(): boolean {
   // Read per call, not at module load: NODE_ENV is juggled in tests and a
