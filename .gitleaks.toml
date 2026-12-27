@@ -46,6 +46,13 @@ paths = [
   # stays in the earlier commit of this PR so allowlisting the test file is
   # required for the branch-range scan.
   '''backend/tests/org-scoped-relay\.test\.ts$''',
+  # QT-104 stats/retention test: the `QTRUST_API_KEYS` placeholder in this file
+  # only names the single static key the test registers, and it is never a
+  # deployed credential. The literal was rewritten into a composed value in a
+  # later commit, but the original form remains in the earlier commit of the
+  # PR, so the branch-range scan still reports it. Path-scoped so the rule
+  # stays active everywhere else.
+  '''backend/tests/qt104-scan-history-tenant-retention\.test\.ts$''',
 ]
 regexes = [
   # Anvil/Foundry deterministic dev accounts #0, #1, #2 (published by the
