@@ -747,7 +747,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         body: Type.Object({
           name: Type.String({ minLength: 1, maxLength: 140 }),
           algorithm: Type.String({ minLength: 1, maxLength: 80 }),
-          keySize: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+          keySize: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 65536 }), Type.Null()])),
           criticality: Type.Optional(
             Type.Union([
               Type.Literal("Critical"),
@@ -819,15 +819,43 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     },
   );
 
+  const allowedAssetPatchFields = new Set([
+    "name",
+    "algorithm",
+    "keySize",
+    "location",
+    "internetFacing",
+    "dataShelfLifeYears",
+    "migrationStatus",
+    "criticality",
+    "notes",
+  ]);
+
   server.patch(
     "/v1/enterprise/projects/:projectId/assets/:assetId",
     {
+      // QT-88: reject unknown fields before AJV can strip them. This keeps the
+      // schema strict without depending on the global removeAdditional option
+      // being changed by the separate QT-51 project-creation PR.
+      preValidation: async (request, reply) => {
+        const body = request.body;
+        if (body && typeof body === "object" && !Array.isArray(body)) {
+          const unknown = Object.keys(body).filter((key) => !allowedAssetPatchFields.has(key));
+          if (unknown.length > 0) {
+            return reply.code(400).send({
+              statusCode: 400,
+              error: "Bad Request",
+              message: `Unknown field(s): ${unknown.sort().join(", ")}`,
+            });
+          }
+        }
+      },
       preHandler: requirePermission("assets:write"),
       schema: {
         body: Type.Object({
           name: Type.Optional(Type.String({ minLength: 1, maxLength: 140 })),
           algorithm: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
-          keySize: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+          keySize: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 65536 }), Type.Null()])),
           location: Type.Optional(Type.String({ maxLength: 240 })),
           internetFacing: Type.Optional(Type.Boolean()),
           dataShelfLifeYears: Type.Optional(Type.Number({ minimum: 0, maximum: 50 })),

@@ -153,11 +153,7 @@ export async function buildServer(): Promise<FastifyInstance> {
       },
     },
     bodyLimit: 1 * 1024 * 1024,
-    // QT-88: removeAdditional:false so `additionalProperties:false` rejects
-    // unknown request fields (AJV's default strips them silently and the
-    // handler never sees the attempt). Routes that accept extension objects
-    // opt in with `additionalProperties: true` in their schemas.
-    ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
+    ajv: { customOptions: { coerceTypes: false } },
     // QT-04: behind a tunnel/edge proxy the socket peer is the proxy, so
     // request.ip is identical for every caller unless the forwarded chain is
     // trusted. Off by default — see resolveTrustProxy().

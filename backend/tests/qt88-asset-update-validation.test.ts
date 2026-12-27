@@ -138,6 +138,11 @@ describe("QT-88 enterprise asset PATCH validation", () => {
       { dataShelfLifeYears: -1 },
       { internetFacing: "yes" },
       { keySize: "2048" },
+      { keySize: 0 },
+      { keySize: -1 },
+      { keySize: 1.5 },
+      { keySize: 65537 },
+      { keySize: 4_294_967_296 },
       { migrationStatus: "bogus" },
       { criticality: "Urgent" },
       { algorithm: "" },
@@ -150,6 +155,54 @@ describe("QT-88 enterprise asset PATCH validation", () => {
       });
       expect(res.statusCode, JSON.stringify(bad)).toBe(400);
     }
+
+    // Every rejected update must leave the stored asset untouched.
+    const list = await app.inject({
+      method: "GET",
+      url: `/v1/enterprise/projects/${projectId}/assets`,
+      headers: { authorization },
+    });
+    expect(list.json().assets[0]).toMatchObject({ keySize: 2048, algorithm: "RSA-2048" });
+  });
+
+  it("accepts null keySize for an unknown size and preserves it", async () => {
+    const { authorization, projectId, assetId } = await setup();
+    const res = await app.inject({
+      method: "PATCH",
+      url: `/v1/enterprise/projects/${projectId}/assets/${assetId}`,
+      headers: { authorization },
+      payload: { keySize: null },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().asset.keySize).toBeNull();
+
+    const list = await app.inject({
+      method: "GET",
+      url: `/v1/enterprise/projects/${projectId}/assets`,
+      headers: { authorization },
+    });
+    expect(list.json().assets[0].keySize).toBeNull();
+  });
+
+  it("rejects invalid key sizes on create and persists nothing", async () => {
+    const { authorization, projectId } = await setup();
+    for (const keySize of [0, -1, 1.5, 65537, 4_294_967_296]) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/enterprise/projects/${projectId}/assets`,
+        headers: { authorization },
+        payload: { name: "Invalid key", algorithm: "RSA", keySize },
+      });
+      expect(res.statusCode, String(keySize)).toBe(400);
+    }
+
+    const list = await app.inject({
+      method: "GET",
+      url: `/v1/enterprise/projects/${projectId}/assets`,
+      headers: { authorization },
+    });
+    expect(list.json().assets).toHaveLength(1);
+    expect(list.json().assets[0].keySize).toBe(2048);
   });
 
   it("clamps dataShelfLifeYears in the store even when the route schema is bypassed", async () => {
