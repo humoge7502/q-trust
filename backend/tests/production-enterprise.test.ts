@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildServer } from "../src/server.js";
 import { tenantStore } from "../src/services/tenant-store.js";
+import { PACKAGE_VERSION } from "../src/config.js";
 
 describe("Production Enterprise Hardening — RBAC, Simulator, CBOM, Tenant Isolation", () => {
   let app: FastifyInstance;
@@ -305,6 +306,17 @@ describe("Production Enterprise Hardening — RBAC, Simulator, CBOM, Tenant Isol
     expect(cbom.bomFormat).toBe("CycloneDX");
     expect(cbom.specVersion).toBe("1.6");
     expect(cbom.components).toHaveLength(3);
+    // QT-96: serialNumber must be unique per export, not derived from the project id.
+    expect(cbom.serialNumber).not.toContain(projectId);
+    const cbomSecond = await app.inject({
+      method: "GET",
+      url: `/v1/enterprise/projects/${projectId}/cbom`,
+      headers: { authorization: `Bearer ${orgA.accessToken}` },
+    });
+    expect(cbomSecond.statusCode).toBe(200);
+    expect(cbomSecond.json().serialNumber).not.toBe(cbom.serialNumber);
+    // Tool version must come from the package, not a hard-coded string.
+    expect(cbom.metadata.tools.components[0].version).toBe(PACKAGE_VERSION);
 
     // Cross-tenant isolation: Org B cannot simulate, export CBOM, or delete Org A's assets
     const crossSim = await app.inject({
