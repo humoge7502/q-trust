@@ -22,10 +22,10 @@
 
 Total open issues tracked: **67**
 
-- `CI_VERIFIED`: 15
-- `PR_OPEN`: 13
+- `CI_VERIFIED`: 13
+- `PR_OPEN`: 16
 - `INVESTIGATING`: 1
-- `NOT_STARTED`: 38
+- `NOT_STARTED`: 37
 
 ## Open pull request inventory
 
@@ -142,6 +142,7 @@ Total open issues tracked: **67**
 - PR #352 is the new QT-55 webhook-owner fix recorded in this snapshot; its CI was pending.
 - The Slither toolchain pin commit (428df9b) was reverted from this documentation branch
   (bcc5100) to keep PR #333 docs-only as requested by review; no separate Slither PR exists yet.
+
 
 
 
