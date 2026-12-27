@@ -174,12 +174,26 @@ export async function validateScanDirectory(rawDir: string): Promise<string> {
 
 
 /** A failed history write must never fail the scan that produced it. */
-async function recordScan(log: FastifyBaseLogger, entry: ScanHistoryEntry): Promise<void> {
+async function recordScan(
+  log: FastifyBaseLogger,
+  entry: ScanHistoryEntry,
+  operationId?: string,
+): Promise<void> {
   try {
-    await appendScanHistory(entry);
+    await appendScanHistory(entry, 2_000, operationId ? { operationId } : undefined);
   } catch (err) {
     log.warn({ err }, "scan history append failed");
   }
+}
+
+/**
+ * QT-105: the hosted proxy forwards the id of the inbound request it is
+ * serving. Reusing it here means the proxy's own row and this instance's row
+ * are the same operation, and the store keeps exactly one of them.
+ */
+function forwardedOperationId(request: { headers: Record<string, unknown> }): string | undefined {
+  const raw = request.headers["x-qtrust-operation-id"];
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 200 ? raw : undefined;
 }
 
 /** Return a stable label without disclosing the host filesystem layout. */
@@ -228,7 +242,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
     const findings = Array.isArray(result.findings) ? result.findings : [];
     const timestamp = new Date().toISOString();
-    await recordScan(request.log, { targetHash: hashScanTarget(resolvedDir), type: "source", timestamp, count: findings.length });
+    await recordScan(request.log, { targetHash: hashScanTarget(resolvedDir), type: "source", timestamp, count: findings.length }, forwardedOperationId(request));
     return { directory: publicScanTarget(resolvedDir), findings, scanType: "source", timestamp };
   });
 
@@ -267,7 +281,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
     const findings = Array.isArray(result.findings) ? result.findings : [];
     const timestamp = new Date().toISOString();
-    await recordScan(request.log, { targetHash: hashScanTarget(resolvedDir), type: "manifests", timestamp, count: findings.length });
+    await recordScan(request.log, { targetHash: hashScanTarget(resolvedDir), type: "manifests", timestamp, count: findings.length }, forwardedOperationId(request));
     return { directory: publicScanTarget(resolvedDir), findings, scanType: "manifests", timestamp };
   });
 
@@ -316,7 +330,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
     const allFindings = Array.isArray(result.findings) ? result.findings : [];
     const timestamp = new Date().toISOString();
-    await recordScan(request.log, { targetHash: hashScanTarget(resolvedTarget), type: "full", timestamp, count: allFindings.length });
+    await recordScan(request.log, { targetHash: hashScanTarget(resolvedTarget), type: "full", timestamp, count: allFindings.length }, forwardedOperationId(request));
     return { target: publicScanTarget(resolvedTarget), findings: allFindings, scanType: "full", timestamp };
   });
 
@@ -349,7 +363,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
         type: scanType,
         timestamp,
         count: result.findings.length,
-      });
+      }, forwardedOperationId(request));
       return {
         repo: result.repo,
         ...(result.ref ? { ref: result.ref } : {}),
@@ -400,7 +414,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       type: "snippet",
       timestamp: result.timestamp,
       count: result.findings.length,
-    });
+    }, forwardedOperationId(request));
     return result;
   });
 

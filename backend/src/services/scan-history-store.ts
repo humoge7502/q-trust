@@ -53,6 +53,16 @@ export interface ScanHistoryEntry {
   count: number;
 }
 
+/**
+ * QT-105: an entry may carry the id of the operation that produced it. The
+ * store records at most one row per operation id, so a retried scan (for
+ * example the hosted proxy replaying a request the origin already applied)
+ * cannot inflate the history or the counters.
+ */
+export interface ScanHistoryAppendOptions {
+  operationId?: string;
+}
+
 export interface ScanHistoryStats {
   totalScans: number;
   totalFindings: number;
@@ -62,7 +72,11 @@ export type ScanHistoryMode = "postgres" | "memory";
 
 export interface ScanHistoryStore {
   readonly mode: ScanHistoryMode;
-  append(entry: ScanHistoryEntry): Promise<void>;
+  /**
+   * Returns true when the row was written and false when this operation id
+   * was already recorded (a duplicate that was deliberately ignored).
+   */
+  append(entry: ScanHistoryEntry, options?: ScanHistoryAppendOptions): Promise<boolean>;
   list(limit?: number): Promise<ScanHistoryEntry[]>;
   stats(): Promise<ScanHistoryStats>;
 }
@@ -81,11 +95,23 @@ const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
 function createMemoryStore(): ScanHistoryStore {
   const entries: ScanHistoryEntry[] = [];
+  const seenOperations = new Set<string>();
   return {
     mode: "memory",
-    async append(entry) {
+    async append(entry, options) {
+      const operationId = options?.operationId;
+      if (operationId) {
+        if (seenOperations.has(operationId)) return false;
+        seenOperations.add(operationId);
+        // Bound the dedupe memory to the number of rows we can retain.
+        if (seenOperations.size > MAX_ENTRIES) {
+          const oldest = seenOperations.values().next().value;
+          if (oldest !== undefined) seenOperations.delete(oldest);
+        }
+      }
       entries.push(entry);
       if (entries.length > MAX_ENTRIES) entries.shift();
+      return true;
     },
     async list(limit = MAX_ENTRIES) {
       return entries.slice(-limit);
@@ -148,6 +174,18 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
                created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
              )`,
           );
+          // QT-105: existing deployments already have the table, so the
+          // operation id is added in place. Nullable, because rows written
+          // before this change (and scans without an id) have none.
+          await client.query(
+            `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS operation_id TEXT`,
+          );
+          // A partial unique index lets many NULLs coexist while making the
+          // same operation id collide — the insert then becomes a no-op.
+          await client.query(
+            `CREATE UNIQUE INDEX IF NOT EXISTS ${table}_operation_idx
+             ON ${table} (operation_id) WHERE operation_id IS NOT NULL`,
+          );
           await client.query(
             `CREATE INDEX IF NOT EXISTS ${table}_created_idx ON ${table} (created_at DESC, id DESC)`,
           );
@@ -180,19 +218,24 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
   return {
     mode: "postgres",
 
-    async append(entry) {
+    async append(entry, options) {
       await ensureSchema();
       const createdAt = new Date(entry.timestamp);
-      await pool.query(
-        `INSERT INTO ${table} (target_hash, scan_type, findings_count, created_at)
-         VALUES ($1, $2, $3, $4)`,
+      // QT-105: ON CONFLICT DO NOTHING makes the append idempotent per
+      // operation id; rowCount tells the caller whether it was a duplicate.
+      const result = await pool.query(
+        `INSERT INTO ${table} (target_hash, scan_type, findings_count, created_at, operation_id)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (operation_id) WHERE operation_id IS NOT NULL DO NOTHING`,
         [
           entry.targetHash,
           entry.type,
           entry.count,
           Number.isNaN(createdAt.getTime()) ? new Date() : createdAt,
+          options?.operationId ?? null,
         ],
       );
+      if (result.rowCount === 0) return false;
       appendsSincePrune += 1;
       if (appendsSincePrune >= PRUNE_EVERY) {
         appendsSincePrune = 0;
@@ -200,6 +243,7 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
           console.error(`[pg] scan history prune failed: ${err.message}`);
         });
       }
+      return true;
     },
 
     async list(limit = 500) {
@@ -244,11 +288,12 @@ export const scanHistoryStore = createScanHistoryStore();
 export async function appendScanHistory(
   entry: ScanHistoryEntry,
   timeoutMs = 2_000,
+  options?: ScanHistoryAppendOptions,
 ): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   try {
     await Promise.race([
-      scanHistoryStore.append(entry),
+      scanHistoryStore.append(entry, options),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
           () => reject(new Error(`scan history append timed out after ${timeoutMs}ms`)),

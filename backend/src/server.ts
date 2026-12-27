@@ -12,6 +12,7 @@ import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
 import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js";
 import { fetchWithRetry } from "./services/upstream.js";
+import { randomUUID } from "node:crypto";
 import { appendScanHistory, hashScanTarget } from "./services/scan-history-store.js";
 import { registerScannerRoutes } from "./routes/scanner.js";
 import { registerDependencyRoutes } from "./routes/dependencies.js";
@@ -388,6 +389,16 @@ export async function buildServer(): Promise<FastifyInstance> {
         const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
         const key = request.headers["x-api-key"];
         if (typeof key === "string" && key) headers["x-api-key"] = key;
+        // QT-105: one operation id per INBOUND request, generated before the
+        // retry loop. Every tunnel retry of this request therefore shares it,
+        // so a scan the origin applied but whose response was lost cannot add
+        // a second history row when the retry succeeds.
+        const operationId = randomUUID();
+        // The upstream is the operator-side instance of this same backend, and
+        // it records its own history row. Forwarding the id lets both layers
+        // converge on one row when they share the Postgres store. Any
+        // client-supplied value is overwritten, never trusted.
+        headers["x-qtrust-operation-id"] = operationId;
         const upstream = await fetchWithRetry(`${scannerProxy}${request.url}`, {
           method: request.method,
           headers,
@@ -429,7 +440,7 @@ export async function buildServer(): Promise<FastifyInstance> {
               type: path.slice("/v1/scan/".length),
               timestamp: new Date().toISOString(),
               count: findings,
-            });
+            }, 2_000, { operationId });
           } catch (err) {
             server.log.warn({ err, path }, "proxied scan history append failed");
           }
