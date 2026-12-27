@@ -1,4 +1,7 @@
-﻿import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { decodeEventLog, encodeAbiParameters, encodeEventTopics, type Abi } from "viem";
+import { AssetRegistryAbi } from "../src/lib/abis.js";
+import { fanOut } from "../src/services/webhook.js";
 
 /**
  * QT-07/QT-08 poll-loop contract:
@@ -108,6 +111,8 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     hoisted.head = 105n;
     hoisted.getLogsThrows = false;
     hoisted.logsByEvent = {};
+    vi.mocked(fanOut).mockReset();
+    vi.mocked(fanOut).mockResolvedValue(undefined);
   });
 
   afterEach(async () => {
@@ -256,5 +261,80 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
       ["5", 0],
       ["5", 1],
     ]);
+  });
+
+  it("dispatches real decoded logs with BigInt arguments as exact decimal strings", async () => {
+    const timestamp = (1n << 256n) - 1n;
+    const assetId = (`0x${"aa".repeat(32)}`) as `0x${string}`;
+    const orgDid = (`0x${"bb".repeat(20)}`) as `0x${string}`;
+    const topics = encodeEventTopics({
+      abi: AssetRegistryAbi as Abi,
+      eventName: "CBOMRegistered",
+      args: { assetId, orgDid },
+    });
+    const data = encodeAbiParameters(
+      [
+        { name: "cbomHash", type: "bytes32" },
+        { name: "metadataURI", type: "string" },
+        { name: "timestamp", type: "uint256" },
+      ],
+      [`0x${"cc".repeat(32)}`, "ipfs://cbom", timestamp],
+    );
+    const decoded = decodeEventLog({
+      abi: AssetRegistryAbi as Abi,
+      eventName: "CBOMRegistered",
+      topics,
+      data,
+    });
+    expect(typeof (decoded.args as { timestamp: unknown }).timestamp).toBe("bigint");
+
+    hoisted.logsByEvent = {
+      CBOMRegistered: [
+        {
+          blockNumber: 100n,
+          logIndex: 7,
+          transactionHash: `0x${"dd".repeat(32)}`,
+          blockHash: `0x${"ee".repeat(32)}`,
+          args: decoded.args,
+        },
+      ],
+    };
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    await start();
+
+    await vi.waitFor(() => expect(fanOut).toHaveBeenCalledTimes(1));
+    const [org, event, payload] = vi.mocked(fanOut).mock.calls[0]!;
+    expect((org as string).toLowerCase()).toBe(orgDid.toLowerCase());
+    expect(event).toBe("assets");
+    expect(payload.eventId).toBe(`0x${"dd".repeat(32)}:7`);
+    expect((payload.args as Record<string, unknown>).timestamp).toBe(timestamp.toString(10));
+    expect(() => JSON.stringify(payload)).not.toThrow();
+  });
+
+  it("logs webhook dispatch failures with the event identity", async () => {
+    vi.mocked(fanOut).mockRejectedValue(new Error("delivery exploded"));
+    hoisted.logsByEvent = {
+      CBOMRegistered: [
+        log(100, 7, {
+          assetId: "0xasset1",
+          orgDid: "0xorg1",
+          cbomHash: "0xhash",
+          metadataURI: "",
+          timestamp: 1700000000,
+        }),
+      ],
+    };
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await start();
+      await vi.waitFor(() => {
+        const messages = spy.mock.calls.map((args) => args.map(String).join(" "));
+        expect(messages.some((m) => m.includes("Indexer webhook dispatch failed"))).toBe(true);
+        expect(messages.some((m) => m.includes("assets") && m.includes("0xtx100-7"))).toBe(true);
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
