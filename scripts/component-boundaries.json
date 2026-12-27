@@ -246,14 +246,6 @@
       "working-directory: inspector",
       "packages-dir: inspector/dist"
     ],
-    ".github/dependabot.yml": [
-      "directory: /backend",
-      "directory: /frontend",
-      "directory: /inspector",
-      "directory: /sdk",
-      "directory: /planner",
-      "directory: /services/ml-inference"
-    ],
     "backend/Dockerfile": [
       "COPY inspector/ /inspector/",
       "COPY scanner-service/lib/scan_core.py ./scripts/scan_core.py",
