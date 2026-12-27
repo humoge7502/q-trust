@@ -195,8 +195,8 @@ The following GitHub-native protections are configured on this repository:
 
 - Secret scanning: enabled.
 - Secret scanning push protection: enabled.
-- Dependabot security updates: enabled.
-- Dependabot version updates: configured in `.github/dependabot.yml`.
+- Dependabot security updates: disabled (automated security fixes off).
+- Dependabot version updates: disabled (no `.github/dependabot.yml`).
 - Private vulnerability reporting: enabled; see
   [`SECURITY.md`](https://github.com/humoge7502/q-trust/blob/main/SECURITY.md).
 - Workflow token default: read-only (`default_workflow_permissions: read`).
@@ -204,8 +204,8 @@ The following GitHub-native protections are configured on this repository:
   triggered by a first-time contributor require maintainer approval before
   they run. Separately, `can_approve_pull_request_reviews` is false, so the
   workflow token cannot approve pull requests.
-- GitHub Actions are SHA-pinned in workflows; Dependabot keeps the trailing
-  version comments current.
+- GitHub Actions are SHA-pinned in workflows; the trailing version comments
+  are updated manually (Dependabot is disabled).
 - Pull-request dependency review runs in `.github/workflows/dependency-review.yml`.
 
 - Actions SHA-pinning policy: **enforced** (`sha_pinning_required=true`,
