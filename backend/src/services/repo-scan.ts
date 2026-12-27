@@ -8,7 +8,6 @@
  * it streams, then forwarded to the hosted scanner service (or scanned by the
  * local Python fallback when running on an operator machine).
  */
-import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promises as fsp } from "node:fs";
 import os from "node:os";
@@ -23,6 +22,7 @@ import {
   computeFindingsDigest,
   type AssessmentManifest,
 } from "./assessment-manifest.js";
+import { computeRepoTreeDigest, RepoArchiveError } from "./repo-tree-digest.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -75,6 +75,30 @@ export class RepoScanError extends Error {
     this.name = "RepoScanError";
     this.statusCode = statusCode;
   }
+}
+
+/**
+ * QT-92: validate the configured scanner service URL before use. Prod must
+ * use https so archives and findings are never sent in plaintext; local dev
+ * may use http (for example a localhost scanner-service).
+ */
+export function assertScannerServiceUrl(
+  raw: string,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new RepoScanError("QTRUST_SCANNER_SERVICE_URL is not a valid URL", 503);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new RepoScanError("QTRUST_SCANNER_SERVICE_URL must use http or https", 503);
+  }
+  if (nodeEnv === "production" && url.protocol !== "https:") {
+    throw new RepoScanError("QTRUST_SCANNER_SERVICE_URL must use https in production", 503);
+  }
+  return url;
 }
 
 /** Parse `owner/name`, `owner/name.git`, or a github.com repository URL. */
@@ -246,6 +270,7 @@ async function scanArchive(
   };
 
   if (SCANNER_SERVICE_URL) {
+    assertScannerServiceUrl(SCANNER_SERVICE_URL);
     let response: Response;
     try {
       response = await fetch(`${SCANNER_SERVICE_URL}/api/scan`, {
@@ -367,6 +392,17 @@ export async function scanGithubRepo(options: {
   // movement between resolution and download can swap the assessed tree.
   const archive = await fetchRepoArchive(owner, repo, commitSha);
   const result = await scanArchive(archive, options.scanType, options.log);
+  let evidenceDigest: string;
+  try {
+    // QT-92: digest the extracted tree's content, not the archive bytes (gzip
+    // and tar metadata would make the same tree hash differently).
+    evidenceDigest = computeRepoTreeDigest(archive);
+  } catch (err) {
+    if (err instanceof RepoArchiveError) {
+      throw new RepoScanError("repository archive could not be parsed", 422);
+    }
+    throw err;
+  }
   const findings = Array.isArray(result.findings) ? result.findings : [];
   const detector =
     result.detector && typeof result.detector === "object"
@@ -398,7 +434,7 @@ export async function scanGithubRepo(options: {
         };
       }),
     ),
-    evidence_digest: createHash("sha256").update(archive).digest("hex"),
+    evidence_digest: evidenceDigest,
     created_at: new Date().toISOString(),
     supersedes: null,
   });
