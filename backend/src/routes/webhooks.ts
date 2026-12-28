@@ -16,6 +16,67 @@ class WebhookStoreUnavailableError extends Error {
   }
 }
 
+const REDIS_MUTATION_LOCK_PREFIX = "qtrust:webhooks:lock:";
+const REDIS_MUTATION_VERSION_PREFIX = "qtrust:webhooks:version:";
+const MAX_REDIS_MUTATION_ATTEMPTS = 5;
+
+/**
+ * Commit a webhook mutation only if the caller still owns its lease and the
+ * subscriber snapshot it planned from is current. Redis executes this script
+ * atomically, so a writer paused beyond its lease cannot remove or restore a
+ * subscription after a competing commit. The version check makes the read /
+ * quota-check / mutation sequence a per-address compare-and-swap even when
+ * planning happens before the short commit lease is acquired.
+ */
+const REDIS_MUTATION_COMMIT_LUA = `
+local lockToken = redis.call('GET', KEYS[1])
+if lockToken ~= ARGV[1] then
+  return -1
+end
+
+local currentVersion = redis.call('GET', KEYS[2]) or '0'
+if currentVersion ~= ARGV[2] then
+  return -2
+end
+
+local versionNumber = tonumber(currentVersion)
+local removalCount = tonumber(ARGV[3])
+local argumentCount = #ARGV - 3
+if not versionNumber
+  or not removalCount
+  or versionNumber % 1 ~= 0
+  or removalCount < 0
+  or removalCount % 1 ~= 0
+  or argumentCount % 2 ~= 0
+  or removalCount > argumentCount / 2
+then
+  return redis.error_reply('invalid webhook mutation payload')
+end
+
+-- Validate key types before any write: a mid-script type error would not roll
+-- back writes Redis already applied.
+for i = 4, #ARGV, 2 do
+  local keyType = redis.call('TYPE', ARGV[i])
+  if keyType.ok ~= 'none' and keyType.ok ~= 'set' then
+    return redis.error_reply('webhook subscriber bucket is not a set')
+  end
+end
+
+local removed = 0
+for i = 1, removalCount do
+  local key = ARGV[2 + (i * 2)]
+  local raw = ARGV[3 + (i * 2)]
+  removed = removed + redis.call('SREM', key, raw)
+end
+
+for i = 4 + (removalCount * 2), #ARGV, 2 do
+  redis.call('SADD', ARGV[i], ARGV[i + 1])
+end
+
+redis.call('SET', KEYS[2], tostring(versionNumber + 1))
+return removed
+`;
+
 /**
  * Subscriber storage is Redis-backed whenever Redis is configured. Every
  * operation requires that connection to be ready; a configured-but-unavailable
@@ -71,10 +132,13 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
 
   async function withRedisMutationLock<T>(
     address: string,
-    task: () => Promise<T>,
+    task: (handle: { client: Redis; key: string; token: string }) => Promise<T>,
   ): Promise<T> {
+    // Only the bounded atomic commit runs under this short lease. Snapshot
+    // SCAN/SMEMBERS planning happens before it and is fenced by the version
+    // check inside REDIS_MUTATION_COMMIT_LUA.
     const client = redisStore();
-    const key = `qtrust:webhooks:lock:${address.toLowerCase()}`;
+    const key = `${REDIS_MUTATION_LOCK_PREFIX}${address.toLowerCase()}`;
     const token = randomUUID();
     let acquired = false;
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -89,7 +153,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       throw new WebhookStoreUnavailableError("Webhook mutation lock timeout");
     }
     try {
-      return await task();
+      return await task({ client, key, token });
     } finally {
       try {
         await client.eval(
@@ -104,10 +168,8 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     }
   }
 
-  async function withMutationLock<T>(address: string, task: () => Promise<T>): Promise<T> {
-    return redisConfigured()
-      ? withRedisMutationLock(address, task)
-      : withMemoryMutationLock(address, task);
+  function redisVersionKey(address: string): string {
+    return `${REDIS_MUTATION_VERSION_PREFIX}${address.toLowerCase()}`;
   }
 
   async function storeMembers(key: string): Promise<string[]> {
@@ -203,27 +265,44 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return removals;
   }
 
-  async function commitSubscriptionChange(
+  type RedisMutationOutcome =
+    | { status: "committed"; removed: number }
+    | { status: "lock_lost" }
+    | { status: "version_conflict" };
+
+  async function commitRedisSubscriptionChange(
+    client: Redis,
+    lockKey: string,
+    token: string,
+    address: string,
+    expectedVersion: string,
+    removals: StoredSubscriptionRemoval[],
+    additions: Array<{ key: string; value: string }>,
+  ): Promise<RedisMutationOutcome> {
+    const args: string[] = [token, expectedVersion, String(removals.length)];
+    for (const { key, raw } of removals) args.push(key, raw);
+    for (const { key, value } of additions) args.push(key, value);
+    const result = Number(
+      await client.eval(
+        REDIS_MUTATION_COMMIT_LUA,
+        2,
+        lockKey,
+        redisVersionKey(address),
+        ...args,
+      ),
+    );
+    if (result === -1) return { status: "lock_lost" };
+    if (result === -2) return { status: "version_conflict" };
+    if (!Number.isFinite(result) || result < 0) {
+      throw new WebhookStoreUnavailableError("Webhook mutation commit failed");
+    }
+    return { status: "committed", removed: result };
+  }
+
+  async function commitMemorySubscriptionChange(
     removals: StoredSubscriptionRemoval[],
     additions: Array<{ key: string; value: string }>,
   ): Promise<number> {
-    if (redisConfigured()) {
-      const tx = redisStore().multi();
-      for (const { key, raw } of removals) tx.srem(key, raw);
-      for (const { key, value } of additions) tx.sadd(key, value);
-      const results = await tx.exec();
-      if (!results) {
-        throw new WebhookStoreUnavailableError("Webhook transaction was not executed");
-      }
-      let removed = 0;
-      results.forEach((entry, index) => {
-        const [error, value] = entry;
-        if (error) throw error;
-        if (index < removals.length) removed += Number(value ?? 0);
-      });
-      return removed;
-    }
-
     let removed = 0;
     for (const { key, raw } of removals) {
       const set = memoryStore.get(key);
@@ -275,24 +354,64 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
         app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED"),
       ),
     });
+    const additions = eventList.map((event) => ({
+      key: event === "*" ? "subscribers:*" : `subscribers:${event}`,
+      value: stored,
+    }));
     try {
       // QT-24: cap distinct URLs per organisation, and upsert by
       // (address, url): re-subscribing replaces the stored secret/events
       // instead of appending a duplicate record. QT-103: serialized per
       // address and committed atomically, so a failed or concurrent mutation
-      // cannot lose the previously acknowledged subscription.
-      const limitExceeded = await withMutationLock(address, async () => {
-        const plan = await planSubscriptionUpsert(address, url);
-        if (plan.limitExceeded) return true;
-        await commitSubscriptionChange(
-          plan.removals,
-          eventList.map((event) => ({
-            key: event === "*" ? "subscribers:*" : `subscribers:${event}`,
-            value: stored,
-          })),
-        );
-        return false;
-      });
+      // cannot lose the previously acknowledged subscription. The quota
+      // decision is part of the version-fenced snapshot, so a competing commit
+      // invalidates it instead of allowing the limit to be exceeded.
+      let limitExceeded = false;
+      if (redisConfigured()) {
+        let committed = false;
+        for (let attempt = 0; attempt < MAX_REDIS_MUTATION_ATTEMPTS; attempt++) {
+          const client = redisStore();
+          // Read the fence before scanning. Any commit after this point
+          // advances the version and invalidates this snapshot at commit time.
+          const expectedVersion =
+            (await client.get(redisVersionKey(address))) ?? "0";
+          const plan = await planSubscriptionUpsert(address, url);
+          if (plan.limitExceeded) {
+            limitExceeded = true;
+            committed = true;
+            break;
+          }
+          const outcome = await withRedisMutationLock(
+            address,
+            ({ client: lockedClient, key, token }) =>
+              commitRedisSubscriptionChange(
+                lockedClient,
+                key,
+                token,
+                address,
+                expectedVersion,
+                plan.removals,
+                additions,
+              ),
+          );
+          if (outcome.status === "lock_lost") {
+            throw new WebhookStoreUnavailableError("Webhook mutation lock lost");
+          }
+          if (outcome.status === "version_conflict") continue;
+          committed = true;
+          break;
+        }
+        if (!committed) {
+          throw new WebhookStoreUnavailableError("Webhook mutation did not commit");
+        }
+      } else {
+        limitExceeded = await withMemoryMutationLock(address, async () => {
+          const plan = await planSubscriptionUpsert(address, url);
+          if (plan.limitExceeded) return true;
+          await commitMemorySubscriptionChange(plan.removals, additions);
+          return false;
+        });
+      }
       if (limitExceeded) {
         return reply.status(429).send({
           error: `Subscription limit reached (${MAX_SUBSCRIPTIONS_PER_ORG} per organisation)`,
@@ -331,13 +450,49 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     // exact event list back.
     let removed = 0;
     try {
-      removed = await withMutationLock(address, async () => {
-        const keys = events && events.length
-          ? events.map((event) => (event === "*" ? "subscribers:*" : `subscribers:${event}`))
-          : await storeKeys();
-        const removals = await collectSubscriptionRemovals(keys, address, url);
-        return commitSubscriptionChange(removals, []);
-      });
+      if (redisConfigured()) {
+        let committed = false;
+        for (let attempt = 0; attempt < MAX_REDIS_MUTATION_ATTEMPTS; attempt++) {
+          const client = redisStore();
+          const expectedVersion =
+            (await client.get(redisVersionKey(address))) ?? "0";
+          const keys = events && events.length
+            ? events.map((event) => (event === "*" ? "subscribers:*" : `subscribers:${event}`))
+            : await storeKeys();
+          const removals = await collectSubscriptionRemovals(keys, address, url);
+          const outcome = await withRedisMutationLock(
+            address,
+            ({ client: lockedClient, key, token }) =>
+              commitRedisSubscriptionChange(
+                lockedClient,
+                key,
+                token,
+                address,
+                expectedVersion,
+                removals,
+                [],
+              ),
+          );
+          if (outcome.status === "lock_lost") {
+            throw new WebhookStoreUnavailableError("Webhook mutation lock lost");
+          }
+          if (outcome.status === "version_conflict") continue;
+          removed = outcome.removed;
+          committed = true;
+          break;
+        }
+        if (!committed) {
+          throw new WebhookStoreUnavailableError("Webhook mutation did not commit");
+        }
+      } else {
+        removed = await withMemoryMutationLock(address, async () => {
+          const keys = events && events.length
+            ? events.map((event) => (event === "*" ? "subscribers:*" : `subscribers:${event}`))
+            : await storeKeys();
+          const removals = await collectSubscriptionRemovals(keys, address, url);
+          return commitMemorySubscriptionChange(removals, []);
+        });
+      }
     } catch (err) {
       request.log.warn({ err }, "Webhook unsubscription storage failed");
       return reply.status(503).send({ error: "Webhook storage unavailable" });
