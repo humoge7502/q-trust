@@ -58,36 +58,59 @@ const REQUIRED_RLS_TABLES = [
 ];
 const OPTIONAL_RLS_TABLES = ["enterprise_refresh_tokens"];
 
-async function hasRestrictedDatabaseRole(client: Queryable): Promise<boolean> {
-  try {
-    const roleRes = await client.query(
-      "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+async function normalizedSchemaPresent(client: Queryable): Promise<boolean> {
+  const requiredTables = ["organizations", ...REQUIRED_RLS_TABLES];
+  const present = new Set<string>();
+  for (const table of [...requiredTables, ...OPTIONAL_RLS_TABLES]) {
+    if (await tableExists(client, table)) present.add(table);
+  }
+  if (present.size === 0) return false;
+  const missing = requiredTables.filter((table) => !present.has(table));
+  if (missing.length > 0) {
+    throw new Error(
+      `Normalized tenant schema is partially provisioned; missing required tables: ${missing.join(", ")}`,
     );
-    const role = roleRes.rows[0];
-    if (!role || role.rolsuper !== false || role.rolbypassrls !== false) return false;
+  }
+  return true;
+}
 
-    const tableRes = await client.query(
-      "SELECT c.relname, pg_get_userbyid(c.relowner) = current_user AS owned, " +
-        "c.relrowsecurity, c.relforcerowsecurity " +
-        "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
-        "WHERE n.nspname = current_schema() AND c.relname = ANY($1::text[])",
-      [[...REQUIRED_RLS_TABLES, ...OPTIONAL_RLS_TABLES]],
+async function assertRestrictedDatabaseRole(client: Queryable): Promise<void> {
+  const roleRes = await client.query(
+    "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+  );
+  const role = roleRes.rows[0];
+  if (!role || role.rolsuper !== false || role.rolbypassrls !== false) {
+    throw new Error(
+      "Normalized tenant persistence requires a non-superuser database role without BYPASSRLS",
     );
-    const byName = new Map<string, Record<string, unknown>>();
-    for (const row of tableRes.rows) byName.set(String(row.relname), row);
-    if (!REQUIRED_RLS_TABLES.every((name) => byName.has(name))) return false;
-    for (const row of byName.values()) {
-      if (
-        row.owned !== false ||
-        row.relrowsecurity !== true ||
-        row.relforcerowsecurity !== true
-      ) {
-        return false;
-      }
+  }
+
+  const tableRes = await client.query(
+    "SELECT c.relname, pg_get_userbyid(c.relowner) = current_user AS owned, " +
+      "c.relrowsecurity, c.relforcerowsecurity " +
+      "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
+      "WHERE n.nspname = current_schema() AND c.relname = ANY($1::text[])",
+    [[...REQUIRED_RLS_TABLES, ...OPTIONAL_RLS_TABLES]],
+  );
+  const byName = new Map<string, Record<string, unknown>>();
+  for (const row of tableRes.rows) byName.set(String(row.relname), row);
+  const missing = REQUIRED_RLS_TABLES.filter((name) => !byName.has(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `Normalized tenant persistence requires a complete FORCE RLS schema; missing: ${missing.join(", ")}`,
+    );
+  }
+  for (const [name, row] of byName) {
+    if (
+      row.owned !== false ||
+      row.relrowsecurity !== true ||
+      row.relforcerowsecurity !== true
+    ) {
+      throw new Error(
+        `Normalized tenant persistence refuses table ${name}: the runtime role must not own it ` +
+          "and RLS/FORCE RLS must be enabled",
+      );
     }
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -114,21 +137,8 @@ export async function syncNormalizedState(
   client: TenantPersistenceClient,
   state: TenantStoreSnapshot,
 ): Promise<boolean> {
-  let schemaReady = false;
-  try {
-    schemaReady =
-      (await tableExists(client, "organizations")) && (await tableExists(client, "projects"));
-  } catch {
-    // Pool/client without the normalized schema (or restricted visibility):
-    // keep the version-checked snapshot as the durable record.
-    return false;
-  }
-  if (!schemaReady) {
-    return false;
-  }
-  if (!(await hasRestrictedDatabaseRole(client))) {
-    return false;
-  }
+  if (!(await normalizedSchemaPresent(client))) return false;
+  await assertRestrictedDatabaseRole(client);
   const usersHaveVerification =
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
@@ -400,9 +410,8 @@ export async function syncNormalizedState(
 export async function hydrateNormalizedState(
   pool: TenantPersistencePool,
 ): Promise<TenantStoreSnapshot | null> {
-  const probe = await pool.query("SELECT to_regclass($1) AS reg", ["organizations"]);
-  if (!probe.rows[0]?.reg) return null;
-  if (!(await hasRestrictedDatabaseRole(pool))) return null;
+  if (!(await normalizedSchemaPresent(pool))) return null;
+  await assertRestrictedDatabaseRole(pool);
   const orgsRes = await pool.query(
     "SELECT id, slug, name, plan_tier, created_at FROM organizations ORDER BY created_at",
   );

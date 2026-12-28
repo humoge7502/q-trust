@@ -10,8 +10,9 @@ import {
 /**
  * D-02 — optimistic locking + advisory lock on the Postgres snapshot flush.
  *
- * A tiny in-memory fake of the two statements `hydrateFromPostgres()` and
- * `flush()` rely on keeps this deterministic and off any ambient database.
+ * A tiny in-memory fake of the snapshot and schema-probe statements that
+ * `hydrateFromPostgres()` and `flush()` rely on keeps this deterministic and
+ * off any ambient database.
  */
 
 class FakeSnapshotDb implements TenantPersistencePool {
@@ -28,7 +29,9 @@ class FakeSnapshotDb implements TenantPersistencePool {
     }
     if (text.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
     if (text.includes("to_regclass")) {
-      return { rows: [{ reg: "tenant_state_snapshots" }], rowCount: 1 };
+      const table = typeof params?.[0] === "string" ? params[0] : "";
+      const reg = table === "tenant_state_snapshots" ? "tenant_state_snapshots" : null;
+      return { rows: [{ reg }], rowCount: 1 };
     }
     if (text.includes("information_schema.columns")) {
       return { rows: [{ ok: 1 }], rowCount: 1 };

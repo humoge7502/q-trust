@@ -410,25 +410,6 @@ export class TenantStore {
   async hydrateFromPostgres(): Promise<boolean> {
     const pool = this.persistencePool();
     if (!pool) return false;
-    const tableProbe = await pool.query("SELECT to_regclass($1) AS reg", ["tenant_state_snapshots"]);
-    if (!tableProbe.rows[0]?.reg) {
-      await pool.query(
-        "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-      );
-    }
-    // D-02: snapshot rows carry a monotonically increasing version so a
-    // writer that started from an older snapshot fails loudly instead of
-    // overwriting newer state. Existing deployments get the column in place.
-    const versionProbe = await pool.query(
-      "SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = current_schema() " +
-        "AND table_name = $1 AND column_name = $2",
-      ["tenant_state_snapshots", "version"],
-    );
-    if (!versionProbe.rowCount) {
-      await pool.query(
-        "ALTER TABLE tenant_state_snapshots ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0",
-      );
-    }
     const res = await pool.query(
       "SELECT state, version FROM tenant_state_snapshots WHERE scope = 'singleton'",
     );
@@ -441,12 +422,7 @@ export class TenantStore {
     // The snapshot row stays authoritative for legacy/back-compat and extra
     // stores not yet normalized (security events), and holds the row version
     // used for D-02 conflict detection.
-    let normalized: TenantStoreSnapshot | null = null;
-    try {
-      normalized = await hydrateNormalizedState(pool);
-    } catch {
-      normalized = null;
-    }
+    const normalized = await hydrateNormalizedState(pool);
     if (normalized) {
       if (snapshotState) {
         normalized.securityEvents = [...(snapshotState.securityEvents ?? [])];
@@ -509,12 +485,6 @@ export class TenantStore {
         await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
           TENANT_SNAPSHOT_LOCK_KEY,
         ]);
-        await client.query(
-          "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-        );
-        await client.query(
-          "ALTER TABLE tenant_state_snapshots ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0",
-        );
         const existing = await client.query(
           "SELECT version FROM tenant_state_snapshots WHERE scope = 'singleton' FOR UPDATE",
         );

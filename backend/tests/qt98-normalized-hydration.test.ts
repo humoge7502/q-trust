@@ -6,6 +6,7 @@ import {
   hydrateNormalizedState,
   syncNormalizedState,
 } from "../src/services/tenant-normalized-store.js";
+import { TenantStore } from "../src/services/tenant-store.js";
 import type {
   TenantPersistenceClient,
   TenantPersistencePool,
@@ -349,8 +350,12 @@ describe("QT-98 normalized hydration tenant isolation", () => {
         }
         return result([]);
       });
-      expect(await syncNormalizedState(client, emptyState())).toBe(false);
-      expect(await hydrateNormalizedState(poolFor(client))).toBeNull();
+      await expect(syncNormalizedState(client, emptyState())).rejects.toThrow(
+        /non-superuser database role without BYPASSRLS/i,
+      );
+      await expect(hydrateNormalizedState(poolFor(client))).rejects.toThrow(
+        /non-superuser database role without BYPASSRLS/i,
+      );
     }
   });
 
@@ -370,9 +375,65 @@ describe("QT-98 normalized hydration tenant isolation", () => {
         }
         return result([]);
       });
-      expect(await syncNormalizedState(client, emptyState())).toBe(false);
-      expect(await hydrateNormalizedState(poolFor(client))).toBeNull();
+      await expect(syncNormalizedState(client, emptyState())).rejects.toThrow(
+        /must not own it and RLS\/FORCE RLS must be enabled/i,
+      );
+      await expect(hydrateNormalizedState(poolFor(client))).rejects.toThrow(
+        /must not own it and RLS\/FORCE RLS must be enabled/i,
+      );
     }
+  });
+
+  it("does not fall back to the global snapshot when normalized hydration rejects an unsafe role", async () => {
+    const snapshot = twoOrgState();
+    const client = new RecordingClient((sql) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (sql.includes("SELECT state, version FROM tenant_state_snapshots")) {
+        return result([{ state: snapshot, version: 3 }]);
+      }
+      if (/FROM pg_roles/.test(sql)) {
+        return result([{ rolsuper: true, rolbypassrls: false }]);
+      }
+      return result([]);
+    });
+    const store = new TenantStore({ pool: poolFor(client) });
+    await expect(store.hydrateFromPostgres()).rejects.toThrow(
+      /non-superuser database role without BYPASSRLS/i,
+    );
+    expect(store.exportState().orgs).toEqual([]);
+    expect(client.calls.some((call) => /CREATE TABLE|ALTER TABLE/i.test(call.sql))).toBe(
+      false,
+    );
+  });
+
+  it("removes runtime snapshot DDL and rolls back flush when normalized sync is unsafe", async () => {
+    const client = new RecordingClient((sql) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (sql.includes("SELECT version FROM tenant_state_snapshots")) {
+        return result([{ version: 0 }]);
+      }
+      if (sql.includes("UPDATE tenant_state_snapshots SET state")) {
+        return result([{ version: 1 }]);
+      }
+      if (/FROM pg_roles/.test(sql)) {
+        return result([{ rolsuper: true, rolbypassrls: false }]);
+      }
+      return result([]);
+    });
+    const store = new TenantStore({ pool: poolFor(client) });
+    store.createOrganization("Unsafe fallback org");
+    await expect(store.flush()).rejects.toThrow(
+      /non-superuser database role without BYPASSRLS/i,
+    );
+    expect(
+      client.calls.some((call) =>
+        /CREATE TABLE IF NOT EXISTS tenant_state_snapshots|ALTER TABLE tenant_state_snapshots/i.test(
+          call.sql,
+        ),
+      ),
+    ).toBe(false);
+    expect(client.calls.some((call) => /^COMMIT$/i.test(call.sql.trim()))).toBe(false);
+    expect(client.calls.some((call) => /^ROLLBACK$/i.test(call.sql.trim()))).toBe(true);
   });
 });
 
@@ -423,7 +484,9 @@ describe.skipIf(!PG_TEST_URL)("QT-98 two-org Postgres isolation with restricted 
       } finally {
         client.release();
       }
-      expect(await hydrateNormalizedState(admin)).toBeNull();
+      await expect(hydrateNormalizedState(admin)).rejects.toThrow(
+        /non-superuser database role without BYPASSRLS/i,
+      );
 
       const restored = await hydrateNormalizedState(restricted);
       expect(restored).not.toBeNull();
@@ -468,4 +531,73 @@ describe.skipIf(!PG_TEST_URL)("QT-98 two-org Postgres isolation with restricted 
       await bootstrap.end();
     }
   });
+
+  it("upgrades a pre-existing snapshot table and grants the restricted role DML only", async () => {
+    const pg = await import("pg");
+    const schema = `qt98_upgrade_${process.pid}_${Date.now()}`;
+    const role = `qt98_upgrade_app_${process.pid}_${Date.now()}`;
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await bootstrap.query(`CREATE SCHEMA ${schema}`);
+    const admin = new pg.default.Pool({
+      connectionString: PG_TEST_URL,
+      options: `-c search_path=${schema}`,
+    });
+    let restricted: import("pg").Pool | null = null;
+    try {
+      for (const file of [
+        "002_enterprise_saas.sql",
+        "003_enterprise_auth.sql",
+        "004_enterprise_roles_expansion.sql",
+      ]) {
+        await admin.query(readFileSync(path.join(MIGRATION_DIR, file), "utf8"));
+      }
+      // Pre-005 volume: the snapshot table exists without the version column.
+      await admin.query(
+        "CREATE TABLE tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, " +
+          "updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+      );
+      await admin.query(
+        "INSERT INTO tenant_state_snapshots (scope, state) VALUES ('singleton', '{}'::jsonb)",
+      );
+      await admin.query(
+        readFileSync(path.join(MIGRATION_DIR, "005_tenant_state_snapshots.sql"), "utf8"),
+      );
+
+      await admin.query(
+        `CREATE ROLE ${role} LOGIN PASSWORD '${ROLE_PASSWORD}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`,
+      );
+      await admin.query(`REVOKE CREATE ON SCHEMA ${schema} FROM PUBLIC`);
+      await admin.query(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
+      await admin.query(
+        `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${schema} TO ${role}`,
+      );
+      await admin.query(
+        `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${schema} TO ${role}`,
+      );
+
+      const url = new URL(PG_TEST_URL);
+      url.username = role;
+      url.password = ROLE_PASSWORD;
+      restricted = new pg.default.Pool({
+        connectionString: url.toString(),
+        options: `-c search_path=${schema}`,
+      });
+      const updated = await restricted.query(
+        "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1 " +
+          "WHERE scope = 'singleton' RETURNING version, state",
+        [JSON.stringify({ upgraded: true })],
+      );
+      expect(Number(updated.rows[0].version)).toBe(1);
+      expect(updated.rows[0].state).toEqual({ upgraded: true });
+      await expect(
+        restricted.query("CREATE TABLE should_not_be_allowed (id INTEGER)"),
+      ).rejects.toThrow(/permission denied/i);
+    } finally {
+      if (restricted) await restricted.end();
+      await admin.end();
+      await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await bootstrap.query(`DROP ROLE IF EXISTS ${role}`);
+      await bootstrap.end();
+    }
+  }, 180_000);
 });
