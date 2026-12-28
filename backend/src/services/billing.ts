@@ -1,4 +1,4 @@
-﻿import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   currentPeriodKey,
   tenantStore,
@@ -18,7 +18,7 @@ import {
 } from "./shared-redis.js";
 
 /**
- * Stage 6 â€” SaaS Commercialization Service.
+ * Stage 6 — SaaS Commercialization Service.
  *
  * Implements:
  *  - Plan catalog & feature entitlements (Free, Pro, Enterprise)
@@ -69,7 +69,7 @@ export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
       "Tamper-evident audit log",
     ],
     purchasable: true,
-    purchaseNote: "Free tier â€” self-serve onboarding available immediately.",
+    purchaseNote: "Free tier — self-serve onboarding available immediately.",
   },
   pro: {
     tier: "pro",
@@ -89,11 +89,11 @@ export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
       "CodeBERTa v4 AI vulnerability classification & code-level migration assist (ML-alone ~0.9047 F1)",
       "Role-Based Access Control (Owner, Admin, Security Engineer, Analyst, Auditor, Viewer)",
       "Per-tenant KMS key ring with Hybrid Ed25519 + ML-DSA-65 (FIPS 204) attestation signing",
-      "Readiness & gap-analysis dashboards (NIST IR 8547, CNSA 2.0, NIST SP 800-131A, DORA heuristic mapping â€” not a legal compliance determination)",
+      "Readiness & gap-analysis dashboards (NIST IR 8547, CNSA 2.0, NIST SP 800-131A, DORA heuristic mapping — not a legal compliance determination)",
     ],
     purchasable: false,
     purchaseNote:
-      "Indicative price only â€” not purchasable. The published commercial offer is the assurance-led model on /pricing; paid subscription activation requires an owner-approved pricing decision and configured payment provider.",
+      "Indicative price only — not purchasable. The published commercial offer is the assurance-led model on /pricing; paid subscription activation requires an owner-approved pricing decision and configured payment provider.",
   },
   enterprise: {
     tier: "enterprise",
@@ -117,7 +117,7 @@ export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
     ],
     purchasable: false,
     purchaseNote:
-      "Indicative price only â€” not purchasable. The published commercial offer is the assurance-led model on /pricing; paid subscription activation requires an owner-approved pricing decision and configured payment provider.",
+      "Indicative price only — not purchasable. The published commercial offer is the assurance-led model on /pricing; paid subscription activation requires an owner-approved pricing decision and configured payment provider.",
   },
 };
 
@@ -562,7 +562,7 @@ export function verifyBillingWebhookSignature(rawPayload: string, signatureHeade
 }
 
 /**
- * F-12: verify a Stripe-Signature header (`t=<unix>,v1=<hex>[,v1=â€¦]`) against
+ * F-12: verify a Stripe-Signature header (`t=<unix>,v1=<hex>[,v1=…]`) against
  * the exact raw payload. Rejects stale timestamps and unknown schemes.
  */
 export function verifyStripeWebhookSignature(
