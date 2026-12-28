@@ -141,6 +141,16 @@ export interface SubscriptionRecord {
   updatedAt: string;
 }
 
+export type BillingWebhookProvider = "stripe" | "internal";
+
+export interface BillingWebhookInboxRecord {
+  eventKey: string;
+  provider: BillingWebhookProvider;
+  eventType: string;
+  orgId: string | null;
+  processedAt: string;
+}
+
 export interface UsageRecord {
   id: string;
   orgId: string;
@@ -186,6 +196,19 @@ export class TenantPersistenceConflictError extends Error {
         "Another writer persisted newer state; rehydrate before retrying.",
     );
     this.name = "TenantPersistenceConflictError";
+  }
+}
+
+/**
+ * QT-100: a billing webhook event id was already committed by another writer.
+ * Raised inside the persistence transaction so the in-memory subscription
+ * transition is rolled back instead of being applied twice.
+ */
+export class BillingWebhookDuplicateError extends Error {
+  readonly code = "BILLING_WEBHOOK_DUPLICATE";
+  constructor(readonly eventKeys: string[]) {
+    super(`Billing webhook event already processed: ${eventKeys.join(", ")}`);
+    this.name = "BillingWebhookDuplicateError";
   }
 }
 
@@ -298,6 +321,8 @@ export class TenantStore {
   private subscriptionsByOrg = new Map<string, SubscriptionRecord>();
   private usageRecords: UsageRecord[] = [];
   private refreshTokens = new Map<string, RefreshTokenRecord>();
+  private processedBillingWebhookEvents = new Map<string, BillingWebhookInboxRecord>();
+  private pendingBillingWebhookEvents = new Map<string, BillingWebhookInboxRecord>();
   private securityEvents: Array<{
     id: string;
     orgId: string;
@@ -319,6 +344,8 @@ export class TenantStore {
     this.subscriptionsByOrg.clear();
     this.usageRecords = [];
     this.refreshTokens.clear();
+    this.processedBillingWebhookEvents.clear();
+    this.pendingBillingWebhookEvents.clear();
     this.securityEvents = [];
     this.lastPersistedHash = "";
     this.persistedVersion = 0;
@@ -477,7 +504,10 @@ export class TenantStore {
    */
   async flush(): Promise<void> {
     const pool = this.persistencePool();
-    if (!pool) return;
+    if (!pool) {
+      this.commitPendingBillingWebhookEvents();
+      return;
+    }
     if (this.flushInFlight) {
       try {
         await this.flushInFlight;
@@ -485,13 +515,16 @@ export class TenantStore {
         // fall through and retry with current state
       }
     }
-    const json = JSON.stringify(this.exportState());
+    const state = this.exportState();
+    const json = JSON.stringify(state);
     // Change-detection digest of the persisted state snapshot — not a password
     // hash (API key digests inside the snapshot are HMAC-SHA256 of 256-bit
     // random secrets).
     // codeql[js/insufficient-password-hash]
     const hash = createHash("sha256").update(json).digest("hex");
-    if (hash === this.lastPersistedHash) return;
+    const stateChanged = hash !== this.lastPersistedHash;
+    const pendingBatch = new Map(this.pendingBillingWebhookEvents);
+    if (!stateChanged && pendingBatch.size === 0) return;
     this.flushInFlight = (async () => {
       const client = await pool.connect();
       try {
@@ -512,25 +545,68 @@ export class TenantStore {
         if (actualVersion !== this.persistedVersion) {
           throw new TenantPersistenceConflictError(this.persistedVersion, actualVersion);
         }
-        const next = existing.rowCount
-          ? await client.query(
-              "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1, updated_at = now() " +
-                "WHERE scope = 'singleton' RETURNING version",
-              [json],
-            )
-          : await client.query(
-              "INSERT INTO tenant_state_snapshots (scope, state, version, updated_at) " +
-                "VALUES ('singleton', $1::jsonb, 1, now()) RETURNING version",
-              [json],
+        if (pendingBatch.size > 0) {
+          const conflicts: string[] = [];
+          for (const event of pendingBatch.values()) {
+            const inserted = await client.query(
+              "INSERT INTO billing_webhook_events " +
+                "(event_key, provider, event_type, org_id, processed_at) " +
+                "VALUES ($1, $2, $3, $4, $5::timestamptz) " +
+                "ON CONFLICT (event_key) DO NOTHING RETURNING event_key",
+              [
+                event.eventKey,
+                event.provider,
+                event.eventType,
+                event.orgId,
+                event.processedAt,
+              ],
             );
-        // F-06: keep normalized RLS tables consistent in the same transaction.
-        await syncNormalizedState(
-          client as unknown as TenantPersistenceClient,
-          this.exportState(),
-        );
+            if (!inserted.rowCount) conflicts.push(event.eventKey);
+          }
+          if (conflicts.length > 0) {
+            for (const key of conflicts) this.pendingBillingWebhookEvents.delete(key);
+            throw new BillingWebhookDuplicateError(conflicts);
+          }
+          await client.query(
+            "DELETE FROM billing_webhook_events WHERE processed_at < now() - interval '30 days'",
+          );
+          await client.query(
+            "DELETE FROM billing_webhook_events WHERE event_key IN (" +
+              "SELECT event_key FROM billing_webhook_events " +
+              "ORDER BY processed_at DESC, event_key DESC OFFSET 100000)",
+          );
+        }
+        let snapshotVersion = this.persistedVersion;
+        if (stateChanged) {
+          const next = existing.rowCount
+            ? await client.query(
+                "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1, updated_at = now() " +
+                  "WHERE scope = 'singleton' RETURNING version",
+                [json],
+              )
+            : await client.query(
+                "INSERT INTO tenant_state_snapshots (scope, state, version, updated_at) " +
+                  "VALUES ('singleton', $1::jsonb, 1, now()) RETURNING version",
+                [json],
+              );
+          snapshotVersion = Number(next.rows[0]?.version ?? this.persistedVersion + 1);
+          // F-06: keep normalized RLS tables consistent in the same transaction.
+          await syncNormalizedState(
+            client as unknown as TenantPersistenceClient,
+            state,
+          );
+        }
         await client.query("COMMIT");
-        this.persistedVersion = Number(next.rows[0]?.version ?? this.persistedVersion + 1);
-        this.lastPersistedHash = hash;
+        if (stateChanged) {
+          this.persistedVersion = snapshotVersion;
+          this.lastPersistedHash = hash;
+        }
+        for (const event of pendingBatch.values()) {
+          if (this.pendingBillingWebhookEvents.get(event.eventKey) === event) {
+            this.pendingBillingWebhookEvents.delete(event.eventKey);
+          }
+          this.rememberProcessedBillingWebhookEvent(event);
+        }
       } catch (err) {
         try {
           await client.query("ROLLBACK");
@@ -1019,6 +1095,74 @@ export class TenantStore {
 
   getSubscription(orgId: string): SubscriptionRecord | null {
     return this.subscriptionsByOrg.get(orgId) ?? null;
+  }
+
+  /** QT-100: an event whose transition is in memory but not yet committed. */
+  getPendingBillingWebhookEvent(eventKey: string): BillingWebhookInboxRecord | null {
+    return this.pendingBillingWebhookEvents.get(eventKey) ?? null;
+  }
+
+  /**
+   * QT-100: look up a previously committed provider event. The database is
+   * authoritative across replicas/restarts; the in-memory map is a cache.
+   */
+  async findProcessedBillingWebhookEvent(
+    eventKey: string,
+  ): Promise<BillingWebhookInboxRecord | null> {
+    const cached = this.processedBillingWebhookEvents.get(eventKey);
+    if (cached) return cached;
+    const pool = this.persistencePool();
+    if (!pool) return null;
+    const res = await pool.query(
+      "SELECT event_key, provider, event_type, org_id, processed_at " +
+        "FROM billing_webhook_events WHERE event_key = $1",
+      [eventKey],
+    );
+    if (!res.rowCount) return null;
+    const row = res.rows[0];
+    const rawProcessedAt = row.processed_at;
+    const parsed = rawProcessedAt instanceof Date
+      ? rawProcessedAt
+      : new Date(String(rawProcessedAt));
+    const record: BillingWebhookInboxRecord = {
+      eventKey: String(row.event_key),
+      provider: row.provider === "stripe" ? "stripe" : "internal",
+      eventType: String(row.event_type),
+      orgId: typeof row.org_id === "string" ? row.org_id : null,
+      processedAt: Number.isNaN(parsed.getTime())
+        ? new Date(0).toISOString()
+        : parsed.toISOString(),
+    };
+    this.rememberProcessedBillingWebhookEvent(record);
+    return record;
+  }
+
+  /** QT-100: record a transition that must commit atomically on next flush. */
+  queueBillingWebhookEvent(record: BillingWebhookInboxRecord): void {
+    if (this.processedBillingWebhookEvents.has(record.eventKey)) return;
+    this.pendingBillingWebhookEvents.set(record.eventKey, record);
+  }
+
+  private rememberProcessedBillingWebhookEvent(record: BillingWebhookInboxRecord): void {
+    this.processedBillingWebhookEvents.set(record.eventKey, record);
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    for (const [key, entry] of this.processedBillingWebhookEvents) {
+      if (new Date(entry.processedAt).getTime() <= cutoff) {
+        this.processedBillingWebhookEvents.delete(key);
+      }
+    }
+    while (this.processedBillingWebhookEvents.size > 50000) {
+      const oldest = this.processedBillingWebhookEvents.keys().next().value;
+      if (oldest === undefined) break;
+      this.processedBillingWebhookEvents.delete(oldest);
+    }
+  }
+
+  private commitPendingBillingWebhookEvents(): void {
+    for (const event of this.pendingBillingWebhookEvents.values()) {
+      this.rememberProcessedBillingWebhookEvent(event);
+    }
+    this.pendingBillingWebhookEvents.clear();
   }
 
   /** F-12: map a payment-provider customer id back to its organisation. */
