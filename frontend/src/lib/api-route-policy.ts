@@ -25,8 +25,8 @@
  *  - `public-read`     GET-only, safe to expose to anonymous browsers. The
  *                      proxy attaches the server-side key when configured.
  *  - `public-compute`  Stateless, filesystem-free compute every visitor may
- *                      use without an account: scoring, evaluation, and
- *                      verification. The backend leaves these open (no
+ *                      use without an account: scoring, verification and
+ *                      stateless analysis. The backend leaves these open (no
  *                      `requireApiKey`), so the server key the proxy attaches
  *                      is inert — it grants nothing the route does not
  *                      already allow anonymously. Every public-compute route
@@ -136,8 +136,6 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   // it with requireApiKey, and invariant #1 forbids public-* on gated routes.
   { prefix: "/v1/risk/score", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/risk/summary", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/compliance/evaluate", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/compliance/full-report", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/credentials/verify", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/evidence/verify", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/certify/verify", methods: POST, routeClass: "public-compute" },
@@ -146,16 +144,12 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/roadmap/generate", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/passport", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/pqc/verify", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/advise", methods: POST, routeClass: "public-compute" },
-  // Stage 1 Core Engine + backend-open Stage 2 AI helpers (no requireApiKey).
-  // NOTE: `/v1/scan/dependencies` POST and `/v1/ai/codebert/classify`,
-  // `/v1/ai/dependencies/analyze` ARE `requireApiKey`-gated on the backend, so
-  // they are `operator` (below). Only genuinely backend-open routes stay here —
-  // invariant #1 forbids a `public-*` class on any requireApiKey route.
+  // Stage 1 Core Engine and dependency-discovery reads stay backend-open.
+  // All `/v1/ai/*` compute routes are `requireApiKey`-gated on the backend,
+  // so they are `operator` (below); invariant #1 forbids a `public-*` class on
+  // any requireApiKey route.
   { prefix: "/v1/scan/dependencies/ecosystems", methods: GET, routeClass: "public-read" },
   { prefix: "/v1/engine/", methods: GET_POST, routeClass: "public-compute" },
-  { prefix: "/v1/ai/recommendations", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/ai/migrate/assist", methods: POST, routeClass: "public-compute" },
   // Enterprise & billing endpoints enforce their own Bearer JWT + RBAC (or
   // signed billing webhook) on the backend. They are `tenant` class so the
   // proxy forwards Authorization and never lends the server admin key.
@@ -186,6 +180,9 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/plan/objective", methods: POST, routeClass: "operator" },
   { prefix: "/v1/gpu/", methods: GET_POST, routeClass: "operator" },
   { prefix: "/v1/assurance/report", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/compliance/evaluate", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/compliance/full-report", methods: POST, routeClass: "operator" },
+  { prefix: "/v1/advise", methods: POST, routeClass: "operator" },
   { prefix: "/v1/relay/", methods: POST, routeClass: "operator" },
   { prefix: "/v1/write/", methods: POST, routeClass: "operator" },
   { prefix: "/v1/webhooks/", methods: GET_POST, routeClass: "operator" },
