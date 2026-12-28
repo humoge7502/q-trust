@@ -87,6 +87,7 @@ export async function syncNormalizedState(
     "last_provider_event_at",
   );
   const checkoutIntentsTable = await tableExists(client, "billing_checkout_intents");
+  const billingWebhookEventsTable = await tableExists(client, "billing_webhook_events");
 
   // Base tables (no RLS): upsert current owners first so scoped FKs resolve.
   for (const org of state.orgs ?? []) {
@@ -348,6 +349,32 @@ export async function syncNormalizedState(
       }
     }
 
+    if (billingWebhookEventsTable) {
+      const webhookEvents = Object.values(state.billingWebhookEvents ?? {}).filter(
+        (event) => event.orgId === orgId,
+      );
+      await client.query(
+        "DELETE FROM billing_webhook_events WHERE org_id = $1 AND NOT (event_key = ANY($2::text[]))",
+        [orgId, webhookEvents.map((event) => event.key)],
+      );
+      for (const event of webhookEvents) {
+        await client.query(
+          "INSERT INTO billing_webhook_events (event_key, provider, event_type, org_id, received_at, " +
+            "processed_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (event_key) DO UPDATE SET " +
+            "provider = EXCLUDED.provider, event_type = EXCLUDED.event_type, org_id = EXCLUDED.org_id, " +
+            "received_at = EXCLUDED.received_at, processed_at = EXCLUDED.processed_at",
+          [
+            event.key,
+            event.provider,
+            event.eventType,
+            event.orgId,
+            event.receivedAt,
+            event.processedAt,
+          ],
+        );
+      }
+    }
+
     if (refreshTokensTable) {
       const tokens = (state.refreshTokens ?? []).filter((t) => t.orgId === orgId);
       await deleteStale(client, "enterprise_refresh_tokens", orgId, tokens.map((t) => t.id));
@@ -456,6 +483,7 @@ export async function hydrateNormalizedState(
   const billingCheckoutIntentsByOrg: NonNullable<
     TenantStoreSnapshot["billingCheckoutIntentsByOrg"]
   > = {};
+  const billingWebhookEvents: NonNullable<TenantStoreSnapshot["billingWebhookEvents"]> = {};
   const refreshTokens: NonNullable<TenantStoreSnapshot["refreshTokens"]> = [];
   const refreshTokensTable = await tableExists(pool, "enterprise_refresh_tokens");
   const subscriptionsHaveProviderEventAt = await columnExists(
@@ -464,6 +492,7 @@ export async function hydrateNormalizedState(
     "last_provider_event_at",
   );
   const checkoutIntentsTable = await tableExists(pool, "billing_checkout_intents");
+  const billingWebhookEventsTable = await tableExists(pool, "billing_webhook_events");
 
   for (const org of orgs) {
     const client = await pool.connect();
@@ -598,6 +627,23 @@ export async function hydrateNormalizedState(
           };
         }
       }
+      if (billingWebhookEventsTable) {
+        const webhookEvents = await client.query(
+          "SELECT event_key, provider, event_type, org_id, received_at, processed_at " +
+            "FROM billing_webhook_events WHERE org_id = $1",
+          [org.id],
+        );
+        for (const r of webhookEvents.rows) {
+          billingWebhookEvents[String(r.event_key)] = {
+            key: String(r.event_key),
+            provider: r.provider === "stripe" ? "stripe" : "internal",
+            eventType: String(r.event_type),
+            orgId: String(r.org_id),
+            receivedAt: new Date(String(r.received_at)).toISOString(),
+            processedAt: new Date(String(r.processed_at)).toISOString(),
+          };
+        }
+      }
       const u = await client.query(
         "SELECT id, org_id, metric, quantity, period_ym, created_at FROM usage_records ORDER BY created_at",
       );
@@ -654,6 +700,7 @@ export async function hydrateNormalizedState(
     auditLogsByOrg,
     subscriptionsByOrg,
     billingCheckoutIntentsByOrg,
+    billingWebhookEvents,
     usageRecords,
     refreshTokens,
     securityEvents: [],

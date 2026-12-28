@@ -5,8 +5,8 @@ import { trackAnalytics } from "../services/analytics.js";
 import { requireEnterpriseAuth, requirePermission } from "../middleware/rbac.js";
 import {
   PLAN_CATALOG,
+  acquireBillingWebhookProcessingLock,
   billingProviderConfigured,
-  consumeBillingWebhookReplayProtection,
   createBillingCheckout,
   createProviderCheckoutSession,
   generateEnterpriseReport,
@@ -249,24 +249,67 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
           typeof event.id === "string" && event.id.length > 0
             ? `stripe:${event.id}`
             : `stripe-sig:${stripeSig}`;
-        if (!(await consumeBillingWebhookReplayProtection(replayKey))) {
-          return reply.code(409).send({
-            error: "Duplicate billing webhook (replay detected)",
-            code: "billing_webhook_replayed",
+        const processed = await tenantStore.findBillingWebhookEvent(replayKey);
+        if (processed) {
+          const subscription = tenantStore.getSubscription(processed.orgId);
+          return reply.code(200).send({
+            received: true,
+            duplicate: true,
+            ...(subscription ? { subscription } : {}),
           });
         }
-        const result = processStripeBillingEvent(event);
-        if (!result.handled) {
-          return reply.code(200).send({ received: true, ignored: true });
+        const releaseLock = await acquireBillingWebhookProcessingLock(replayKey);
+        if (!releaseLock) {
+          const raced = await tenantStore.findBillingWebhookEvent(replayKey);
+          if (raced) {
+            const subscription = tenantStore.getSubscription(raced.orgId);
+            return reply.code(200).send({
+              received: true,
+              duplicate: true,
+              ...(subscription ? { subscription } : {}),
+            });
+          }
+          return reply.code(409).send({
+            error: "Billing webhook is already being processed",
+            code: "billing_webhook_in_progress",
+          });
         }
-        if (!result.subscription) {
-          return reply.code(404).send({ error: "Organization subscription not found" });
+        try {
+          const receivedAt = new Date().toISOString();
+          const result = processStripeBillingEvent(event);
+          if (!result.handled) {
+            return reply.code(200).send({ received: true, ignored: true });
+          }
+          if (!result.subscription || !result.orgId) {
+            return reply.code(404).send({ error: "Organization subscription not found" });
+          }
+          tenantStore.recordBillingWebhookEvent({
+            key: replayKey,
+            provider: "stripe",
+            eventType: event.type ?? "unknown",
+            orgId: result.orgId,
+            receivedAt,
+            processedAt: new Date().toISOString(),
+          });
+          try {
+            // One snapshot transaction persists the subscription transition and
+            // the processed-event inbox atomically before acknowledging.
+            await tenantStore.flush();
+          } catch {
+            tenantStore.removeBillingWebhookEvent(replayKey);
+            return reply.code(503).send({
+              error: "Billing webhook could not be persisted; retry safely",
+              code: "billing_webhook_persist_failed",
+            });
+          }
+          trackAnalytics(request.log, "subscription_activated", {
+            plan_tier: result.subscription.planTier,
+            billing_cycle: result.subscription.billingCycle,
+          });
+          return reply.code(200).send({ received: true, subscription: result.subscription });
+        } finally {
+          await releaseLock();
         }
-        trackAnalytics(request.log, "subscription_activated", {
-          plan_tier: result.subscription.planTier,
-          billing_cycle: result.subscription.billingCycle,
-        });
-        return reply.code(200).send({ received: true, subscription: result.subscription });
       }
 
       const sig = request.headers["x-qtrust-billing-signature"];
@@ -310,23 +353,66 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         typeof eventId === "string" && eventId.trim() !== ""
           ? `id:${eventId.trim()}`
           : `sig:${signatureKey}`;
-      if (!(await consumeBillingWebhookReplayProtection(replayKey))) {
-        return reply.code(409).send({
-          error: "Duplicate billing webhook (replay detected)",
-          code: "billing_webhook_replayed",
+      const processed = await tenantStore.findBillingWebhookEvent(replayKey);
+      if (processed) {
+        const subscription = tenantStore.getSubscription(processed.orgId);
+        return reply.code(200).send({
+          received: true,
+          duplicate: true,
+          ...(subscription ? { subscription } : {}),
         });
       }
-      const updated = processBillingWebhookEvent(
-        internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
-      );
-      if (!updated) {
-        return reply.code(404).send({ error: "Organization subscription not found" });
+      const releaseLock = await acquireBillingWebhookProcessingLock(replayKey);
+      if (!releaseLock) {
+        const raced = await tenantStore.findBillingWebhookEvent(replayKey);
+        if (raced) {
+          const subscription = tenantStore.getSubscription(raced.orgId);
+          return reply.code(200).send({
+            received: true,
+            duplicate: true,
+            ...(subscription ? { subscription } : {}),
+          });
+        }
+        return reply.code(409).send({
+          error: "Billing webhook is already being processed",
+          code: "billing_webhook_in_progress",
+        });
       }
-      trackAnalytics(request.log, "subscription_activated", {
-        plan_tier: updated.planTier,
-        billing_cycle: updated.billingCycle,
-      });
-      return reply.code(200).send({ received: true, subscription: updated });
+      try {
+        const receivedAt = new Date().toISOString();
+        const updated = processBillingWebhookEvent(
+          internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
+        );
+        if (!updated) {
+          return reply.code(404).send({ error: "Organization subscription not found" });
+        }
+        tenantStore.recordBillingWebhookEvent({
+          key: replayKey,
+          provider: "internal",
+          eventType: internalEvent.type,
+          orgId: internalEvent.orgId,
+          receivedAt,
+          processedAt: new Date().toISOString(),
+        });
+        try {
+          // One snapshot transaction persists the subscription transition and
+          // the processed-event inbox atomically before acknowledging.
+          await tenantStore.flush();
+        } catch {
+          tenantStore.removeBillingWebhookEvent(replayKey);
+          return reply.code(503).send({
+            error: "Billing webhook could not be persisted; retry safely",
+            code: "billing_webhook_persist_failed",
+          });
+        }
+        trackAnalytics(request.log, "subscription_activated", {
+          plan_tier: updated.planTier,
+          billing_cycle: updated.billingCycle,
+        });
+        return reply.code(200).send({ received: true, subscription: updated });
+      } finally {
+        await releaseLock();
+      }
     },
   );
 

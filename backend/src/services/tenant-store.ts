@@ -156,6 +156,18 @@ export interface BillingCheckoutIntentRecord {
   updatedAt: string;
 }
 
+export interface BillingWebhookEventRecord {
+  key: string;
+  provider: "stripe" | "internal";
+  eventType: string;
+  orgId: string;
+  receivedAt: string;
+  processedAt: string;
+}
+
+const BILLING_WEBHOOK_EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_BILLING_WEBHOOK_EVENTS = 10_000;
+
 export interface UsageRecord {
   id: string;
   orgId: string;
@@ -290,6 +302,8 @@ export interface TenantStoreSnapshot {
   subscriptionsByOrg: Record<string, SubscriptionRecord>;
   /** Optional so snapshots written before checkout intents still load. */
   billingCheckoutIntentsByOrg?: Record<string, BillingCheckoutIntentRecord>;
+  /** Optional durable processed-event inbox for billing webhooks. */
+  billingWebhookEvents?: Record<string, BillingWebhookEventRecord>;
   usageRecords: UsageRecord[];
   /** CTO-J: optional so snapshots written before refresh tokens still load. */
   refreshTokens?: RefreshTokenRecord[];
@@ -314,6 +328,7 @@ export class TenantStore {
   private auditLogsByOrg = new Map<string, EnterpriseAuditLogRecord[]>();
   private subscriptionsByOrg = new Map<string, SubscriptionRecord>();
   private billingCheckoutIntentsByOrg = new Map<string, BillingCheckoutIntentRecord>();
+  private billingWebhookEvents = new Map<string, BillingWebhookEventRecord>();
   private usageRecords: UsageRecord[] = [];
   private refreshTokens = new Map<string, RefreshTokenRecord>();
   private securityEvents: Array<{
@@ -336,6 +351,7 @@ export class TenantStore {
     this.auditLogsByOrg.clear();
     this.subscriptionsByOrg.clear();
     this.billingCheckoutIntentsByOrg.clear();
+    this.billingWebhookEvents.clear();
     this.usageRecords = [];
     this.refreshTokens.clear();
     this.securityEvents = [];
@@ -373,6 +389,9 @@ export class TenantStore {
       ...(this.billingCheckoutIntentsByOrg.size > 0
         ? { billingCheckoutIntentsByOrg: Object.fromEntries(this.billingCheckoutIntentsByOrg) }
         : {}),
+      ...(this.billingWebhookEvents.size > 0
+        ? { billingWebhookEvents: Object.fromEntries(this.billingWebhookEvents) }
+        : {}),
       usageRecords: [...this.usageRecords],
       refreshTokens: Array.from(this.refreshTokens.values()),
       securityEvents: [...this.securityEvents],
@@ -400,6 +419,9 @@ export class TenantStore {
     }
     for (const [orgId, intent] of Object.entries(state.billingCheckoutIntentsByOrg ?? {})) {
       this.billingCheckoutIntentsByOrg.set(orgId, intent);
+    }
+    for (const [key, event] of Object.entries(state.billingWebhookEvents ?? {})) {
+      this.billingWebhookEvents.set(key, event);
     }
     this.usageRecords = [...(state.usageRecords ?? [])];
     for (const t of state.refreshTokens ?? []) this.refreshTokens.set(t.id, t);
@@ -1090,6 +1112,70 @@ export class TenantStore {
   /** Clear a pending checkout once its paid subscription is confirmed. */
   completeBillingCheckoutIntent(orgId: string): boolean {
     return this.billingCheckoutIntentsByOrg.delete(orgId);
+  }
+
+  private pruneBillingWebhookEvents(nowMs: number = Date.now()): void {
+    const cutoff = nowMs - BILLING_WEBHOOK_EVENT_RETENTION_MS;
+    for (const [key, event] of this.billingWebhookEvents) {
+      const processedMs = Date.parse(event.processedAt);
+      if (!Number.isFinite(processedMs) || processedMs < cutoff) {
+        this.billingWebhookEvents.delete(key);
+      }
+    }
+    while (this.billingWebhookEvents.size >= MAX_BILLING_WEBHOOK_EVENTS) {
+      const oldest = this.billingWebhookEvents.keys().next().value;
+      if (oldest === undefined) break;
+      this.billingWebhookEvents.delete(oldest);
+    }
+  }
+
+  getBillingWebhookEvent(key: string): BillingWebhookEventRecord | null {
+    return this.billingWebhookEvents.get(key) ?? null;
+  }
+
+  /**
+   * Cross-replica duplicate check. When Postgres is configured, the normalized
+   * billing_webhook_events table is authoritative even if this replica's
+   * in-memory snapshot predates another replica's processed event.
+   */
+  async findBillingWebhookEvent(key: string): Promise<BillingWebhookEventRecord | null> {
+    const pool = this.persistencePool();
+    if (pool) {
+      try {
+        const res = await pool.query(
+          "SELECT event_key, provider, event_type, org_id, received_at, processed_at " +
+            "FROM billing_webhook_events WHERE event_key = $1",
+          [key],
+        );
+        const row = res.rows[0];
+        if (row) {
+          const record: BillingWebhookEventRecord = {
+            key: String(row.event_key),
+            provider: row.provider === "stripe" ? "stripe" : "internal",
+            eventType: String(row.event_type),
+            orgId: String(row.org_id),
+            receivedAt: new Date(String(row.received_at)).toISOString(),
+            processedAt: new Date(String(row.processed_at)).toISOString(),
+          };
+          this.billingWebhookEvents.set(key, record);
+          return record;
+        }
+      } catch {
+        // Missing normalized table or an unavailable DB: fall through to the
+        // local snapshot; the write path still fails closed on flush failure.
+      }
+    }
+    return this.billingWebhookEvents.get(key) ?? null;
+  }
+
+  recordBillingWebhookEvent(event: BillingWebhookEventRecord): BillingWebhookEventRecord {
+    this.pruneBillingWebhookEvents();
+    this.billingWebhookEvents.set(event.key, event);
+    return event;
+  }
+
+  removeBillingWebhookEvent(key: string): boolean {
+    return this.billingWebhookEvents.delete(key);
   }
 
   /**

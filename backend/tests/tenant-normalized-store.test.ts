@@ -149,6 +149,16 @@ function sampleState(): TenantStoreSnapshot {
         updatedAt: now,
       },
     },
+    billingWebhookEvents: {
+      "stripe:evt_qt100_unit": {
+        key: "stripe:evt_qt100_unit",
+        provider: "stripe",
+        eventType: "checkout.session.completed",
+        orgId: UUID_ORG,
+        receivedAt: now,
+        processedAt: now,
+      },
+    },
     usageRecords: [
       { id: "u1", orgId: UUID_ORG, metric: "scans", quantity: 2, periodKey: "2026-12", recordedAt: now },
     ],
@@ -212,6 +222,8 @@ describe("F-06 normalized RLS persistence", () => {
     expect(byTable("subscriptions")[0].params).toContain("2026-12-21T23:59:00.000Z");
     expect(byTable("billing_checkout_intents")).toHaveLength(1);
     expect(byTable("billing_checkout_intents")[0].params).toContain("cs_qt99_unit");
+    expect(byTable("billing_webhook_events")).toHaveLength(1);
+    expect(byTable("billing_webhook_events")[0].params).toContain("stripe:evt_qt100_unit");
     expect(byTable("usage_records")).toHaveLength(1);
     expect(byTable("enterprise_refresh_tokens")).toHaveLength(1);
 
@@ -346,6 +358,18 @@ describe("F-06 normalized RLS persistence", () => {
           },
         ]);
       }
+      if (/FROM billing_webhook_events/.test(sql)) {
+        return result([
+          {
+            event_key: "stripe:evt_qt100_unit",
+            provider: "stripe",
+            event_type: "checkout.session.completed",
+            org_id: UUID_ORG,
+            received_at: now,
+            processed_at: now,
+          },
+        ]);
+      }
       if (/FROM usage_records/.test(sql)) {
         return result([
           {
@@ -402,6 +426,11 @@ describe("F-06 normalized RLS persistence", () => {
       checkoutSessionId: "cs_qt99_unit",
       targetPlan: "pro",
       providerSessionId: "cs_provider_unit",
+    });
+    expect(state!.billingWebhookEvents?.["stripe:evt_qt100_unit"]).toMatchObject({
+      provider: "stripe",
+      eventType: "checkout.session.completed",
+      orgId: UUID_ORG,
     });
     expect(state!.usageRecords[0]).toMatchObject({ metric: "scans", quantity: 2 });
     expect(state!.refreshTokens?.[0].tokenHash).toBe("token-hash");

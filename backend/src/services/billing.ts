@@ -922,6 +922,67 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
 const billingWebhookReplayCache = new Map<string, number>();
 const BILLING_REPLAY_TTL_MS = 5 * 60 * 1000;
 const BILLING_REPLAY_KEY_PREFIX = "qtrust:billing:webhook:replay:";
+const BILLING_PROCESSING_KEY_PREFIX = "qtrust:billing:webhook:processing:";
+const BILLING_PROCESSING_LOCK_TTL_MS = 60_000;
+const billingWebhookProcessingLocks = new Map<string, { token: string; expiresAt: number }>();
+
+/**
+ * Short-lived in-flight lock. Unlike the legacy replay cache, this is released
+ * as soon as processing finishes (success or failure); durable idempotency is
+ * provided by the tenant-store event inbox after the state transition commits.
+ */
+export async function acquireBillingWebhookProcessingLock(
+  key: string,
+  now: number = Date.now(),
+): Promise<(() => Promise<void>) | null> {
+  const redis = getSharedRedis();
+  if (isSharedRedisReady(redis)) {
+    const token = randomUUID();
+    try {
+      const result = await redis.set(
+        BILLING_PROCESSING_KEY_PREFIX + key,
+        token,
+        "PX",
+        BILLING_PROCESSING_LOCK_TTL_MS,
+        "NX",
+      );
+      if (result !== "OK") return null;
+      return async () => {
+        try {
+          await redis.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            1,
+            BILLING_PROCESSING_KEY_PREFIX + key,
+            token,
+          );
+        } catch {
+          // The lease expires by TTL.
+        }
+      };
+    } catch {
+      if (isProduction()) return null;
+    }
+  } else if (configuredSharedRedisUrl() !== null && isProduction()) {
+    return null;
+  } else if (configuredSharedRedisUrl() === null) {
+    warnProcessLocalFallback("Billing webhook processing lock");
+  }
+
+  for (const [lockKey, entry] of billingWebhookProcessingLocks) {
+    if (entry.expiresAt <= now) billingWebhookProcessingLocks.delete(lockKey);
+  }
+  if (billingWebhookProcessingLocks.has(key)) return null;
+  const token = randomUUID();
+  billingWebhookProcessingLocks.set(key, {
+    token,
+    expiresAt: now + BILLING_PROCESSING_LOCK_TTL_MS,
+  });
+  return async () => {
+    if (billingWebhookProcessingLocks.get(key)?.token === token) {
+      billingWebhookProcessingLocks.delete(key);
+    }
+  };
+}
 
 export async function consumeBillingWebhookReplayProtection(
   key: string,
@@ -960,6 +1021,7 @@ export async function consumeBillingWebhookReplayProtection(
 
 export function resetBillingWebhookReplayCache(): void {
   billingWebhookReplayCache.clear();
+  billingWebhookProcessingLocks.clear();
 }
 
 export function processBillingWebhookEvent(event: {
