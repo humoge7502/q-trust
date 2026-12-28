@@ -15,7 +15,12 @@
 # with `TypeError: Cannot read properties of undefined (reading 'bind')`, which
 # is what failed the CI Frontend Build job. Same Debian release (bookworm), so
 # the apt and venv layers below are unaffected by the bump.
-FROM node:22-bookworm-slim AS base
+#
+# QT-94: pinned by digest so a re-tagged base image cannot silently change the
+# build. To move it, resolve the new digest with
+#   docker buildx imagetools inspect node:22-bookworm-slim
+# and update the tag AND digest together (the tag keeps the intent readable).
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS base
 WORKDIR /app
 
 # Install tini and curl for signal handling and healthchecks.
@@ -48,10 +53,12 @@ FROM base AS runtime
 ENV NODE_ENV=production
 ENV PORT=3001
 
-# python3 runs the cryptographic inspector shelled out to by /v1/scan/* routes;
-# wget is a dependency-free healthcheck fallback alongside curl.
+# python3 runs the cryptographic inspector shelled out to by /v1/scan/* routes.
+# QT-94: wget was only a "healthcheck fallback" and the HEALTHCHECK below uses
+# curl, which is already installed in the base stage — dropping it removes an
+# unused network client from the runtime image.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-pip python3-venv wget \
+    && apt-get install -y --no-install-recommends python3 python3-pip python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the inspector into a dedicated venv so `QTRUST_INSPECTOR_PYTHON`

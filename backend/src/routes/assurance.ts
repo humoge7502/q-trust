@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
+import { enforceUsageQuota } from "../middleware/metering.js";
 import {
   AssuranceInputError,
   MAX_ASSURANCE_FINDINGS,
@@ -16,7 +17,7 @@ const OPS = new Set(["report", "agility", "crqc", "packs"]);
  */
 export async function registerAssuranceRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/assurance/report", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, enforceUsageQuota("reports")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
   }, async (request, reply) => {
     const body = request.body as {
