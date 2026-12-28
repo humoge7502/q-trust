@@ -611,6 +611,13 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     // mismatched anchor fails closed: a DB-level principal can rewrite the tail
     // and recompute the chain, and only an externally witnessed head can tell
     // that apart from an intact one.
+    let anchorMeta: {
+      anchored_through_index: number;
+      anchored_head_hash: string;
+      unanchored_entries: number;
+      fully_anchored: boolean;
+      anchor_freshness: "current" | "unanchored_tail";
+    } | null = null;
     if (anchorConfigured()) {
       let anchor: AnchorHead | null = null;
       try {
@@ -638,17 +645,32 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
         !anchoredEntry ||
         anchor.integrityHash !== anchoredEntry.integrityHash
       ) {
+        let detail: string;
+        if (!localHead) {
+          detail = "The local chain has no entries to verify against the published anchor";
+        } else if (!Number.isSafeInteger(anchor.chainIndex) || anchor.chainIndex < 0) {
+          detail = "The published anchor index is invalid";
+        } else if (anchor.chainIndex > localHead.chainIndex) {
+          detail = "The published anchor is ahead of the local chain";
+        } else if (!anchoredEntry) {
+          detail = "The published anchor index is not retained by the local chain";
+        } else {
+          detail = "The published anchor does not match the local chain at its index";
+        }
         return {
           valid: false,
           reason: "chain_head_mismatch",
-          detail:
-            anchor.chainIndex > localHead.chainIndex
-              ? "The published anchor is ahead of the local chain"
-              : anchoredEntry
-                ? "The published anchor does not match the local chain at its index"
-                : "The published anchor index is not retained by the local chain",
+          detail,
         };
       }
+      const unanchoredEntries = localHead.chainIndex - anchor.chainIndex;
+      anchorMeta = {
+        anchored_through_index: anchor.chainIndex,
+        anchored_head_hash: anchor.integrityHash,
+        unanchored_entries: unanchoredEntries,
+        fully_anchored: unanchoredEntries === 0,
+        anchor_freshness: unanchoredEntries === 0 ? "current" : "unanchored_tail",
+      };
     }
 
     if (known && known.integrityHash !== ledger.integrityHash) {
@@ -666,7 +688,13 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       };
     }
 
-    return { valid: true, expectedHash: recomputed, providedHash: ledger.integrityHash, chainLength: entries.length };
+    return {
+      valid: true,
+      expectedHash: recomputed,
+      providedHash: ledger.integrityHash,
+      chainLength: entries.length,
+      ...(anchorMeta ?? {}),
+    };
   });
 
   app.get("/v1/evidence/ledger", {

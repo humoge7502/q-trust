@@ -14,12 +14,18 @@
  * count-keyed anchor would drift after eviction and then happily match a
  * rewritten chain — exactly the failure an anchor exists to catch.
  */
+import { randomUUID } from "node:crypto";
 import { encodeAbiParameters, keccak256 } from "viem";
 import { CONTRACTS, isZeroAddress } from "../config.js";
 import { EvidenceRegistryAbi } from "../lib/abis.js";
 import { getPublicClient } from "./rpc-pool.js";
 import { relayerAddress, withRelayerContractWrite } from "./attestation.js";
 import { evidenceStore, type EvidenceStore } from "./evidence-store.js";
+import {
+  configuredSharedRedisUrl,
+  getSharedRedis,
+  isSharedRedisReady,
+} from "./shared-redis.js";
 
 /**
  * Sentinel scan target for an anchor record. `StringBounds.checkDID` is a
@@ -146,13 +152,64 @@ export async function readLatestAnchor(): Promise<AnchorHead | null> {
 }
 
 export const DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS = 5 * 60 * 1000;
+/** Node's setInterval is a signed 32-bit millisecond value; larger delays wrap to 1ms. */
+export const MAX_EVIDENCE_ANCHOR_INTERVAL_MS = 2_147_483_647;
+const EVIDENCE_ANCHOR_LEASE_KEY = "qtrust:evidence:anchor:lease";
+
+function normalizeIntervalMs(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Math.max(1, Math.floor(value)), MAX_EVIDENCE_ANCHOR_INTERVAL_MS);
+}
 
 /** Interval for the periodic anchor job; 0 or a non-positive value disables it. */
 export function evidenceAnchorIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS?.trim();
   if (!raw) return DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  return normalizeIntervalMs(Number(raw));
+}
+
+/**
+ * Without shared Redis, production must explicitly designate one scheduler
+ * leader. Development/test keeps the local scheduler available by default.
+ */
+export function evidenceAnchorLeaderAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  const flag = env.QTRUST_EVIDENCE_ANCHOR_LEADER?.trim();
+  if (flag === "1") return true;
+  if (flag === "0") return false;
+  return env.NODE_ENV !== "production";
+}
+
+async function acquireEvidenceAnchorLease(
+  intervalMs: number,
+): Promise<(() => Promise<void>) | null> {
+  const redis = getSharedRedis();
+  if (isSharedRedisReady(redis)) {
+    const token = randomUUID();
+    const ttlMs = Math.min(Math.max(intervalMs * 2, 60_000), 24 * 60 * 60 * 1000);
+    const result = await redis.set(
+      EVIDENCE_ANCHOR_LEASE_KEY,
+      token,
+      "PX",
+      ttlMs,
+      "NX",
+    );
+    if (result !== "OK") return null;
+    return async () => {
+      try {
+        await redis.eval(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          1,
+          EVIDENCE_ANCHOR_LEASE_KEY,
+          token,
+        );
+      } catch {
+        // The lease has a TTL; a failed release cannot hold it forever.
+      }
+    };
+  }
+  if (configuredSharedRedisUrl() !== null) return null;
+  if (!evidenceAnchorLeaderAllowed()) return null;
+  return async () => {};
 }
 
 export interface EvidenceAnchorSchedulerOptions {
@@ -160,31 +217,51 @@ export interface EvidenceAnchorSchedulerOptions {
   store?: EvidenceStore;
   run?: () => Promise<AnchorRecord | null>;
   onError?: (err: unknown) => void;
+  acquireLease?: () => Promise<(() => Promise<void>) | null>;
 }
 
 /**
  * Periodically publish the current evidence-chain head. The relayer write is
- * already serialized by `withRelayerContractWrite`, so overlapping ticks are
- * skipped here and the caller gets a stop function for server shutdown.
+ * already serialized by `withRelayerContractWrite`. With shared Redis, each
+ * tick holds a compare-and-delete lease so replicas cannot anchor concurrently.
+ * Without shared Redis, production requires `QTRUST_EVIDENCE_ANCHOR_LEADER=1`
+ * on exactly one replica; development/test allows a local scheduler by default.
+ * The returned stop function is wired to server shutdown.
  */
 export function startEvidenceAnchorScheduler(
   options: EvidenceAnchorSchedulerOptions = {},
 ): () => void {
   if (!anchorConfigured()) return () => {};
-  const intervalMs = options.intervalMs ?? evidenceAnchorIntervalMs();
-  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return () => {};
+  const intervalMs = normalizeIntervalMs(
+    options.intervalMs ?? evidenceAnchorIntervalMs(),
+  );
+  if (intervalMs === 0) return () => {};
 
   const run = options.run ?? (() => anchorEvidenceHead(options.store));
+  const acquireLease =
+    options.acquireLease ?? (() => acquireEvidenceAnchorLease(intervalMs));
   let stopped = false;
   let inFlight = false;
   const tick = async () => {
     if (stopped || inFlight) return;
     inFlight = true;
+    let releaseLease: (() => Promise<void>) | null = null;
     try {
+      releaseLease = await acquireLease();
+      if (!releaseLease || stopped) return;
       await run();
     } catch (err) {
-      options.onError?.(err);
+      try {
+        options.onError?.(err);
+      } catch {
+        // A logger failure must not break future scheduling.
+      }
     } finally {
+      try {
+        await releaseLease?.();
+      } catch {
+        // The lease expires by TTL.
+      }
       inFlight = false;
     }
   };

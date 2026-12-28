@@ -8,6 +8,25 @@ const { readContract, withRelayerContractWrite } = vi.hoisted(() => ({
   withRelayerContractWrite: vi.fn(),
 }));
 
+const redis = vi.hoisted(() => {
+  const state: { lock: { token: string } | null } = { lock: null };
+  const client = {
+    set: vi.fn(async (_key: string, token: string, _mode: string, _ttl: number, nx: string) => {
+      if (nx === "NX" && state.lock) return null;
+      state.lock = { token };
+      return "OK";
+    }),
+    eval: vi.fn(async (_script: string, _keys: number, _key: string, token: string) => {
+      if (state.lock?.token === token) {
+        state.lock = null;
+        return 1;
+      }
+      return 0;
+    }),
+  };
+  return { state, client };
+});
+
 vi.mock("../src/services/rpc-pool.js", () => ({
   getPublicClient: () => ({ readContract }),
   getWalletClient: () => ({ writeContract: vi.fn() }),
@@ -19,8 +38,16 @@ vi.mock("../src/services/attestation.js", () => ({
   withRelayerContractWrite,
 }));
 
+vi.mock("../src/services/shared-redis.js", () => ({
+  configuredSharedRedisUrl: () => "redis://test",
+  getSharedRedis: () => redis.client,
+  isSharedRedisReady: () => true,
+}));
+
 const {
   DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS,
+  MAX_EVIDENCE_ANCHOR_INTERVAL_MS,
+  evidenceAnchorLeaderAllowed,
   evidenceAnchorIntervalMs,
   startEvidenceAnchorScheduler,
 } = await import("../src/services/evidence-anchor.js");
@@ -29,6 +56,9 @@ describe("QT-59 scheduled evidence anchoring", () => {
   beforeEach(() => {
     readContract.mockReset();
     withRelayerContractWrite.mockReset();
+    redis.state.lock = null;
+    redis.client.set.mockClear();
+    redis.client.eval.mockClear();
   });
 
   afterEach(() => {
@@ -121,6 +151,11 @@ describe("QT-59 scheduled evidence anchoring", () => {
     expect(
       evidenceAnchorIntervalMs({ QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: "nope" } as NodeJS.ProcessEnv),
     ).toBe(0);
+    expect(
+      evidenceAnchorIntervalMs({
+        QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: String(Number.MAX_SAFE_INTEGER),
+      } as NodeJS.ProcessEnv),
+    ).toBe(MAX_EVIDENCE_ANCHOR_INTERVAL_MS);
   });
 
   it("does not schedule when the interval is disabled", async () => {
@@ -130,5 +165,87 @@ describe("QT-59 scheduled evidence anchoring", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(run).not.toHaveBeenCalled();
     stop();
+  });
+
+  it("clamps an oversized explicit interval instead of creating a 1ms timer", async () => {
+    vi.useFakeTimers();
+    const run = vi.fn().mockResolvedValue(null);
+    const stop = startEvidenceAnchorScheduler({
+      intervalMs: Number.MAX_SAFE_INTEGER,
+      run,
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("requires an explicit leader in production when shared coordination is unavailable", () => {
+    expect(
+      evidenceAnchorLeaderAllowed({ NODE_ENV: "production" } as NodeJS.ProcessEnv),
+    ).toBe(false);
+    expect(
+      evidenceAnchorLeaderAllowed({
+        NODE_ENV: "production",
+        QTRUST_EVIDENCE_ANCHOR_LEADER: "1",
+      } as NodeJS.ProcessEnv),
+    ).toBe(true);
+    expect(
+      evidenceAnchorLeaderAllowed({
+        NODE_ENV: "production",
+        QTRUST_EVIDENCE_ANCHOR_LEADER: "0",
+      } as NodeJS.ProcessEnv),
+    ).toBe(false);
+    expect(evidenceAnchorLeaderAllowed({ NODE_ENV: "test" } as NodeJS.ProcessEnv)).toBe(true);
+  });
+
+  it("stops gracefully while an anchor tick is still in flight", async () => {
+    vi.useFakeTimers();
+    let resolveTick!: (value: null) => void;
+    const run = vi.fn().mockImplementationOnce(
+      () =>
+        new Promise<null>((resolve) => {
+          resolveTick = resolve;
+        }),
+    );
+    const stop = startEvidenceAnchorScheduler({ intervalMs: 1000, run });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    stop();
+    resolveTick(null);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the shared lease so concurrent ticks across instances do not both anchor", async () => {
+    vi.useFakeTimers();
+    let resolveA!: (value: null) => void;
+    const runA = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<null>((resolve) => {
+            resolveA = resolve;
+          }),
+      )
+      .mockResolvedValue(null);
+    const runB = vi.fn().mockResolvedValue(null);
+    const stopA = startEvidenceAnchorScheduler({ intervalMs: 1000, run: runA });
+    const stopB = startEvidenceAnchorScheduler({ intervalMs: 1000, run: runB });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(runA).toHaveBeenCalledTimes(1);
+    expect(runB).not.toHaveBeenCalled();
+    expect(redis.client.set).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(runA).toHaveBeenCalledTimes(1);
+    expect(runB).not.toHaveBeenCalled();
+
+    resolveA(null);
+    await vi.advanceTimersByTimeAsync(0);
+    stopA();
+    stopB();
   });
 });
