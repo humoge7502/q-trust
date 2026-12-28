@@ -670,7 +670,7 @@ export async function verifyCredential(raw: Record<string, unknown>): Promise<Ve
       timestamp,
     };
   }
-  if (legacyProof && !contexts.includes(VC_CONTEXT_V2)) {
+  if (legacyProof && !contexts.some((entry) => entry === VC_CONTEXT_V2)) {
     return {
       valid: false,
       reason: "unsupported_proof_type",
