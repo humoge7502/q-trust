@@ -59,10 +59,12 @@ export function sanitizeErrorForLog(error: unknown): SafeErrorLog {
     error instanceof Error ? error : new Error(typeof error === "string" ? error : "Unknown error");
   const rawCode = (error as { code?: unknown } | null)?.code;
   const safe: SafeErrorLog = {
-    name: normalized.name || "Error",
+    // `name` and `code` come from arbitrary thrown values (custom errors and
+    // provider SDKs), so they are redacted and bounded like message/stack.
+    name: redactSensitiveText(normalized.name || "Error").slice(0, 128),
     message: redactSensitiveText(normalized.message).slice(0, 2000),
   };
-  if (typeof rawCode === "string") safe.code = rawCode.slice(0, 128);
+  if (typeof rawCode === "string") safe.code = redactSensitiveText(rawCode).slice(0, 128);
   if (normalized.stack) safe.stack = redactSensitiveText(normalized.stack).slice(0, 4000);
   return safe;
 }

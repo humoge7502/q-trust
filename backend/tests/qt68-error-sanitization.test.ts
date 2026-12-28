@@ -48,6 +48,41 @@ describe("QT-68 error sanitizer", () => {
     expect(JSON.stringify(safe)).not.toContain(TEST_KEY);
   });
 
+  it("redacts credentials carried in custom error name and code fields", () => {
+    const fieldSecret = ["qt68", "custom", "field", "secret", "73ad"].join("-");
+    process.env.QTRUST_QT68_TEST_API_KEY = fieldSecret;
+    try {
+      const error = Object.assign(new Error("upstream failed"), {
+        name: `UpstreamError ${fieldSecret}`,
+        code: `E_PROVIDER_${fieldSecret}`,
+      });
+      error.stack = `UpstreamError ${fieldSecret}\n    at provider (${fieldSecret})`;
+
+      const safe = sanitizeErrorForLog(error);
+      expect(safe.name).toContain("[redacted]");
+      expect(safe.name).not.toContain(fieldSecret);
+      expect(safe.code).toContain("[redacted]");
+      expect(safe.code).not.toContain(fieldSecret);
+      expect(safe.stack ?? "").not.toContain(fieldSecret);
+      expect(JSON.stringify(safe)).not.toContain(fieldSecret);
+    } finally {
+      delete process.env.QTRUST_QT68_TEST_API_KEY;
+    }
+  });
+
+  it("bounds oversized name and code fields before they reach the log pipeline", () => {
+    const filler = "x".repeat(20_000);
+    const error = Object.assign(new Error(filler), { name: filler, code: filler });
+    error.stack = filler;
+
+    const safe = sanitizeErrorForLog(error);
+    expect(safe.name.length).toBeLessThanOrEqual(128);
+    expect(safe.code?.length ?? 0).toBeLessThanOrEqual(128);
+    expect(safe.message.length).toBeLessThanOrEqual(2000);
+    expect(safe.stack?.length ?? 0).toBeLessThanOrEqual(4000);
+    expect(JSON.stringify(safe).length).toBeLessThan(10_000);
+  });
+
   it("redacts key=binding API keys and purpose peppers from bare messages, logs and 4xx responses", async () => {
     const apiKey = ["qt68", "bound", "api", "value", "83fa"].join("-");
     const pepper = ["qt68", "purpose", "pepper", "value", "9b2c"].join("-");
