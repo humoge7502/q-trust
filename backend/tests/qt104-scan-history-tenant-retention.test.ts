@@ -16,7 +16,7 @@ process.env.QTRUST_API_KEYS = OPERATOR_KEY;
 const openapi = parse(
   readFileSync(new URL("../openapi.yaml", import.meta.url), "utf8"),
 ) as { components: { schemas: { StatsResponse: object } } };
-const validateStats = new Ajv({ allErrors: true, strict: false }).compile(
+const validateStats = new Ajv({ strict: false }).compile(
   openapi.components.schemas.StatsResponse,
 );
 
