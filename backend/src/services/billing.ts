@@ -4,6 +4,7 @@ import {
   tenantStore,
   type PlanTier,
   type SubscriptionRecord,
+  type SubscriptionStatus,
   type UsageRecord,
 } from "./tenant-store.js";
 import { evaluatePostQuantumReadiness } from "./pqc-readiness.js";
@@ -135,6 +136,9 @@ export type EntitlementReason =
   | "trialing"
   | "past_due_grace"
   | "period_expired"
+  | "period_not_started"
+  | "invalid_period"
+  | "inactive"
   | "canceled"
   | "no_subscription";
 
@@ -153,7 +157,9 @@ export function billingGraceDays(env: NodeJS.ProcessEnv = process.env): number {
  * QT-101: turn the stored provider subscription into an effective entitlement.
  * Active/trialing plans end at currentPeriodEnd; past_due gets an explicit
  * grace window after period end; canceled/expired subscriptions fall back to
- * free. Annual vs monthly is governed by the stored period boundaries.
+ * free. A future or malformed period grants nothing, as does any provider
+ * status other than active/trialing/past_due. Annual vs monthly is governed
+ * by the stored period boundaries.
  */
 export function effectiveSubscriptionEntitlement(
   subscription: SubscriptionRecord | null,
@@ -166,9 +172,24 @@ export function effectiveSubscriptionEntitlement(
   if (subscription.status === "canceled") {
     return { planTier: "free", reason: "canceled", effectiveThrough: null };
   }
+  if (
+    subscription.status !== "active" &&
+    subscription.status !== "trialing" &&
+    subscription.status !== "past_due"
+  ) {
+    return { planTier: "free", reason: "inactive", effectiveThrough: null };
+  }
+  const periodStart = Date.parse(subscription.currentPeriodStart);
   const periodEnd = Date.parse(subscription.currentPeriodEnd);
-  if (!Number.isFinite(periodEnd)) {
-    return { planTier: "free", reason: "period_expired", effectiveThrough: null };
+  if (
+    !Number.isFinite(periodStart) ||
+    !Number.isFinite(periodEnd) ||
+    periodEnd < periodStart
+  ) {
+    return { planTier: "free", reason: "invalid_period", effectiveThrough: null };
+  }
+  if (now < periodStart) {
+    return { planTier: "free", reason: "period_not_started", effectiveThrough: null };
   }
   if (subscription.status === "past_due") {
     const graceThrough = periodEnd + graceDays * 86_400_000;
@@ -704,7 +725,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
       break;
     case "customer.subscription.updated": {
       const status = typeof object.status === "string" ? object.status : "";
-      if (status === "canceled") {
+      if (status === "canceled" || status === "incomplete_expired") {
         subscription = processBillingWebhookEvent({
           type: "subscription.canceled",
           orgId: resolvedOrgId,
@@ -712,7 +733,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
           providerCustomerId: customerId,
           providerSubscriptionId,
         });
-      } else if (status === "past_due" || status === "unpaid") {
+      } else if (status === "past_due") {
         subscription = processBillingWebhookEvent({
           type: "invoice.payment_failed",
           orgId: resolvedOrgId,
@@ -721,10 +742,19 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
           providerSubscriptionId,
         });
       } else {
+        const normalizedStatus: SubscriptionStatus =
+          status === "active" ||
+          status === "trialing" ||
+          status === "unpaid" ||
+          status === "incomplete" ||
+          status === "paused"
+            ? status
+            : "incomplete";
         subscription = processBillingWebhookEvent({
           type: "subscription.updated",
           orgId: resolvedOrgId,
           ...periodContext,
+          status: normalizedStatus,
           planTier,
           providerCustomerId: customerId,
           providerSubscriptionId,
@@ -807,6 +837,7 @@ export function resetBillingWebhookReplayCache(): void {
 export function processBillingWebhookEvent(event: {
   type: "subscription.updated" | "subscription.canceled" | "invoice.payment_failed";
   orgId: string;
+  status?: SubscriptionStatus;
   planTier?: PlanTier;
   providerCustomerId?: string;
   providerSubscriptionId?: string;
@@ -821,7 +852,7 @@ export function processBillingWebhookEvent(event: {
   if (event.type === "subscription.updated") {
     updated = tenantStore.upsertSubscription(event.orgId, {
       planTier: event.planTier ?? existing.planTier,
-      status: "active",
+      status: event.status ?? "active",
       providerCustomerId: event.providerCustomerId ?? existing.providerCustomerId,
       providerSubscriptionId: event.providerSubscriptionId ?? existing.providerSubscriptionId,
       billingCycle: event.billingCycle,
@@ -832,10 +863,20 @@ export function processBillingWebhookEvent(event: {
     updated = tenantStore.upsertSubscription(event.orgId, {
       planTier: "free",
       status: "canceled",
+      providerCustomerId: event.providerCustomerId ?? existing.providerCustomerId,
+      providerSubscriptionId: event.providerSubscriptionId ?? existing.providerSubscriptionId,
+      billingCycle: event.billingCycle,
+      currentPeriodStart: event.currentPeriodStart,
+      currentPeriodEnd: event.currentPeriodEnd,
     });
   } else if (event.type === "invoice.payment_failed") {
     updated = tenantStore.upsertSubscription(event.orgId, {
       status: "past_due",
+      providerCustomerId: event.providerCustomerId ?? existing.providerCustomerId,
+      providerSubscriptionId: event.providerSubscriptionId ?? existing.providerSubscriptionId,
+      billingCycle: event.billingCycle,
+      currentPeriodStart: event.currentPeriodStart,
+      currentPeriodEnd: event.currentPeriodEnd,
     });
   }
 
@@ -947,4 +988,3 @@ export function generateEnterpriseReport(orgId: string) {
     subscription: billingSummary,
   };
 }
-

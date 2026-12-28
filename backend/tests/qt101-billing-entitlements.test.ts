@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { tenantStore, type SubscriptionRecord } from "../src/services/tenant-store.js";
 import {
   checkResourceQuota,
+  consumeMeteredUsage,
   effectiveSubscriptionEntitlement,
   getSubscriptionSummary,
   PLAN_CATALOG,
@@ -85,6 +86,61 @@ describe("QT-101 subscription entitlement policy", () => {
     expect(effectiveSubscriptionEntitlement(withinGrace, now, 0).planTier).toBe("free");
   });
 
+  it("requires a valid, already-started period and fails closed on inactive statuses", () => {
+    const now = Date.UTC(2026, 5, 15);
+    const future = subscription({
+      currentPeriodStart: new Date(now + DAY).toISOString(),
+      currentPeriodEnd: new Date(now + 30 * DAY).toISOString(),
+    });
+    expect(effectiveSubscriptionEntitlement(future, now)).toEqual({
+      planTier: "free",
+      reason: "period_not_started",
+      effectiveThrough: null,
+    });
+    expect(
+      effectiveSubscriptionEntitlement(subscription({ currentPeriodStart: "not-a-date" }), now),
+    ).toEqual({ planTier: "free", reason: "invalid_period", effectiveThrough: null });
+    expect(
+      effectiveSubscriptionEntitlement(subscription({ currentPeriodEnd: "not-a-date" }), now),
+    ).toEqual({ planTier: "free", reason: "invalid_period", effectiveThrough: null });
+    expect(
+      effectiveSubscriptionEntitlement(
+        subscription({
+          currentPeriodStart: new Date(now + 2 * DAY).toISOString(),
+          currentPeriodEnd: new Date(now + DAY).toISOString(),
+        }),
+        now,
+      ),
+    ).toEqual({ planTier: "free", reason: "invalid_period", effectiveThrough: null });
+
+    for (const status of ["unpaid", "incomplete", "incomplete_expired", "paused"] as const) {
+      expect(effectiveSubscriptionEntitlement(subscription({ status }), now)).toEqual({
+        planTier: "free",
+        reason: "inactive",
+        effectiveThrough: null,
+      });
+    }
+  });
+
+  it("keeps the current free-plan behavior when no paid entitlement applies", () => {
+    const org = tenantStore.createOrganization("QT101 Free Plan");
+    const now = Date.now();
+    expect(effectiveSubscriptionEntitlement(null, now)).toEqual({
+      planTier: "free",
+      reason: "no_subscription",
+      effectiveThrough: null,
+    });
+    expect(checkResourceQuota(org.id, "scans", now)).toMatchObject({
+      planTier: "free",
+      limit: PLAN_CATALOG.free.limits.monthlyScans,
+    });
+    expect(getSubscriptionSummary(org.id, now)).toMatchObject({
+      effectivePlanTier: "free",
+      plan: { tier: "free" },
+    });
+    expect(consumeMeteredUsage(org.id, "scans", 1, now).allowed).toBe(true);
+  });
+
   it("applies effective plan to quota checks and subscription summaries", () => {
     const org = tenantStore.createOrganization("QT101 Quotas");
     const now = Date.now();
@@ -92,6 +148,7 @@ describe("QT-101 subscription entitlement policy", () => {
       planTier: "pro",
       status: "active",
       billingCycle: "annual",
+      currentPeriodStart: new Date(now - DAY).toISOString(),
       currentPeriodEnd: new Date(now + 300 * DAY).toISOString(),
     });
     expect(checkResourceQuota(org.id, "scans", now)).toMatchObject({
@@ -100,6 +157,7 @@ describe("QT-101 subscription entitlement policy", () => {
     });
 
     tenantStore.upsertSubscription(org.id, {
+      currentPeriodStart: new Date(now - 2 * DAY).toISOString(),
       currentPeriodEnd: new Date(now - 1000).toISOString(),
     });
     expect(checkResourceQuota(org.id, "scans", now)).toMatchObject({
@@ -113,10 +171,12 @@ describe("QT-101 subscription entitlement policy", () => {
 
     tenantStore.upsertSubscription(org.id, {
       status: "past_due",
+      currentPeriodStart: new Date(now - 10 * DAY).toISOString(),
       currentPeriodEnd: new Date(now - 2 * DAY).toISOString(),
     });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("pro");
     tenantStore.upsertSubscription(org.id, {
+      currentPeriodStart: new Date(now - 20 * DAY).toISOString(),
       currentPeriodEnd: new Date(now - 8 * DAY).toISOString(),
     });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
@@ -155,5 +215,89 @@ describe("QT-101 subscription entitlement policy", () => {
       currentPeriodEnd: new Date(endSeconds * 1000).toISOString(),
     });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("pro");
+  });
+
+  it("maps provider status transitions and period updates to effective entitlements", () => {
+    const org = tenantStore.createOrganization("QT101 Transitions");
+    const now = Date.now();
+    tenantStore.upsertSubscription(org.id, {
+      planTier: "pro",
+      status: "active",
+      billingCycle: "monthly",
+      currentPeriodStart: new Date(now - 30 * DAY).toISOString(),
+      currentPeriodEnd: new Date(now - DAY).toISOString(),
+    });
+    const seconds = (offsetDays: number): number =>
+      Math.floor((now + offsetDays * DAY) / 1000);
+    const update = (status: string, startDays: number, endDays: number, interval = "month") =>
+      processStripeBillingEvent({
+        type: "customer.subscription.updated",
+        data: {
+          object: {
+            metadata: { orgId: org.id, planTier: "pro" },
+            status,
+            subscription: "sub_qt101_transition",
+            customer: "cus_qt101_transition",
+            current_period_start: seconds(startDays),
+            current_period_end: seconds(endDays),
+            items: { data: [{ price: { recurring: { interval } } }] },
+          },
+        },
+      });
+
+    const pastDue = update("past_due", -2, 10);
+    expect(pastDue.subscription).toMatchObject({
+      status: "past_due",
+      billingCycle: "monthly",
+      currentPeriodStart: new Date(seconds(-2) * 1000).toISOString(),
+      currentPeriodEnd: new Date(seconds(10) * 1000).toISOString(),
+    });
+    expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("pro");
+
+    const unpaid = update("unpaid", -1, 30, "year");
+    expect(unpaid.subscription).toMatchObject({
+      status: "unpaid",
+      billingCycle: "annual",
+      currentPeriodStart: new Date(seconds(-1) * 1000).toISOString(),
+      currentPeriodEnd: new Date(seconds(30) * 1000).toISOString(),
+    });
+    expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
+    expect(getSubscriptionSummary(org.id, now)?.entitlement).toMatchObject({
+      planTier: "free",
+      reason: "inactive",
+    });
+
+    const paused = update("paused", -1, 30);
+    expect(paused.subscription).toMatchObject({ status: "paused" });
+    expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
+
+    const incomplete = update("incomplete", -1, 30);
+    expect(incomplete.subscription).toMatchObject({ status: "incomplete" });
+    expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
+
+    const unknown = update("unexpected_provider_state", -1, 30);
+    expect(unknown.subscription).toMatchObject({ status: "incomplete" });
+    expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
+
+    const incompleteExpired = update("incomplete_expired", -1, 30);
+    expect(incompleteExpired.subscription).toMatchObject({
+      status: "canceled",
+      planTier: "free",
+    });
+    expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
+
+    const trialing = update("trialing", 1, 31);
+    expect(trialing.subscription).toMatchObject({
+      status: "trialing",
+      billingCycle: "monthly",
+    });
+    expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
+
+    const active = update("active", -1, 30);
+    expect(active.subscription).toMatchObject({ status: "active" });
+    expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("pro");
+
+    const canceled = update("canceled", -1, 30);
+    expect(canceled.subscription).toMatchObject({ status: "canceled", planTier: "free" });
   });
 });
