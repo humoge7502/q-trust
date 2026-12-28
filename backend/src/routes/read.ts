@@ -19,12 +19,18 @@ import { enforceUsageQuota } from "../middleware/metering.js";
 import { fetchWithRetry } from "../services/upstream.js";
 import {
   embeddedPlannerEnabled,
-  planEmbedded,
-  planObjectiveEmbedded,
   plannerErrorResponse,
   plannerHealth,
 } from "../services/planner-embedded.js";
-import { runPqcBenchmarkSuite, runPqcVerifyDemo, type PqcLabAlgorithm } from "../services/pqc-lab.js";
+import type { PqcLabAlgorithm } from "../services/pqc-lab.js";
+import {
+  PqcComputeBusyError,
+  PqcComputeTimeoutError,
+  runPlanEmbeddedCompute,
+  runPlanObjectiveEmbeddedCompute,
+  runPqcBenchmarkCompute,
+  runPqcVerifyCompute,
+} from "../services/pqc-compute.js";
 import { buildPassportFromScan, getOrgPassport, type PassportAssetInput } from "../services/passport.js";
 import { generateMigrationAdvice, type AdvisorFindingInput } from "../services/advisor.js";
 import { evidenceStore, projectLedgerEntryForPublic, verifyChainCached } from "../services/evidence-store.js";
@@ -148,11 +154,25 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/v1/pqc/benchmark", {
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
-  }, async (request) => {
+  }, async (request, reply) => {
     const q = request.query as { message?: string };
     const message = typeof q.message === "string" && q.message.length <= 2048 ? q.message : undefined;
-    return runPqcBenchmarkSuite(message);
+    try {
+      return await runPqcBenchmarkCompute(message);
+    } catch (err) {
+      if (err instanceof PqcComputeBusyError) {
+        return reply
+          .header("Retry-After", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: err.message, code: err.code });
+      }
+      if (err instanceof PqcComputeTimeoutError) {
+        return reply.status(503).send({ error: err.message, code: err.code });
+      }
+      throw err;
+    }
   });
 
   const ALLOWED_PQC_LAB_ALGORITHMS = new Set<PqcLabAlgorithm>([
@@ -168,6 +188,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   ]);
 
   app.post("/v1/pqc/verify", {
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: PqcVerifySchema },
   }, async (request, reply) => {
@@ -180,11 +201,24 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     if (body.message && body.message.length > 4096) {
       return reply.status(400).send({ error: "message must be <= 4096 characters" });
     }
-    return runPqcVerifyDemo({
-      algorithm: body.algorithm as PqcLabAlgorithm,
-      message: body.message,
-      tamperTest: body.tamperTest,
-    });
+    try {
+      return await runPqcVerifyCompute({
+        algorithm: body.algorithm as PqcLabAlgorithm,
+        message: body.message,
+        tamperTest: body.tamperTest,
+      });
+    } catch (err) {
+      if (err instanceof PqcComputeBusyError) {
+        return reply
+          .header("Retry-After", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: err.message, code: err.code });
+      }
+      if (err instanceof PqcComputeTimeoutError) {
+        return reply.status(503).send({ error: err.message, code: err.code });
+      }
+      throw err;
+    }
   });
 
   app.post("/v1/advise", {
@@ -327,7 +361,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     }
 
     try {
-      return await planEmbedded(payload);
+      return await runPlanEmbeddedCompute(payload);
     } catch (err) {
       request.log.error({ err }, "Embedded planner failed");
       const mapped = plannerErrorResponse(err);
@@ -380,7 +414,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     }
 
     try {
-      return await planObjectiveEmbedded(payload);
+      return await runPlanObjectiveEmbeddedCompute(payload);
     } catch (err) {
       request.log.error({ err }, "Embedded objective planner failed");
       const mapped = plannerErrorResponse(err);

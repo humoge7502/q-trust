@@ -15,8 +15,8 @@ import {
 import {
   embeddedPlannerEnabled,
   plannerErrorResponse,
-  rlPlanEmbedded,
 } from "./planner-embedded.js";
+import { runRlPlanEmbeddedCompute } from "./pqc-compute.js";
 
 dotenv.config({ quiet: true });
 
@@ -554,7 +554,7 @@ export async function registerGPURoutes(server: FastifyInstance): Promise<void> 
         }
       }
       try {
-        return await rlPlanEmbedded({ cbom: request.body.cbom });
+        return await runRlPlanEmbeddedCompute({ cbom: request.body.cbom });
       } catch (err) {
         request.log.error(err);
         const mapped = plannerErrorResponse(err);

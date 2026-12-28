@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
-  hashPassword,
+  hashPasswordAsync,
   revokeAccessTokenShared,
   signAccessToken,
   signEmailVerificationToken,
@@ -91,7 +91,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       if (tenantStore.getUserByEmail(body.email)) {
         return reply.code(409).send({ error: "Email is already registered" });
       }
-      const result = onboardEnterpriseCustomer({
+      const result = await onboardEnterpriseCustomer({
         organizationName: body.organizationName,
         ownerEmail: body.email,
         ownerName: body.fullName,
@@ -436,7 +436,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         user = tenantStore.createUser({
           email: body.email,
           fullName: body.fullName,
-          passwordHash: hashPassword(body.password),
+          passwordHash: await hashPasswordAsync(body.password),
         });
       }
       // QT-49: addMembership *overwrites* the role of an existing membership

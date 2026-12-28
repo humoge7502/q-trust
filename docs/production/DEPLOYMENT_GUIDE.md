@@ -38,6 +38,7 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_CODEBERT_URL` / `QTRUST_ML_API_KEY` | `api`, `ml-inference` | Internal ML endpoint + shared service key |
 | `QTRUST_CODEBERT_REVISION` | `ml-inference` | Pinned Hugging Face commit SHA (`QTRUST_ML_STRICT=1` rejects `main`) |
 | `QTRUST_BILLING_WEBHOOK_SECRET` | `api` | Stripe / billing provider webhook signing secret |
+| `QTRUST_COMPUTE_WORKERS` / `QTRUST_COMPUTE_MAX_QUEUE` / `QTRUST_COMPUTE_TIMEOUT_MS` | `api` | Bounded worker-thread pool for PQC benchmark/verify and embedded planner inference (defaults 2 workers, 32 queued, 30 s) |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
 

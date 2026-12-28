@@ -18,7 +18,7 @@ import {
 /**
  * Stage 4 & 5 — Enterprise User Authentication & Token Service.
  *
- * Uses Node's built-in `scryptSync` (per-user random 16-byte salt) for password
+ * Uses Node's built-in scrypt KDF (per-user random 16-byte salt) for password
  * hashing and HMAC-SHA256 compact JWT tokens with strict claim verification.
  */
 
@@ -140,24 +140,14 @@ function jwtSecret(): Buffer {
   return Buffer.from("qtrust-enterprise-dev-jwt-secret-change-in-prod-v1", "utf8");
 }
 
-/** Hash password with scrypt + random 16-byte salt. */
-export function hashPassword(password: string): string {
+const scryptAsync = promisify(scrypt);
+
+/** QT-61: hash a password off the request event loop (async libuv scrypt). */
+export async function hashPasswordAsync(password: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");
-  const derived = scryptSync(password, salt, 64).toString("hex");
+  const derived = ((await scryptAsync(password, salt, 64)) as Buffer).toString("hex");
   return `scrypt$${salt}$${derived}`;
 }
-
-/** Constant-time password verification. */
-export function verifyPassword(password: string, stored: string): boolean {
-  const parts = stored.split("$");
-  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
-  const [, salt, hashHex] = parts;
-  const expected = Buffer.from(hashHex, "hex");
-  const actual = scryptSync(password, salt, expected.length);
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
-}
-
-const scryptAsync = promisify(scrypt);
 
 /**
  * QT-87: a valid-format scrypt hash that no password is expected to match.
@@ -166,7 +156,11 @@ const scryptAsync = promisify(scrypt);
  * load with a random salt (same parameters as every stored hash) so no
  * credential-like literal lives in source.
  */
-const DUMMY_PASSWORD_HASH = hashPassword(randomBytes(16).toString("hex"));
+const DUMMY_PASSWORD_HASH = (() => {
+  const salt = randomBytes(16).toString("hex");
+  const derived = scryptSync(randomBytes(16).toString("hex"), salt, 64).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+})();
 
 /**
  * QT-87: async scrypt verification so a login attempt does not block the

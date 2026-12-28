@@ -229,6 +229,13 @@ exports the same day; every fix ships with a regression test.
   when unset.
 - **S-8**: actionlint installed from a checksum-verified pinned release
   (no `curl | bash`); release-drafter pinned by commit SHA.
+- **QT-61**: CPU-heavy PQC benchmark/verify and embedded planner inference run
+  in a bounded `worker_threads` pool (`QTRUST_COMPUTE_WORKERS`,
+  `QTRUST_COMPUTE_MAX_QUEUE`, `QTRUST_COMPUTE_TIMEOUT_MS`); `/v1/pqc/*`
+  requires an API key plus the org `ai_queries` quota and caches the default
+  static benchmark; registration/onboarding password hashing and operator-key
+  fingerprints use async scrypt; the default Prometheus metrics continue to
+  export `nodejs_eventloop_lag_*`.
 - **OPS-1**: relayer financial guardrails (`relayer-guard.ts`) — minimum
   balance, rolling-24h gas-spend cap fed by receipt costs, EIP-1559 base-fee
   ceiling; wired into every broadcast path; 12 unit tests. Env:

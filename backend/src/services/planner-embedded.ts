@@ -511,7 +511,7 @@ export function buildSchedule(migrationOrder: MigrationItem[], deadlineMs: numbe
 
 // ── Endpoint handlers ───────────────────────────────────────────────────────
 
-interface PlannerPayload {
+export interface PlannerPayload {
   cbom?: Record<string, unknown> | null;
   deps?: unknown;
   deadline?: unknown;
@@ -758,10 +758,21 @@ export async function plannerHealth(): Promise<Record<string, unknown>> {
 
 /** Map embedded-planner failures onto the Python planner's HTTP contract. */
 export function plannerErrorResponse(err: unknown): { status: number; body: Record<string, unknown> } {
-  if (err instanceof PlannerValidationError) {
-    return { status: 422, body: { detail: err.message } };
+  const name = err instanceof Error ? err.name : "";
+  if (name === "PqcComputeBusyError" || name === "PqcComputeTimeoutError") {
+    const code = (err as { code?: unknown }).code;
+    return {
+      status: 503,
+      body: {
+        error: err instanceof Error ? err.message : "Planner compute workers are busy",
+        code: typeof code === "string" ? code : "planner_compute_unavailable",
+      },
+    };
   }
-  if (err instanceof PlannerIntegrityError) {
+  if (err instanceof PlannerValidationError || name === "PlannerValidationError") {
+    return { status: 422, body: { detail: (err as Error).message } };
+  }
+  if (err instanceof PlannerIntegrityError || name === "PlannerIntegrityError") {
     return {
       status: 503,
       body: { error: "planner model integrity check failed", code: "planner_model_integrity_failed" },

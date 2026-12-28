@@ -58,6 +58,9 @@ export function runtimeConfigIssues(env: NodeJS.ProcessEnv = process.env): strin
   integerIssue(env, issues, "QTRUST_INDEXER_REORG_DEPTH", 1, 100_000);
   integerIssue(env, issues, "QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS", 1, 86_400_000);
   integerIssue(env, issues, "QTRUST_INDEXER_POLL_MS", 1, 86_400_000);
+  integerIssue(env, issues, "QTRUST_COMPUTE_WORKERS", 1, 16);
+  integerIssue(env, issues, "QTRUST_COMPUTE_MAX_QUEUE", 1, 10_000);
+  integerIssue(env, issues, "QTRUST_COMPUTE_TIMEOUT_MS", 1_000, 600_000);
 
   const provider = env.QTRUST_BILLING_PROVIDER?.trim().toLowerCase();
   if (provider && provider !== "stripe") {

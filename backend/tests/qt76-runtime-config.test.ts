@@ -32,6 +32,9 @@ describe("QT-76 runtime configuration validation", () => {
       QTRUST_INDEXER_POLL_MS: "0",
       QTRUST_BILLING_PROVIDER: "paypal",
       QTRUST_USE_MAINNET: "yes",
+      QTRUST_COMPUTE_WORKERS: "0",
+      QTRUST_COMPUTE_MAX_QUEUE: "many",
+      QTRUST_COMPUTE_TIMEOUT_MS: "1",
     } as NodeJS.ProcessEnv);
     expect(issues).toEqual(
       expect.arrayContaining([
@@ -43,6 +46,9 @@ describe("QT-76 runtime configuration validation", () => {
         expect.stringContaining("QTRUST_INDEXER_POLL_MS"),
         expect.stringContaining("QTRUST_BILLING_PROVIDER"),
         expect.stringContaining("QTRUST_USE_MAINNET"),
+        expect.stringContaining("QTRUST_COMPUTE_WORKERS"),
+        expect.stringContaining("QTRUST_COMPUTE_MAX_QUEUE"),
+        expect.stringContaining("QTRUST_COMPUTE_TIMEOUT_MS"),
       ]),
     );
     expect(() =>

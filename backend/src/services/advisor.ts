@@ -9,7 +9,7 @@
  * configured, enriches findings through an Adaption-hosted model endpoint and
  * gracefully falls back to the deterministic NIST/CNSA ruleset if offline.
  */
-import { planObjectiveEmbedded } from "./planner-embedded.js";
+import { runPlanObjectiveEmbeddedCompute } from "./pqc-compute.js";
 
 export interface AdvisorFindingInput {
   asset_id?: string;
@@ -197,7 +197,7 @@ export async function generateMigrationAdvice(input: {
     pqc_ready: a.pqc_ready === true,
   }));
 
-  const rawPlan = (await planObjectiveEmbedded({
+  const rawPlan = (await runPlanObjectiveEmbeddedCompute({
     cbom: { assets: normalizedAssets },
     deps: input.deps,
   })) as {

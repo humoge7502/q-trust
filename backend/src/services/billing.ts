@@ -8,7 +8,7 @@ import {
   type UsageRecord,
 } from "./tenant-store.js";
 import { evaluatePostQuantumReadiness } from "./pqc-readiness.js";
-import { hashPassword, signAccessToken } from "./enterprise-auth.js";
+import { hashPasswordAsync, signAccessToken } from "./enterprise-auth.js";
 import { issueRefreshToken } from "./refresh-tokens.js";
 import {
   configuredSharedRedisUrl,
@@ -328,7 +328,7 @@ export function getSubscriptionSummary(orgId: string, now: number = Date.now()):
 }
 
 /** Customer self-serve onboarding: creates Org, Owner User, Starter Project, Subscription, Audit Entry & JWT. */
-export function onboardEnterpriseCustomer(params: {
+export async function onboardEnterpriseCustomer(params: {
   organizationName: string;
   ownerEmail: string;
   ownerName: string;
@@ -343,7 +343,7 @@ export function onboardEnterpriseCustomer(params: {
   const user = tenantStore.createUser({
     email: params.ownerEmail,
     fullName: params.ownerName,
-    passwordHash: hashPassword(params.password),
+    passwordHash: await hashPasswordAsync(params.password),
   });
   tenantStore.addMembership(org.id, user.id, "owner");
 
