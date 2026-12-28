@@ -490,7 +490,7 @@ if (isStandalone) {
       // leaving a half-bound listener.
       gracefulShutdown(server, "SIGTERM", async () => {
         stopIndexer();
-        stopOutboxWorker();
+        await stopOutboxWorker();
         if (redisClient) { try { await redisClient.quit(); } catch {} }
         if (pgPool) { await pgPool.end(); }
       });

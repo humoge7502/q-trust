@@ -50,9 +50,8 @@ function fakeDb(): OutboxDb & { rows: Map<string, Row>; now: number } {
         return { rows: [], rowCount: 1 };
       }
       if (sql.includes("WITH due AS")) {
-        const limit = Number(p[0]);
-        const worker = String(p[1]);
-        const leaseMs = Number(p[2]);
+        const worker = String(p[0]);
+        const leaseMs = Number(p[1]);
         const due = [...state.rows.values()]
           .filter(
             (row) =>
@@ -62,7 +61,7 @@ function fakeDb(): OutboxDb & { rows: Map<string, Row>; now: number } {
                 row.lease_expires_at <= state.now),
           )
           .sort((a, b) => a.created_at - b.created_at)
-          .slice(0, limit);
+          .slice(0, 1);
         for (const row of due) {
           row.status = "processing";
           row.lease_owner = worker;
@@ -130,6 +129,14 @@ function fakeDb(): OutboxDb & { rows: Map<string, Row>; now: number } {
 }
 
 describe("QT-56 webhook outbox leases, freshness and dead letters", () => {
+  async function waitFor(check: () => boolean): Promise<void> {
+    for (let i = 0; i < 200; i += 1) {
+      if (check()) return;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    throw new Error("condition not met");
+  }
+
   it("claims pending and expired-lease rows but not an active lease", async () => {
     const db = fakeDb();
     const body = buildDeliveryBody({ type: "assets", orgDid: "0xorg", payload: { eventId: "e1" } });
@@ -173,6 +180,68 @@ describe("QT-56 webhook outbox leases, freshness and dead letters", () => {
     release();
     expect(await first).toBe(1);
     expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it("claims per delivery and fences an expired in-flight lease across workers", async () => {
+    const db = fakeDb();
+    const firstBody = buildDeliveryBody({
+      type: "assets",
+      orgDid: "0xorg",
+      payload: { eventId: "lease-1" },
+    });
+    const secondBody = buildDeliveryBody({
+      type: "assets",
+      orgDid: "0xorg",
+      payload: { eventId: "lease-2" },
+    });
+    await enqueueWebhook("https://example.com/hook", firstBody, "secret-one-1234", db);
+    await enqueueWebhook("https://example.com/hook", secondBody, "secret-one-1234", db);
+
+    let releaseFirst!: (value: boolean) => void;
+    const firstGate = new Promise<boolean>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let releaseSecond!: (value: boolean) => void;
+    const secondGate = new Promise<boolean>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const deliverFirst = vi.fn(async (_url: string, body: string) =>
+      (JSON.parse(body) as { id: string }).id === "lease-1" ? firstGate : true,
+    );
+    const deliverSecond = vi.fn(async () => secondGate);
+
+    const first = processOutboxOnce(db, deliverFirst);
+    await waitFor(
+      () =>
+        db.rows.get("lease-1")?.status === "processing" &&
+        db.rows.get("lease-1")?.lease_owner !== null &&
+        deliverFirst.mock.calls.length === 1,
+    );
+    const firstToken = db.rows.get("lease-1")!.lease_owner;
+    // The second row is not claimed until the first delivery has completed.
+    expect(db.rows.get("lease-2")).toMatchObject({ status: "pending", lease_owner: null });
+
+    db.now += 60_000; // expire the first worker's lease while delivery is in flight
+    const second = processOutboxOnce(db, deliverSecond);
+    await waitFor(
+      () =>
+        db.rows.get("lease-1")?.lease_owner !== firstToken &&
+        db.rows.get("lease-1")?.lease_owner !== null &&
+        deliverSecond.mock.calls.length === 1,
+    );
+    const secondToken = db.rows.get("lease-1")!.lease_owner;
+
+    // The stale worker finishing successfully must not delete the new claim;
+    // it still proceeds to deliver the next row with a fresh lease.
+    releaseFirst(true);
+    expect(await first).toBe(1);
+    expect(db.rows.has("lease-2")).toBe(false);
+    expect(db.rows.get("lease-1")?.lease_owner).toBe(secondToken);
+
+    releaseSecond(true);
+    expect(await second).toBe(1);
+    expect(db.rows.has("lease-1")).toBe(false);
+    expect(deliverSecond).toHaveBeenCalledTimes(1);
   });
 
   it("refreshes the timestamp per attempt while keeping the id and signature valid", async () => {

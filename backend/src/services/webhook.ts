@@ -314,7 +314,11 @@ export interface OutboxDb {
 const OUTBOX_MAX_ATTEMPTS = 8;
 const OUTBOX_BATCH = 10;
 const OUTBOX_POLL_MS = 15_000;
-const OUTBOX_LEASE_MS = 60_000;
+const OUTBOX_LEASE_MS = 30_000;
+// Total time allowed for one delivery attempt. It is strictly below the lease
+// so a sequential batch row cannot outlive its claim; the lease token still
+// fences a slow/expired attempt because another worker may reclaim the row.
+const OUTBOX_DELIVERY_TIMEOUT_MS = 20_000;
 const OUTBOX_WORKER_ID = `outbox:${process.pid}:${randomUUID()}`;
 
 const OUTBOX_DDL = `CREATE TABLE IF NOT EXISTS webhook_outbox (
@@ -378,33 +382,59 @@ export async function enqueueWebhook(
 }
 
 /** Process one batch of due outbox rows. Returns deliveries succeeded. */
+async function deliverWithTimeout(
+  deliver: OutboxDeliverer,
+  url: string,
+  body: string,
+  secret: string,
+): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      deliver(url, body, secret).catch(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), OUTBOX_DELIVERY_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function processOutboxOnce(
   db: OutboxDb | null = pgPool as unknown as OutboxDb | null,
   deliver: OutboxDeliverer = defaultDeliverer,
 ): Promise<number> {
   if (!db) return 0;
   await ensureOutboxSchema(db);
-  const { rows } = await db.query(
-    `WITH due AS (
-       SELECT id FROM webhook_outbox
-       WHERE (status = 'pending' AND next_attempt_at <= now())
-          OR (status = 'processing' AND lease_expires_at IS NOT NULL AND lease_expires_at <= now())
-       ORDER BY created_at ASC
-       FOR UPDATE SKIP LOCKED
-       LIMIT $1
-     )
-     UPDATE webhook_outbox AS w
-     SET status = 'processing',
-         lease_owner = $2,
-         lease_expires_at = now() + ($3::text || ' milliseconds')::interval
-     FROM due
-     WHERE w.id = due.id
-     RETURNING w.id, w.url, w.secret_enc, w.body, w.attempts`,
-    [OUTBOX_BATCH, OUTBOX_WORKER_ID, OUTBOX_LEASE_MS],
-  );
   let delivered = 0;
   let deadLettered = false;
-  for (const row of rows) {
+  // Claim ONE row per transaction/delivery, so each row gets a fresh lease
+  // and its own unique token. The token fences completion/release updates:
+  // an expired attempt cannot delete or release a newer worker's claim.
+  for (let processed = 0; processed < OUTBOX_BATCH; processed += 1) {
+    const claimToken = `${OUTBOX_WORKER_ID}:${randomUUID()}`;
+    const { rows } = await db.query(
+      `WITH due AS (
+         SELECT id FROM webhook_outbox
+         WHERE (status = 'pending' AND next_attempt_at <= now())
+            OR (status = 'processing' AND lease_expires_at IS NOT NULL AND lease_expires_at <= now())
+         ORDER BY created_at ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1
+       )
+       UPDATE webhook_outbox AS w
+       SET status = 'processing',
+           lease_owner = $1,
+           lease_expires_at = now() + ($2::text || ' milliseconds')::interval
+       FROM due
+       WHERE w.id = due.id
+       RETURNING w.id, w.url, w.secret_enc, w.body, w.attempts`,
+      [claimToken, OUTBOX_LEASE_MS],
+    );
+    const row = rows[0];
+    if (!row) break;
     const id = String(row.id);
     const url = String(row.url);
     const body = String(row.body);
@@ -423,28 +453,26 @@ export async function processOutboxOnce(
         : "delivery failed";
     let ok = false;
     if (attemptBody && secret) {
-      try {
-        ok = await deliver(url, attemptBody, secret);
-      } catch {
-        ok = false;
-      }
+      ok = await deliverWithTimeout(deliver, url, attemptBody, secret);
     }
     if (ok) {
       const res = await db.query(
         "DELETE FROM webhook_outbox WHERE id = $1 AND lease_owner = $2",
-        [id, OUTBOX_WORKER_ID],
+        [id, claimToken],
       );
       if ((res.rowCount ?? 0) > 0) delivered += 1;
     } else if (failureReason !== "delivery failed" || attempts + 1 >= OUTBOX_MAX_ATTEMPTS) {
-      await db.query(
+      const res = await db.query(
         `UPDATE webhook_outbox
          SET status = 'dead', attempts = attempts + 1, last_error = $2,
              lease_owner = NULL, lease_expires_at = NULL
          WHERE id = $1 AND lease_owner = $3`,
-        [id, failureReason, OUTBOX_WORKER_ID],
+        [id, failureReason, claimToken],
       );
-      deadLettered = true;
-      console.warn("Webhook delivery dead-lettered after", attempts + 1, "attempts:", url, id, failureReason);
+      if ((res.rowCount ?? 0) > 0) {
+        deadLettered = true;
+        console.warn("Webhook delivery dead-lettered after", attempts + 1, "attempts:", url, id, failureReason);
+      }
     } else {
       await db.query(
         `UPDATE webhook_outbox
@@ -452,7 +480,7 @@ export async function processOutboxOnce(
              next_attempt_at = now() + ($2::text || ' milliseconds')::interval,
              last_error = $3, lease_owner = NULL, lease_expires_at = NULL
          WHERE id = $1 AND lease_owner = $4`,
-        [id, outboxBackoffMs(attempts), failureReason, OUTBOX_WORKER_ID],
+        [id, outboxBackoffMs(attempts), failureReason, claimToken],
       );
     }
   }
@@ -504,14 +532,17 @@ export async function listDeadLetters(
 
 let outboxTimer: NodeJS.Timeout | null = null;
 let outboxProcessing = false;
+let outboxActive: Promise<void> | null = null;
 
 function runOutboxCycle(): void {
   if (outboxProcessing) return;
   outboxProcessing = true;
-  void processOutboxOnce()
+  outboxActive = processOutboxOnce()
+    .then(() => undefined)
     .catch((err) => console.warn("Webhook outbox processing failed:", err))
     .finally(() => {
       outboxProcessing = false;
+      outboxActive = null;
     });
 }
 
@@ -525,10 +556,15 @@ export function startOutboxWorker(): void {
   runOutboxCycle();
 }
 
-export function stopOutboxWorker(): void {
-  if (!outboxTimer) return;
-  clearInterval(outboxTimer);
-  outboxTimer = null;
+export async function stopOutboxWorker(): Promise<void> {
+  const active = outboxActive;
+  if (outboxTimer) {
+    clearInterval(outboxTimer);
+    outboxTimer = null;
+  }
+  // Drain the in-flight cycle before the caller closes Postgres; otherwise its
+  // final lease update would race the pool shutdown and could be lost.
+  if (active) await active.catch(() => undefined);
 }
 
 export async function deliverWebhook(url: string, event: WebhookEvent, secret?: string): Promise<boolean> {
@@ -547,7 +583,7 @@ export async function deliverWebhook(url: string, event: WebhookEvent, secret?: 
     try {
       const enqueued = await enqueueWebhook(url, body, secret);
       startOutboxWorker();
-      void processOutboxOnce().catch(() => undefined);
+      runOutboxCycle();
       return enqueued;
     } catch (err) {
       console.warn("Webhook outbox enqueue failed; falling back to inline delivery:", err);
