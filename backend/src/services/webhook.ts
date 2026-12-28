@@ -482,6 +482,9 @@ export async function processOutboxOnce(
          WHERE id = $1 AND lease_owner = $4`,
         [id, outboxBackoffMs(attempts), failureReason, claimToken],
       );
+      // The row is explicitly scheduled for its backoff time; stop this cycle
+      // rather than attempting to claim more work after a failed delivery.
+      break;
     }
   }
   if (deadLettered) {

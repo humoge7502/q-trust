@@ -451,7 +451,15 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
   it("outbox persists before delivery, retries with the same body, dedupes by id", async () => {
     const { enqueueWebhook, processOutboxOnce, buildDeliveryBody } =
       await import("../src/services/webhook.js");
-    interface Row { id: string; url: string; secret_enc: string; body: string; attempts: number; status: string }
+    interface Row {
+      id: string;
+      url: string;
+      secret_enc: string;
+      body: string;
+      attempts: number;
+      status: string;
+      lease_owner: string | null;
+    }
     const rows = new Map<string, Row>();
     const db: OutboxDb = {
       async query(sql: string, params: unknown[] = []) {
@@ -459,24 +467,56 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
         if (sql.includes("INSERT INTO webhook_outbox")) {
           const [id, url, secretEnc, body] = params as [string, string, string, string];
           if (rows.has(id)) return { rows: [], rowCount: 0 };
-          rows.set(id, { id, url, secret_enc: secretEnc, body, attempts: 0, status: "pending" });
+          rows.set(id, {
+            id,
+            url,
+            secret_enc: secretEnc,
+            body,
+            attempts: 0,
+            status: "pending",
+            lease_owner: null,
+          });
           return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes("WITH due AS")) {
+          const row = [...rows.values()].find((entry) => entry.status === "pending");
+          if (!row) return { rows: [] };
+          row.status = "processing";
+          row.lease_owner = String(params[0]);
+          return {
+            rows: [{
+              id: row.id,
+              url: row.url,
+              secret_enc: row.secret_enc,
+              body: row.body,
+              attempts: row.attempts,
+            }],
+          };
         }
         if (sql.includes("SELECT") && sql.includes("FROM webhook_outbox")) {
           return { rows: [...rows.values()].filter((r) => r.status === "pending") as unknown as Record<string, unknown>[] };
         }
         if (sql.includes("DELETE FROM webhook_outbox")) {
-          return { rows: [], rowCount: rows.delete(String(params[0])) ? 1 : 0 };
+          const row = rows.get(String(params[0]));
+          if (!row || row.lease_owner !== String(params[1])) return { rows: [], rowCount: 0 };
+          rows.delete(row.id);
+          return { rows: [], rowCount: 1 };
         }
         if (sql.includes("SET status = 'dead'")) {
           const row = rows.get(String(params[0]));
-          if (row) { row.status = "dead"; row.attempts += 1; }
-          return { rows: [], rowCount: row ? 1 : 0 };
+          if (!row || row.lease_owner !== String(params[2])) return { rows: [], rowCount: 0 };
+          row.status = "dead";
+          row.attempts += 1;
+          row.lease_owner = null;
+          return { rows: [], rowCount: 1 };
         }
         if (sql.includes("attempts = attempts + 1")) {
           const row = rows.get(String(params[0]));
-          if (row) row.attempts += 1;
-          return { rows: [], rowCount: row ? 1 : 0 };
+          if (!row || row.lease_owner !== String(params[3])) return { rows: [], rowCount: 0 };
+          row.status = "pending";
+          row.attempts += 1;
+          row.lease_owner = null;
+          return { rows: [], rowCount: 1 };
         }
         return { rows: [] };
       },
