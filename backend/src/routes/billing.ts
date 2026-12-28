@@ -148,6 +148,34 @@ function queueBillingWebhookEvent(
   });
 }
 
+const billingWebhookChains = new Map<string, Promise<void>>();
+
+/**
+ * QT-100: serialize duplicate deliveries for one provider event inside this
+ * process. Cross-replica duplicates are still resolved by the unique inbox
+ * row and snapshot version check in TenantStore.flush().
+ */
+async function serializeBillingWebhook<T>(
+  eventKey: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const previous = billingWebhookChains.get(eventKey);
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  billingWebhookChains.set(eventKey, current);
+  try {
+    if (previous) await previous;
+    return await task();
+  } finally {
+    release();
+    if (billingWebhookChains.get(eventKey) === current) {
+      billingWebhookChains.delete(eventKey);
+    }
+  }
+}
+
 export async function registerBillingRoutes(server: FastifyInstance): Promise<void> {
   server.get("/v1/billing/plans", async (_request, reply) => {
     return reply.code(200).send({
@@ -326,10 +354,23 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
           typeof event.id === "string" && event.id.length > 0
             ? `stripe:${event.id}`
             : `stripe-sig:${stripeSig}`;
-        const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
-        if (alreadyHandled) return reply;
-        const result = processStripeBillingEvent(event);
-        if (!result.handled) {
+        return await serializeBillingWebhook(replayKey, async () => {
+          const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
+          if (alreadyHandled) return reply;
+          const result = processStripeBillingEvent(event);
+          if (!result.handled) {
+            queueBillingWebhookEvent(replayKey, "stripe", event.type ?? "unknown", result.orgId);
+            try {
+              await tenantStore.flush();
+            } catch (err) {
+              await billingPersistenceFailure(request, reply, replayKey, err);
+              return reply;
+            }
+            return reply.code(200).send({ received: true, ignored: true });
+          }
+          if (!result.subscription) {
+            return reply.code(404).send({ error: "Organization subscription not found" });
+          }
           queueBillingWebhookEvent(replayKey, "stripe", event.type ?? "unknown", result.orgId);
           try {
             await tenantStore.flush();
@@ -337,23 +378,12 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
             await billingPersistenceFailure(request, reply, replayKey, err);
             return reply;
           }
-          return reply.code(200).send({ received: true, ignored: true });
-        }
-        if (!result.subscription) {
-          return reply.code(404).send({ error: "Organization subscription not found" });
-        }
-        queueBillingWebhookEvent(replayKey, "stripe", event.type ?? "unknown", result.orgId);
-        try {
-          await tenantStore.flush();
-        } catch (err) {
-          await billingPersistenceFailure(request, reply, replayKey, err);
-          return reply;
-        }
-        trackAnalytics(request.log, "subscription_activated", {
-          plan_tier: result.subscription.planTier,
-          billing_cycle: result.subscription.billingCycle,
+          trackAnalytics(request.log, "subscription_activated", {
+            plan_tier: result.subscription.planTier,
+            billing_cycle: result.subscription.billingCycle,
+          });
+          return reply.code(200).send({ received: true, subscription: result.subscription });
         });
-        return reply.code(200).send({ received: true, subscription: result.subscription });
       }
 
       const sig = request.headers["x-qtrust-billing-signature"];
@@ -397,26 +427,28 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         typeof eventId === "string" && eventId.trim() !== ""
           ? `id:${eventId.trim()}`
           : `sig:${signatureKey}`;
-      const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
-      if (alreadyHandled) return reply;
-      const updated = processBillingWebhookEvent(
-        internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
-      );
-      if (!updated) {
-        return reply.code(404).send({ error: "Organization subscription not found" });
-      }
-      queueBillingWebhookEvent(replayKey, "internal", internalEvent.type, updated.orgId);
-      try {
-        await tenantStore.flush();
-      } catch (err) {
-        await billingPersistenceFailure(request, reply, replayKey, err);
-        return reply;
-      }
-      trackAnalytics(request.log, "subscription_activated", {
-        plan_tier: updated.planTier,
-        billing_cycle: updated.billingCycle,
+      return await serializeBillingWebhook(replayKey, async () => {
+        const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
+        if (alreadyHandled) return reply;
+        const updated = processBillingWebhookEvent(
+          internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
+        );
+        if (!updated) {
+          return reply.code(404).send({ error: "Organization subscription not found" });
+        }
+        queueBillingWebhookEvent(replayKey, "internal", internalEvent.type, updated.orgId);
+        try {
+          await tenantStore.flush();
+        } catch (err) {
+          await billingPersistenceFailure(request, reply, replayKey, err);
+          return reply;
+        }
+        trackAnalytics(request.log, "subscription_activated", {
+          plan_tier: updated.planTier,
+          billing_cycle: updated.billingCycle,
+        });
+        return reply.code(200).send({ received: true, subscription: updated });
       });
-      return reply.code(200).send({ received: true, subscription: updated });
     },
   );
 
