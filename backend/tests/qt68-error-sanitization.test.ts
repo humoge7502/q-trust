@@ -3,6 +3,7 @@ import fastify, { type FastifyInstance } from "fastify";
 import pino from "pino";
 import { Writable } from "node:stream";
 import {
+  configuredSecretValues,
   registerErrorHandler,
   redactSensitiveText,
   sanitizeErrorForLog,
@@ -150,6 +151,86 @@ describe("QT-68 error sanitization", () => {
     expect((event.request?.data as unknown)).toBe("[redacted]");
     expect((event.request?.headers as Record<string, string>).authorization).toBe("[redacted]");
     expect((event.extra as Record<string, unknown>).token).toBe("[redacted]");
+  });
+
+  it("redacts bare configured secrets outside URL/key=value shapes", () => {
+    const apiKey = ["qt68", "bare", "api", "value", "71ac"].join("-");
+    const jwt = ["qt68", "bare", "jwt", "value", "93ef"].join("-");
+    const pepper = ["qt68", "bare", "pepper", "value", "c05d"].join("-");
+    const saved = {
+      api: process.env.QTRUST_API_KEYS,
+      jwt: process.env.QTRUST_JWT_SECRET,
+      pepper: process.env.QTRUST_TENANT_KEY_PEPPER,
+    };
+    process.env.QTRUST_API_KEYS = `${apiKey}=did:qtrust:org:qt68`;
+    process.env.QTRUST_JWT_SECRET = jwt;
+    process.env.QTRUST_TENANT_KEY_PEPPER = pepper;
+    try {
+      expect(configuredSecretValues()).toContain(apiKey);
+      const redacted = redactSensitiveText(`failed with ${apiKey} and ${jwt} and ${pepper}`);
+      expect(redacted).not.toContain(apiKey);
+      expect(redacted).not.toContain(jwt);
+      expect(redacted).not.toContain(pepper);
+      expect(redacted).toContain("[redacted]");
+
+      const sentry = sanitizeSentryEvent({ message: `error ${jwt}`, extra: { cause: `x ${pepper}` } });
+      expect(JSON.stringify(sentry)).not.toContain(jwt);
+      expect(JSON.stringify(sentry)).not.toContain(pepper);
+    } finally {
+      if (saved.api === undefined) delete process.env.QTRUST_API_KEYS;
+      else process.env.QTRUST_API_KEYS = saved.api;
+      if (saved.jwt === undefined) delete process.env.QTRUST_JWT_SECRET;
+      else process.env.QTRUST_JWT_SECRET = saved.jwt;
+      if (saved.pepper === undefined) delete process.env.QTRUST_TENANT_KEY_PEPPER;
+      else process.env.QTRUST_TENANT_KEY_PEPPER = saved.pepper;
+    }
+  });
+
+  it("sanitizes untrusted 4xx errors while keeping validation messages", async () => {
+    const secret = ["qt68", "untrusted", "four", "hundred", "4c1f"].join("-");
+    const saved = process.env.QTRUST_BILLING_WEBHOOK_SECRET;
+    process.env.QTRUST_BILLING_WEBHOOK_SECRET = secret;
+    try {
+      const app = fastify({ logger: false });
+      registerErrorHandler(app);
+      app.get("/provider-error", async () => {
+        throw Object.assign(
+          new Error(`provider rejected ${secret} at https://provider.example.invalid/v1`),
+          { statusCode: 422, code: "provider_rejected" },
+        );
+      });
+      await app.ready();
+      const res = await app.inject({ method: "GET", url: "/provider-error" });
+      expect(res.statusCode).toBe(422);
+      expect(res.json()).toMatchObject({ statusCode: 422, code: "provider_rejected" });
+      expect(res.body).not.toContain(secret);
+      expect(res.body).not.toContain("provider.example.invalid");
+      await app.close();
+
+      const validationApp = fastify({ logger: false });
+      registerErrorHandler(validationApp);
+      validationApp.get(
+        "/validate",
+        {
+          schema: {
+            querystring: {
+              type: "object",
+              properties: { limit: { type: "integer" } },
+              required: ["limit"],
+            },
+          },
+        },
+        async () => ({ ok: true }),
+      );
+      await validationApp.ready();
+      const invalid = await validationApp.inject({ method: "GET", url: "/validate?limit=nope" });
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json().message).toContain("limit");
+      await validationApp.close();
+    } finally {
+      if (saved === undefined) delete process.env.QTRUST_BILLING_WEBHOOK_SECRET;
+      else process.env.QTRUST_BILLING_WEBHOOK_SECRET = saved;
+    }
   });
 });
 

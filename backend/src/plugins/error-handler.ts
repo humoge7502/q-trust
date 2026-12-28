@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { STATUS_CODES } from "node:http";
 
 /**
  * QT-68: central place for keeping internal error details out of API
@@ -19,14 +20,48 @@ const SENSITIVE_PARAM =
   /(?<![A-Za-z0-9])(api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|token|secret|signature|auth|password|passwd|private[-_]?key|key)=([^&#\s"'<>]+)/gi;
 const SENSITIVE_HEADER =
   /\b(x-api-key|x-qtrust-api-key|authorization|cookie)\s*[:=]\s*[^\s,;]+/gi;
+const SECRET_ENV_NAME =
+  /(secret|token|password|passwd|pepper|passphrase|private_key|api_key|api_keys|apikey|credential|deployer|relayer|master_key|provider_key)/i;
+
+/**
+ * Collect configured secret values (and the key portions of comma-separated
+ * API-key lists) so a bare secret echoed in an error message or stack is still
+ * redacted, even when it is not part of a URL/key=value pattern.
+ */
+export function configuredSecretValues(env: NodeJS.ProcessEnv = process.env): string[] {
+  const values = new Set<string>();
+  const add = (value: unknown): void => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+    if (trimmed.length >= 6) values.add(trimmed);
+  };
+  for (const [name, value] of Object.entries(env)) {
+    if (!value || !SECRET_ENV_NAME.test(name)) continue;
+    add(value);
+    if (/API_KEYS?$/i.test(name)) {
+      for (const entry of value.split(",")) {
+        const trimmed = entry.trim();
+        if (!trimmed) continue;
+        add(trimmed);
+        const eq = trimmed.indexOf("=");
+        if (eq > 0) add(trimmed.slice(0, eq));
+      }
+    }
+  }
+  return [...values].sort((a, b) => b.length - a.length);
+}
 
 /** Strip URLs, credentials and key/value secrets from free-form error text. */
 export function redactSensitiveText(input: string): string {
-  return input
+  let out = input
     .replace(CREDENTIAL_SCHEME, "$1 [redacted]")
     .replace(URL_PATTERN, "[url]")
     .replace(SENSITIVE_PARAM, (_match, name: string) => `${name}=[redacted]`)
     .replace(SENSITIVE_HEADER, "$1: [redacted]");
+  for (const secret of configuredSecretValues()) {
+    out = out.split(secret).join("[redacted]");
+  }
+  return out;
 }
 
 /**
@@ -90,7 +125,17 @@ export function registerErrorHandler(server: FastifyInstance): void {
         : 500;
 
     if (statusCode < 500) {
-      return reply.status(statusCode).send(error);
+      const source = error as { message?: unknown; code?: unknown };
+      const message =
+        typeof source.message === "string" && source.message.length > 0
+          ? redactSensitiveText(source.message)
+          : STATUS_CODES[statusCode] ?? "Request failed";
+      return reply.status(statusCode).send({
+        statusCode,
+        error: STATUS_CODES[statusCode] ?? "Error",
+        message,
+        ...(typeof source.code === "string" ? { code: source.code } : {}),
+      });
     }
 
     const requestId = String(request.id);
