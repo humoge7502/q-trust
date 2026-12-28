@@ -166,17 +166,41 @@ export async function hashPasswordAsync(password: string): Promise<string> {
   return `scrypt$${salt}$${derived.toString("hex")}`;
 }
 
-/** Non-blocking constant-time password verification (QT-61). */
-export async function verifyPasswordAsync(
-  password: string,
-  stored: string,
-): Promise<boolean> {
+/**
+ * QT-87: a valid-format scrypt hash that no password is expected to match.
+ * `verifyPasswordOrDummy` uses it so a login for an unknown account still pays
+ * the same scrypt cost as a wrong password for a known account. Generated at
+ * load with a random salt (same parameters as every stored hash) so no
+ * credential-like literal lives in source.
+ */
+const DUMMY_PASSWORD_HASH = hashPassword(randomBytes(16).toString("hex"));
+
+/**
+ * QT-87: async scrypt verification so a login attempt does not block the
+ * event loop for the KDF duration. Same format and constant-time compare as
+ * verifyPassword.
+ */
+export async function verifyPasswordAsync(password: string, stored: string): Promise<boolean> {
   const parts = stored.split("$");
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
   const [, salt, hashHex] = parts;
   const expected = Buffer.from(hashHex, "hex");
   const actual = (await scryptAsync(password, salt, expected.length)) as Buffer;
   return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+/**
+ * QT-87: verify a login password without revealing whether the account exists
+ * through the work performed. A missing account verifies against the dummy
+ * hash (identical scrypt parameters), and only a real stored hash can succeed.
+ */
+export async function verifyPasswordOrDummy(
+  password: string,
+  stored: string | null | undefined,
+): Promise<boolean> {
+  const target = stored ?? DUMMY_PASSWORD_HASH;
+  const matched = await verifyPasswordAsync(password, target);
+  return stored != null && matched;
 }
 
 function b64url(input: Buffer | string): string {
