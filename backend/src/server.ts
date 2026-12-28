@@ -159,7 +159,12 @@ export async function buildServer(): Promise<FastifyInstance> {
       },
     },
     bodyLimit: 1 * 1024 * 1024,
-    ajv: { customOptions: { coerceTypes: false } },
+    // QT-51: removeAdditional:false — Fastify's AJV default silently strips
+    // properties a schema forbids with additionalProperties:false. That made an
+    // "unknown body fields are rejected" requirement unenforceable: the
+    // handler never sees the field and cannot refuse it. With removal off an
+    // unknown property is a validation error (400) instead of a silent drop.
+    ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
     // QT-04: behind a tunnel/edge proxy the socket peer is the proxy, so
     // request.ip is identical for every caller unless the forwarded chain is
     // trusted. Off by default — see resolveTrustProxy().
@@ -194,7 +199,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   // route (120 req/min default); this hook persists internal tenant state and
   // is not a user-facing route handler.
   // codeql[js/missing-rate-limiting]
-  server.addHook("onSend", async (_request, _reply, payload) => {
+  server.addHook("onSend", async (request, reply, payload) => {
     try {
       await tenantStore.flush();
     } catch (err) {
@@ -205,6 +210,24 @@ export async function buildServer(): Promise<FastifyInstance> {
         );
       } else {
         server.log.warn({ err }, "TenantStore flush failed (state not yet durable)");
+      }
+      // QT-47: a rejected flush means the resulting state could not be
+      // confirmed durable. The handler already changed in-memory state and a
+      // later request can flush it, so this outcome is ambiguous: do not tell
+      // the client to retry blindly, since that can duplicate the effect. Only
+      // replace a successful mutation response; preserve reads and
+      // pre-existing errors.
+      const status = reply.statusCode;
+      const acknowledgedWrite =
+        request.method !== "GET" && request.method !== "HEAD" && status >= 200 && status < 300;
+      if (acknowledgedWrite) {
+        const body = JSON.stringify({
+          error: "state_not_durable",
+          message:
+            "The request was processed, but the outcome is ambiguous: the resulting state could not be confirmed durable. Verify the resource before retrying; do not retry automatically.",
+        });
+        reply.code(503).type("application/json; charset=utf-8");
+        return body;
       }
     }
     return payload;

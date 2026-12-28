@@ -4,9 +4,11 @@
  * These tests pin the shipped flow — prefilled sample, one click, four rows —
  * and the two failure surfaces (bad JSON, planner down).
  */
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { PlanningPanel } from "@/components/planning-panel";
+import { clearOperatorSession } from "@/lib/operator-session";
+import { setOperatorKey } from "@/lib/operator-key";
 
 const PLAN_RESPONSE = {
   planner_mode: "embedded-onnx",
@@ -43,8 +45,21 @@ function mockFetch(status: number, body: unknown) {
   });
 }
 
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 describe("PlanningPanel", () => {
   beforeEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    clearOperatorSession();
+    setOperatorKey(null);
+    window.sessionStorage.clear();
+    vi.unstubAllGlobals();
+  });
 
   it("ships a prefilled CBOM so one click renders the ranked plan", async () => {
     const fetchMock = mockFetch(200, PLAN_RESPONSE);
@@ -145,5 +160,80 @@ describe("PlanningPanel", () => {
     expect(screen.getByText(/16\.7% less QRD vs doctrine/)).toBeInTheDocument();
     expect(screen.getByText(/2× teams/)).toBeInTheDocument();
     expect(String(fetchMock.mock.calls[0][0])).toContain("/v1/plan/objective");
+  });
+
+  it("collects an operator key and retries the AI advisor with the new session", async () => {
+    const OPERATOR_KEY = ["qt81", "frontend", "operator", "key"].join("-");
+    const SESSION_TOKEN = ["qt81", "frontend", "session", "token"].join("-");
+    const adviceResponse = {
+      provider: "deterministic-fallback",
+      model: "qtrust-pattern-ast-v1",
+      generated_at: "2026-12-28T00:00:00.000Z",
+      executive_summary: "Start with the RSA signing path.",
+      plan_mode: "deterministic",
+      remediations: [
+        {
+          rank: 1,
+          asset_id: "asset-0001",
+          algorithm: "RSA-2048",
+          target_pqc: "ML-DSA-65",
+          priority_rationale: "Internet-facing signature code.",
+          why_first: "Highest exposure.",
+          developer_steps: ["Replace RSA signing with ML-DSA."],
+          code_example: "import { sign } from '@noble/post-quantum/ml-dsa';",
+          verification_step: "Run the signature conformance tests.",
+        },
+      ],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/session") {
+        return jsonResponse(
+          {
+            sessionToken: SESSION_TOKEN,
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          },
+          200,
+        );
+      }
+      if (url.endsWith("/v1/advise")) {
+        const headers = new Headers(init?.headers);
+        if (!headers.get("x-qtrust-session")) {
+          return jsonResponse(
+            { code: "operator_key_required", error: "operator access required" },
+            403,
+          );
+        }
+        return jsonResponse(adviceResponse, 200);
+      }
+      throw new Error(`Unhandled request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<PlanningPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "AI Remediation Advisor" }));
+
+    await waitFor(() =>
+      expect(screen.getByText("Operator access required")).toBeInTheDocument(),
+    );
+    expect(screen.getByText("/v1/advise")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Q-Trust API key"), {
+      target: { value: OPERATOR_KEY },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("migration-advice-view")).toBeInTheDocument(),
+    );
+    expect(screen.getByText("Start with the RSA signing path.")).toBeInTheDocument();
+
+    const adviceCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).endsWith("/v1/advise"),
+    );
+    expect(adviceCalls).toHaveLength(2);
+    expect(new Headers(adviceCalls[1][1]?.headers).get("x-qtrust-session")).toBe(
+      SESSION_TOKEN,
+    );
   });
 });
