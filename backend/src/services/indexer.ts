@@ -36,6 +36,7 @@ import {
   AuditRegistryAbi,
 } from "../lib/abis.js";
 import { normalizeWebhookValue } from "./webhook-serialization.js";
+import { subjectAddress } from "./org-binding.js";
 
 const { Pool } = pg;
 
@@ -511,7 +512,9 @@ export async function resolveEventOwner(
   try {
     const res = await pool.query(sql, [id]);
     const value = res.rows[0]?.[column];
-    return typeof value === "string" && value.trim() ? value : null;
+    if (typeof value !== "string") return null;
+    const owner = value.trim();
+    return owner && subjectAddress(owner) ? owner : null;
   } catch (err) {
     console.warn("Indexer: owner lookup failed; webhook skipped:", specKey, err);
     return null;

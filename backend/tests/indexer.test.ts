@@ -3,6 +3,10 @@ import { decodeEventLog, encodeAbiParameters, encodeEventTopics, type Abi } from
 import { AssetRegistryAbi } from "../src/lib/abis.js";
 import { fanOut } from "../src/services/webhook.js";
 
+const ORG_ADDRESS = "0x1111111111111111111111111111111111111111";
+const VENDOR_ADDRESS = "0x2222222222222222222222222222222222222222";
+const ORG_TWO_ADDRESS = "0x3333333333333333333333333333333333333333";
+
 /**
  * QT-07/QT-08 poll-loop contract:
  *  - logs from every stream are merged and applied in (block, logIndex)
@@ -250,9 +254,9 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
   });
 
   it("routes update, retirement, revocation and verification events to their resolved owners", async () => {
-    hoisted.owners.set("assets:0xasset1", "0xorg1");
-    hoisted.owners.set("attestations:0xatt1", "0xvendor1");
-    hoisted.owners.set("migrations:0xmig1", "0xorg2");
+    hoisted.owners.set("assets:0xasset1", ORG_ADDRESS);
+    hoisted.owners.set("attestations:0xatt1", VENDOR_ADDRESS);
+    hoisted.owners.set("migrations:0xmig1", ORG_TWO_ADDRESS);
     hoisted.logsByEvent = {
       CBOMUpdated: [
         log(100, 0, {
@@ -286,10 +290,10 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
         "migrations.verified",
       ].sort(),
     );
-    expect(routed.find((call) => call.type === "assets.updated")?.orgDid).toBe("0xorg1");
-    expect(routed.find((call) => call.type === "assets.retired")?.orgDid).toBe("0xorg1");
-    expect(routed.find((call) => call.type === "attestations.revoked")?.orgDid).toBe("0xvendor1");
-    expect(routed.find((call) => call.type === "migrations.verified")?.orgDid).toBe("0xorg2");
+    expect(routed.find((call) => call.type === "assets.updated")?.orgDid).toBe(ORG_ADDRESS);
+    expect(routed.find((call) => call.type === "assets.retired")?.orgDid).toBe(ORG_ADDRESS);
+    expect(routed.find((call) => call.type === "attestations.revoked")?.orgDid).toBe(VENDOR_ADDRESS);
+    expect(routed.find((call) => call.type === "migrations.verified")?.orgDid).toBe(ORG_TWO_ADDRESS);
     expect(routed.find((call) => call.type === "assets.updated")?.payload).toMatchObject({
       event: "assets.updated",
       args: { assetId: "0xasset1" },
@@ -318,21 +322,25 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
   });
 
   it("resolves the owner for direct and id-only event types", async () => {
-    hoisted.owners.set("assets:0xasset1", "0xorg1");
-    hoisted.owners.set("attestations:0xatt1", "0xvendor1");
-    hoisted.owners.set("migrations:0xmig1", "0xorg2");
+    hoisted.owners.set("assets:0xasset1", ORG_ADDRESS);
+    hoisted.owners.set("attestations:0xatt1", VENDOR_ADDRESS);
+    hoisted.owners.set("migrations:0xmig1", ORG_TWO_ADDRESS);
     const idx = await import("../src/services/indexer.js");
 
-    expect(await idx.resolveEventOwner("assets", { orgDid: "0xorg1" })).toBe("0xorg1");
-    expect(await idx.resolveEventOwner("assets.updated", { assetId: "0xasset1" })).toBe("0xorg1");
-    expect(await idx.resolveEventOwner("assets.retired", { assetId: "0xasset1" })).toBe("0xorg1");
-    expect(await idx.resolveEventOwner("attestations", { vendorDid: "0xvendor1" })).toBe("0xvendor1");
-    expect(await idx.resolveEventOwner("attestations.revoked", { attestationId: "0xatt1" })).toBe(
-      "0xvendor1",
+    expect(await idx.resolveEventOwner("assets", { orgDid: ORG_ADDRESS })).toBe(ORG_ADDRESS);
+    expect(await idx.resolveEventOwner("assets.updated", { assetId: "0xasset1" })).toBe(ORG_ADDRESS);
+    expect(await idx.resolveEventOwner("assets.retired", { assetId: "0xasset1" })).toBe(ORG_ADDRESS);
+    expect(await idx.resolveEventOwner("attestations", { vendorDid: VENDOR_ADDRESS })).toBe(
+      VENDOR_ADDRESS,
     );
-    expect(await idx.resolveEventOwner("migrations", { orgDid: "0xorg2" })).toBe("0xorg2");
+    expect(await idx.resolveEventOwner("attestations.revoked", { attestationId: "0xatt1" })).toBe(
+      VENDOR_ADDRESS,
+    );
+    expect(await idx.resolveEventOwner("migrations", { orgDid: ORG_TWO_ADDRESS })).toBe(
+      ORG_TWO_ADDRESS,
+    );
     expect(await idx.resolveEventOwner("migrations.verified", { migrationId: "0xmig1" })).toBe(
-      "0xorg2",
+      ORG_TWO_ADDRESS,
     );
     expect(await idx.resolveEventOwner("assets.updated", { assetId: "0xmissing" })).toBeNull();
     expect(await idx.resolveEventOwner("attestations.revoked", { attestationId: "0xmissing" })).toBeNull();
@@ -365,6 +373,27 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
 
     expect(hoisted.fanOut).not.toHaveBeenCalled();
     // Unresolved webhook ownership must not stall indexing.
+    expect(idx.getIndexerStatus().lagBlocks).toBe(0);
+  });
+
+  it("does not fan out an owner that cannot be narrowed to an organisation address", async () => {
+    hoisted.owners.set("assets:0xasset-did", "did:qtrust:org-1");
+    hoisted.logsByEvent = {
+      CBOMUpdated: [
+        log(100, 0, {
+          assetId: "0xasset-did",
+          newCbomHash: "0xhash",
+          newMetadataURI: "",
+          timestamp: 1700000000,
+        }),
+      ],
+    };
+
+    const idx = await start();
+    idx.stopIndexer();
+    await flushFanOut();
+
+    expect(hoisted.fanOut).not.toHaveBeenCalled();
     expect(idx.getIndexerStatus().lagBlocks).toBe(0);
   });
 
