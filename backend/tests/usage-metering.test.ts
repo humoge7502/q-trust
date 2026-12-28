@@ -179,7 +179,7 @@ describe("D-05 usage metering", () => {
   });
 
   it("meters enterprise reports for JWT callers exactly once per request", async () => {
-    const onboarded = onboardEnterpriseCustomer({
+    const onboarded = await onboardEnterpriseCustomer({
       organizationName: "Metered Reports",
       ownerEmail: "reports@metered.example",
       ownerName: "Report Owner",
