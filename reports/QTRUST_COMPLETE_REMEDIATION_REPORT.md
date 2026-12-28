@@ -306,7 +306,7 @@ All are unmerged (owner-only merge authority). Postgres-backed paths in #339/#34
 | #351 | be9b042 + eaed067 | #251 (QT-68) central error handler with generic 5xx body + requestId; URL/key redaction in Pino and Sentry; typed relay errors only | green (41 pass, 4 skipping) |
 | #353 | 17fc5bc | #264 (QT-82) allowlisted subprocess env; assurance SIGKILL + close-before-release; GPU daemon shares the Python limiter | green (40 pass, 4 skipping) |
 | #355 | 628a298 | #265 (QT-80) hosted scanner proxy runs route auth/operator/quota guards before forwarding; registered routes only; credential header allowlist; raw body + 1 MiB cap | green (40 pass, 4 skipping) |
-| #357 | 3edf7cb | #259 (QT-79) restore secure JSON parsing (`secure-json-parse`, __proto__/constructor rejection) and retain raw bytes only for the billing webhook | CI running (19 pass, 20 pending, 5 skipping at last check) |
+| #357 | 3edf7cb | #259 (QT-79) restore secure JSON parsing (`secure-json-parse`, __proto__/constructor rejection) and retain raw bytes only for the billing webhook | green (40 pass, 4 skipping) |
 | #360 | b6426c1 | #291 (QT-108) access tokens bound to refresh families; logout, refresh reuse and member removal revoke the whole family | green (40 pass, 4 skipping) |
 | #362 | 4ecebcc | #243 (QT-62) bounded dependency manifest parsers: linear Maven scanner, line-based Ruby parsers, service-level file/byte limits | CI running (37 pending, 4 skipping at last check) |
 | #363 | 33d240b | #256 (QT-72) tenant API-key scope allowlist/enforcement, expiry/lastUsedAt, per-org active-key quota, aligned default scopes | CI running (37 pending, 4 skipping at last check) |
