@@ -43,6 +43,70 @@ export const LEGACY_LEDGER_VERSION = "1.0";
 /** Hard cap on the JSONL fallback chain length; Postgres keeps full history. */
 const MAX_EVIDENCE_CHAIN_LENGTH = 10_000;
 
+export interface EvidenceLimits {
+  maxDataBytes: number;
+  maxOrgEntries: number;
+  maxOrgDailyEntries: number;
+  maxChainEntries: number;
+}
+
+function boundedEnvInt(name: string, fallback: number, min: number, max: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw >= min && raw <= max ? Math.floor(raw) : fallback;
+}
+
+export function evidenceLimitsFromEnv(): EvidenceLimits {
+  return {
+    maxDataBytes: boundedEnvInt("QTRUST_EVIDENCE_MAX_BYTES", 8 * 1024, 256, 1024 * 1024),
+    maxOrgEntries: boundedEnvInt("QTRUST_EVIDENCE_ORG_QUOTA", 5_000, 1, 1_000_000),
+    maxOrgDailyEntries: boundedEnvInt("QTRUST_EVIDENCE_ORG_DAILY_QUOTA", 1_000, 1, 1_000_000),
+    maxChainEntries: boundedEnvInt("QTRUST_EVIDENCE_MAX_CHAIN_ENTRIES", 100_000, 1, 10_000_000),
+  };
+}
+
+export class EvidencePayloadTooLargeError extends Error {
+  readonly code = "EVIDENCE_PAYLOAD_TOO_LARGE";
+  constructor(readonly maxBytes: number) {
+    super(`Evidence data exceeds the ${maxBytes}-byte serialized limit`);
+    this.name = "EvidencePayloadTooLargeError";
+  }
+}
+
+export class EvidenceQuotaExceededError extends Error {
+  readonly code = "EVIDENCE_QUOTA_EXCEEDED";
+  constructor(
+    readonly scope: "org_total" | "org_daily" | "global",
+    readonly limit: number,
+  ) {
+    super(`Evidence quota exceeded (${scope}, limit ${limit})`);
+    this.name = "EvidenceQuotaExceededError";
+  }
+}
+
+export function assertEvidencePayloadBounds(
+  data: unknown,
+  limits: EvidenceLimits = evidenceLimitsFromEnv(),
+): void {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(data);
+  } catch {
+    throw new EvidencePayloadTooLargeError(limits.maxDataBytes);
+  }
+  if (
+    typeof serialized !== "string" ||
+    Buffer.byteLength(serialized, "utf8") > limits.maxDataBytes
+  ) {
+    throw new EvidencePayloadTooLargeError(limits.maxDataBytes);
+  }
+}
+
+function orgIdFromData(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const value = (data as Record<string, unknown>).orgDid;
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 const TABLE = "evidence_chain";
 
 /** Arbitrary constant for `pg_advisory_xact_lock`; scoped to this table. */
@@ -54,13 +118,18 @@ export type EvidenceStoreMode = "postgres" | "jsonl";
 
 export interface EvidenceStore {
   readonly mode: EvidenceStoreMode;
-  append(data: unknown): Promise<LedgerEntry>;
+  append(data: unknown, options?: { orgId?: string | null }): Promise<LedgerEntry>;
   list(): Promise<LedgerEntry[]>;
   /** Tail entries in ascending chain order (QT-05: paginated reads). */
   listRecent(limit: number): Promise<LedgerEntry[]>;
   /** Total retained entries (QT-05: cache key / chain length without loading all rows). */
   count(): Promise<number>;
   find(chainIndex: number): Promise<LedgerEntry | null>;
+  countForOrg(orgId: string): Promise<number>;
+  /** Verify the complete chain with keyset-paginated reads (bounded memory). */
+  verifyBatched(options?: { batchSize?: number }): Promise<
+    ChainVerification & { chainLength: number; head: LedgerEntry | null }
+  >;
   /**
    * Chain head as (chainIndex, integrityHash), or null when empty (QT-20).
    *
@@ -203,10 +272,14 @@ export async function verifyChainCached(
   if (chainVerifyCache && chainVerifyCache.key === key && now - chainVerifyCache.at < CHAIN_VERIFY_CACHE_TTL_MS) {
     return { ...chainVerifyCache.result, chainLength };
   }
-  const entries = await store.list();
-  const result = verifyChain(entries);
+  const verified = await store.verifyBatched();
+  const result: ChainVerification = {
+    valid: verified.valid,
+    ...(verified.reason ? { reason: verified.reason } : {}),
+    ...(verified.failedIndex !== undefined ? { failedIndex: verified.failedIndex } : {}),
+  };
   chainVerifyCache = { key, result, at: now };
-  return { ...result, chainLength: entries.length };
+  return { ...result, chainLength: verified.chainLength };
 }
 
 /** Test seam: drop the cached chain verification. */
@@ -306,8 +379,15 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
                data           JSONB NOT NULL,
                previous_hash  TEXT NOT NULL,
                integrity_hash TEXT NOT NULL,
+               org_id         TEXT,
                created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
              )`,
+          );
+          await client.query(
+            `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS org_id TEXT`,
+          );
+          await client.query(
+            `CREATE INDEX IF NOT EXISTS ${table}_org_idx ON ${table} (org_id, chain_index)`,
           );
           // QT-20: append-only enforcement. The chain is tamper-EVIDENT (each
           // row hashes its predecessor) but not tamper-PROOF: a DB-level
@@ -361,17 +441,38 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
   return {
     mode: "postgres",
 
-    async append(data) {
+    async append(data, options) {
+      const limits = evidenceLimitsFromEnv();
+      assertEvidencePayloadBounds(data, limits);
+      const orgId = options?.orgId ?? orgIdFromData(data);
       await ensureSchema();
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
         await client.query("SELECT pg_advisory_xact_lock($1)", [CHAIN_LOCK_KEY]);
+        if (orgId) {
+          const usage = await client.query<{ total: string; daily: string }>(
+            `SELECT COUNT(*)::text AS total,
+                    COUNT(*) FILTER (WHERE created_at > now() - interval '24 hours')::text AS daily
+             FROM ${table}
+             WHERE org_id=$1 OR (org_id IS NULL AND data->>'orgDid'=$1)`,
+            [orgId],
+          );
+          if (Number(usage.rows[0]?.total ?? 0) >= limits.maxOrgEntries) {
+            throw new EvidenceQuotaExceededError("org_total", limits.maxOrgEntries);
+          }
+          if (Number(usage.rows[0]?.daily ?? 0) >= limits.maxOrgDailyEntries) {
+            throw new EvidenceQuotaExceededError("org_daily", limits.maxOrgDailyEntries);
+          }
+        }
         const { rows } = await client.query<{ chain_index: string; integrity_hash: string }>(
           `SELECT chain_index, integrity_hash FROM ${table} ORDER BY chain_index DESC LIMIT 1`,
         );
         const last = rows[0] ?? null;
         const chainIndex = last ? Number(last.chain_index) + 1 : 0;
+        if (chainIndex >= limits.maxChainEntries) {
+          throw new EvidenceQuotaExceededError("global", limits.maxChainEntries);
+        }
         const entry: Omit<LedgerEntry, "integrityHash"> = {
           version: CURRENT_LEDGER_VERSION,
           data,
@@ -380,9 +481,9 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
         };
         const full: LedgerEntry = { ...entry, integrityHash: computeIntegrityHash(entry) };
         await client.query(
-          `INSERT INTO ${table} (chain_index, version, data, previous_hash, integrity_hash)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [full.chainIndex, full.version, data, full.previousHash, full.integrityHash],
+          `INSERT INTO ${table} (chain_index, version, data, previous_hash, integrity_hash, org_id)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [full.chainIndex, full.version, data, full.previousHash, full.integrityHash, orgId],
         );
         await client.query("COMMIT");
         return full;
@@ -431,6 +532,58 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
       return rows[0] ? rowToEntry(rows[0]) : null;
     },
 
+    async countForOrg(orgId) {
+      await ensureSchema();
+      const { rows } = await pool.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ${table}
+         WHERE org_id=$1 OR (org_id IS NULL AND data->>'orgDid'=$1)`,
+        [orgId],
+      );
+      return Number(rows[0]?.n ?? 0);
+    },
+
+    async verifyBatched(options = {}) {
+      await ensureSchema();
+      const batchSize = Math.max(1, Math.min(5000, Math.floor(options.batchSize ?? 500)));
+      let after = -1;
+      let first = true;
+      let previousHash = GENESIS_HASH;
+      let chainLength = 0;
+      let head: LedgerEntry | null = null;
+      for (;;) {
+        const { rows } = await pool.query<EvidenceRow>(
+          `SELECT chain_index, version, data, previous_hash, integrity_hash
+           FROM ${table} WHERE chain_index > $1 ORDER BY chain_index ASC LIMIT $2`,
+          [after, batchSize],
+        );
+        if (rows.length === 0) break;
+        for (const row of rows) {
+          const entry = rowToEntry(row);
+          if (first) {
+            if (entry.chainIndex === 0 && entry.previousHash !== GENESIS_HASH) {
+              return { valid: false, reason: "previous_hash_mismatch", failedIndex: entry.chainIndex, chainLength, head };
+            }
+          } else {
+            if (entry.chainIndex !== after + 1) {
+              return { valid: false, reason: "chain_index_mismatch", failedIndex: entry.chainIndex, chainLength, head };
+            }
+            if (entry.previousHash !== previousHash) {
+              return { valid: false, reason: "previous_hash_mismatch", failedIndex: entry.chainIndex, chainLength, head };
+            }
+          }
+          if (!matchesIntegrityHash(entry, entry.integrityHash)) {
+            return { valid: false, reason: "integrity_hash_mismatch", failedIndex: entry.chainIndex, chainLength, head };
+          }
+          first = false;
+          after = entry.chainIndex;
+          previousHash = entry.integrityHash;
+          head = entry;
+          chainLength += 1;
+        }
+      }
+      return { valid: true, chainLength, head };
+    },
+
     async head() {
       await ensureSchema();
       const { rows } = await pool.query<{ chain_index: string; integrity_hash: string }>(
@@ -453,14 +606,17 @@ function createJsonlStore(): EvidenceStore {
     path.join(process.env.QTRUST_DATA_DIR || "/var/lib/qtrust", "evidence_chain.jsonl");
 
   const chain: LedgerEntry[] = [];
+  const orgIds = new Map<number, string>();
 
-  function push(entry: LedgerEntry): void {
+  function push(entry: LedgerEntry, orgId?: string): void {
     chain.push(entry);
+    if (orgId) orgIds.set(entry.chainIndex, orgId);
     if (chain.length > MAX_EVIDENCE_CHAIN_LENGTH) {
       console.warn(
         `Evidence chain exceeded ${MAX_EVIDENCE_CHAIN_LENGTH} entries — oldest entry evicted from memory (file log retains full history)`,
       );
-      chain.shift();
+      const evicted = chain.shift();
+      if (evicted) orgIds.delete(evicted.chainIndex);
     }
   }
 
@@ -492,7 +648,7 @@ function createJsonlStore(): EvidenceStore {
         ) {
           throw new Error("entry missing chain metadata");
         }
-        push(entry);
+        push(entry, orgIdFromData(entry.data) ?? undefined);
       } catch {
         // A torn final write (crash mid-append) leaves a partial trailing line —
         // skip it quietly-ish; corruption elsewhere is worth a louder warning.
@@ -523,7 +679,35 @@ function createJsonlStore(): EvidenceStore {
 
   return {
     mode: "jsonl",
-    async append(data) {
+    async append(data, options) {
+      const limits = evidenceLimitsFromEnv();
+      assertEvidencePayloadBounds(data, limits);
+      const orgId = options?.orgId ?? orgIdFromData(data);
+      if (chain.length >= limits.maxChainEntries) {
+        throw new EvidenceQuotaExceededError("global", limits.maxChainEntries);
+      }
+      if (orgId) {
+        let total = 0;
+        let daily = 0;
+        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        for (const existing of chain) {
+          const owner = orgIds.get(existing.chainIndex) ?? orgIdFromData(existing.data);
+          if (owner !== orgId) continue;
+          total += 1;
+          const timestamp =
+            existing.data && typeof existing.data === "object"
+              ? (existing.data as Record<string, unknown>).timestamp
+              : undefined;
+          const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
+          if (Number.isFinite(parsed) && parsed >= cutoff) daily += 1;
+        }
+        if (total >= limits.maxOrgEntries) {
+          throw new EvidenceQuotaExceededError("org_total", limits.maxOrgEntries);
+        }
+        if (daily >= limits.maxOrgDailyEntries) {
+          throw new EvidenceQuotaExceededError("org_daily", limits.maxOrgDailyEntries);
+        }
+      }
       const last = chain.length ? chain[chain.length - 1] : null;
       const entry: Omit<LedgerEntry, "integrityHash"> = {
         version: CURRENT_LEDGER_VERSION,
@@ -532,7 +716,7 @@ function createJsonlStore(): EvidenceStore {
         chainIndex: last ? last.chainIndex + 1 : 0,
       };
       const full: LedgerEntry = { ...entry, integrityHash: computeIntegrityHash(entry) };
-      push(full);
+      push(full, orgId ?? undefined);
       persist(full);
       return full;
     },
@@ -548,6 +732,82 @@ function createJsonlStore(): EvidenceStore {
     },
     async find(chainIndex) {
       return chain.find((entry) => entry.chainIndex === chainIndex) ?? null;
+    },
+    async countForOrg(orgId) {
+      return chain.filter(
+        (entry) => (orgIds.get(entry.chainIndex) ?? orgIdFromData(entry.data)) === orgId,
+      ).length;
+    },
+    async verifyBatched(options = {}) {
+      const batchSize = Math.max(1, Math.min(5000, Math.floor(options.batchSize ?? 500)));
+      let first = true;
+      let previousIndex = -1;
+      let previousHash = GENESIS_HASH;
+      let head: LedgerEntry | null = null;
+      let chainLength = 0;
+      for (let offset = 0; offset < chain.length; offset += batchSize) {
+        const batch = chain.slice(offset, offset + batchSize);
+        for (const entry of batch) {
+          if (
+            typeof entry.chainIndex !== "number" ||
+            typeof entry.previousHash !== "string" ||
+            typeof entry.integrityHash !== "string"
+          ) {
+            return {
+              valid: false,
+              reason: "malformed_entry",
+              failedIndex: entry.chainIndex ?? chainLength,
+              chainLength,
+              head,
+            };
+          }
+          if (first) {
+            if (entry.chainIndex === 0 && entry.previousHash !== GENESIS_HASH) {
+              return {
+                valid: false,
+                reason: "previous_hash_mismatch",
+                failedIndex: entry.chainIndex,
+                chainLength,
+                head,
+              };
+            }
+          } else {
+            if (entry.chainIndex !== previousIndex + 1) {
+              return {
+                valid: false,
+                reason: "chain_index_mismatch",
+                failedIndex: entry.chainIndex,
+                chainLength,
+                head,
+              };
+            }
+            if (entry.previousHash !== previousHash) {
+              return {
+                valid: false,
+                reason: "previous_hash_mismatch",
+                failedIndex: entry.chainIndex,
+                chainLength,
+                head,
+              };
+            }
+          }
+          if (!matchesIntegrityHash(entry, entry.integrityHash)) {
+            return {
+              valid: false,
+              reason: "integrity_hash_mismatch",
+              failedIndex: entry.chainIndex,
+              chainLength,
+              head,
+            };
+          }
+          first = false;
+          previousIndex = entry.chainIndex;
+          previousHash = entry.integrityHash;
+          head = entry;
+          chainLength += 1;
+        }
+      }
+      return { valid: true, chainLength, head };
     },
     async head() {
       const last = chain.length ? chain[chain.length - 1] : null;
