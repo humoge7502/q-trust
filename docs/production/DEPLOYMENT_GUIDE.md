@@ -27,27 +27,32 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 
 ### Existing Compose Volumes (QT-98 Upgrade)
 
-`/docker-entrypoint-initdb.d` scripts run only when the PostgreSQL data directory is initialized.
-For an existing volume, after updating Compose run the idempotent role/grant provisioning script once
-as the database owner, then update the environment and restart the API:
+`/docker-entrypoint-initdb.d` scripts run only when the PostgreSQL data directory is initialized, so
+role provisioning is not left to those scripts. Compose runs `postgres` -> `migrate` -> `db-role` ->
+`api` for both fresh and existing volumes. `db-role` runs the idempotent
+`ops/postgres/99_app_role.sh` after migrations on every startup:
 
 ```bash
-docker compose up -d postgres
-docker compose exec postgres sh /docker-entrypoint-initdb.d/99_app_role.sh
-# Set QTRUST_PG_URL to qtrust_app (restricted runtime role) and
-# QTRUST_MIGRATION_DB_URL to the bootstrap owner role, then:
-docker compose up -d api
+docker compose up -d
+docker compose logs migrate db-role
 ```
 
-The script creates/updates the `NOSUPERUSER NOBYPASSRLS` runtime role, creates the
-`tenant_state_snapshots` table as the owner, and grants DML only (no schema CREATE). The runtime
-role must not own tenant tables; normalized sync/hydration verifies owner, RLS and FORCE RLS flags.
+Set a `POSTGRES_APP_PASSWORD` distinct from the bootstrap `POSTGRES_PASSWORD`; the two must never be
+the same. The one-shot `db-role` service creates/updates the `NOSUPERUSER NOCREATEDB NOCREATEROLE
+NOREPLICATION NOBYPASSRLS` runtime role, revokes schema `CREATE`, grants DML only, revokes all
+privileges on `schema_migrations`, and sets default privileges for future tables. The one-shot
+`migrate` service receives the bootstrap/admin URI; the runtime API container explicitly clears
+`POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` and `QTRUST_MIGRATION_DB_URL` from its inherited
+environment. The runtime role must not own tenant tables; normalized sync/hydration verifies owner,
+RLS and FORCE RLS flags.
 
 | Variable | Service | Requirement |
 |---|---|---|
 | `NODE_ENV` | `api`, `frontend` | `production` |
-| `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI for a non-superuser role without `BYPASSRLS`, SSL enabled (Compose creates `POSTGRES_APP_USER`, default `qtrust_app`) |
-| `QTRUST_MIGRATION_DB_URL` | `api` / deploy | Optional owner/admin PostgreSQL URI for migrations; defaults to `QTRUST_PG_URL`. Compose passes the bootstrap owner role here while `QTRUST_PG_URL` uses the restricted runtime role. |
+| `POSTGRES_PASSWORD` | `postgres`, `migrate`, `db-role` | Bootstrap/admin password; never passed to the runtime API container |
+| `POSTGRES_APP_USER` / `POSTGRES_APP_PASSWORD` | `db-role`, Compose interpolation | Restricted runtime role (`qtrust_app` default) and a password distinct from `POSTGRES_PASSWORD` |
+| `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI for the non-superuser role without `BYPASSRLS`, SSL enabled; Compose uses `POSTGRES_APP_USER` / `POSTGRES_APP_PASSWORD` |
+| `QTRUST_MIGRATION_DB_URL` | `migrate` / deploy only | Owner/admin PostgreSQL URI for versioned migrations. Compose passes it only to the one-shot `migrate` container; the API runtime does not receive it. |
 | `QTRUST_REDIS_URL` | `api`, `planner` | Authenticated Redis 7 URI (`rediss://...`) |
 | `QTRUST_JWT_SECRET` | `api` | Random high-entropy secret (`>= 32` characters) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |
@@ -62,14 +67,35 @@ role must not own tenant tables; normalized sync/hydration verifies owner, RLS a
 
 ## 4. Database Migrations & Backup / Restore
 
-### Applying Migrations (Idempotent Order)
-1. `backend/src/db/schema.sql`
-2. `backend/src/db/migrations/001_dependency_scans.sql`
-3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
-4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
-5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
+### Applying Migrations (Versioned Runner)
 
-All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+Fresh Compose volumes initialize the legacy baseline from `schema.sql` plus `001`–`004` via
+`/docker-entrypoint-initdb.d/`; the one-shot `migrate` service then adopts and versions that schema.
+Do not mount newer numbered migrations into `docker-entrypoint-initdb.d` — the migrate service owns
+all pending migrations.
+
+The QT-85 runner uses immutable numbered files (`migrations/000_baseline.sql` plus numbered SQL
+files) under a PostgreSQL advisory lock. Each migration and its `schema_migrations` version/checksum
+row commit atomically; a changed checksum fails closed. Existing pre-versioned databases are
+compared object-for-object against the baseline and historical migrations built in a rolled-back
+scratch schema. Only a complete match is adopted, with all historical version rows inserted in one
+transaction; a partial schema, missing table/column/index/constraint/RLS policy, or interrupted
+adoption is refused or rolled back and can be re-run cleanly after repair or restore. Migration
+`005_tenant_state_snapshots.sql` creates the snapshot table and adds its `version` column to existing
+volumes as the admin-owned migration path.
+
+```bash
+# Development/source checkout
+npm --prefix backend run migrate
+
+# Built production artifact / runtime image
+npm --prefix backend run migrate:prod
+node backend/dist/db/migrate.js
+```
+
+`backend` `npm run build` copies `schema.sql` and `migrations/` into `dist/db/`, so the compiled
+runner works without the source tree. Serverless deployments must run the migration command as a
+deploy step before starting the new API revision.
 
 ### Backup & Restore Verification Procedure
 ```bash

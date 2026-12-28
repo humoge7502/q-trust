@@ -29,8 +29,13 @@ services:
       - PORT=3001
       - HOST=0.0.0.0
       - QTRUST_REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379
-      - QTRUST_PG_URL=postgres://${POSTGRES_APP_USER:-qtrust_app}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
-      - QTRUST_MIGRATION_DB_URL=postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
+      - QTRUST_PG_URL=postgres://${POSTGRES_APP_USER:-qtrust_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
+      # The bootstrap-admin password and migration URI belong to the one-shot
+      # migrate/db-role services only. Clear them explicitly because the shared
+      # env_file would otherwise pass them into the runtime API container.
+      - POSTGRES_PASSWORD=
+      - POSTGRES_APP_PASSWORD=
+      - QTRUST_MIGRATION_DB_URL=
       - QTRUST_PLANNER_URL=http://planner:8000
       - QTRUST_CODEBERT_URL=http://ml-inference:8010
       - QTRUST_PLANNER_API_KEY=${QTRUST_PLANNER_API_KEY:?QTRUST_PLANNER_API_KEY must be set in .env}
@@ -52,6 +57,48 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      db-role:
+        condition: service_completed_successfully
+    networks:
+      - qtrust-net
+
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: qtrust-backend:2.2.0
+    container_name: qtrust-migrate
+    restart: "no"
+    environment:
+      - NODE_ENV=production
+      - QTRUST_MIGRATION_DB_URL=postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
+    command: ["node", "dist/db/migrate.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - qtrust-net
+
+  db-role:
+    image: postgres:16-alpine
+    container_name: qtrust-db-role
+    restart: "no"
+    environment:
+      # Same admin URI as migrate, so a hosted-mode override provisions the
+      # role on the same database that received the migrations.
+      - QTRUST_MIGRATION_DB_URL=postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
+      - POSTGRES_USER=${POSTGRES_USER:-qtrust}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      - POSTGRES_APP_USER=${POSTGRES_APP_USER:-qtrust_app}
+      - POSTGRES_APP_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env and differ from POSTGRES_PASSWORD}
+    volumes:
+      - ./ops/postgres/99_app_role.sh:/opt/qtrust/99_app_role.sh:ro
+    entrypoint: ["sh", "/opt/qtrust/99_app_role.sh"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     networks:
       - qtrust-net
 
@@ -103,7 +150,6 @@ services:
       - POSTGRES_USER=${POSTGRES_USER:-qtrust}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       - POSTGRES_DB=${POSTGRES_DB:-qtrust}
-      - POSTGRES_APP_USER=${POSTGRES_APP_USER:-qtrust_app}
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./backend/src/db/schema.sql:/docker-entrypoint-initdb.d/00_schema.sql:ro
@@ -115,8 +161,6 @@ services:
       # login-refresh path failed.
       - ./backend/src/db/migrations/003_enterprise_auth.sql:/docker-entrypoint-initdb.d/03_enterprise_auth.sql:ro
       - ./backend/src/db/migrations/004_enterprise_roles_expansion.sql:/docker-entrypoint-initdb.d/04_enterprise_roles_expansion.sql:ro
-      - ./backend/src/db/migrations/005_tenant_state_snapshots.sql:/docker-entrypoint-initdb.d/05_tenant_state_snapshots.sql:ro
-      - ./ops/postgres/99_app_role.sh:/docker-entrypoint-initdb.d/99_app_role.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qtrust} -d ${POSTGRES_DB:-qtrust}"]
       interval: 5s
