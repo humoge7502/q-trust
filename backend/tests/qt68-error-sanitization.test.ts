@@ -47,6 +47,44 @@ describe("QT-68 error sanitizer", () => {
     expect(safe.message).not.toContain(TEST_KEY);
     expect(JSON.stringify(safe)).not.toContain(TEST_KEY);
   });
+
+  it("redacts key=binding API keys and purpose peppers from bare messages, logs and 4xx responses", async () => {
+    const apiKey = ["qt68", "bound", "api", "value", "83fa"].join("-");
+    const pepper = ["qt68", "purpose", "pepper", "value", "9b2c"].join("-");
+    const savedApiKeys = process.env.QTRUST_API_KEYS;
+    const savedPepper = process.env.QTRUST_TENANT_KEY_PEPPER;
+    process.env.QTRUST_API_KEYS = `${apiKey}=did:qtrust:org:qt68`;
+    process.env.QTRUST_TENANT_KEY_PEPPER = pepper;
+    try {
+      const redacted = redactSensitiveText(`bare ${apiKey} and ${pepper}`);
+      expect(redacted).not.toContain(apiKey);
+      expect(redacted).not.toContain(pepper);
+      expect(redacted).toContain("[redacted]");
+
+      const log = sanitizeErrorForLog(new Error(`failure ${apiKey} ${pepper}`));
+      expect(log.message).not.toContain(apiKey);
+      expect(log.message).not.toContain(pepper);
+      expect(log.stack ?? "").not.toContain(apiKey);
+      expect(log.stack ?? "").not.toContain(pepper);
+
+      const app = Fastify({ logger: false });
+      installErrorHandler(app);
+      app.get("/leak", async () => {
+        throw Object.assign(new Error(`bad upstream ${apiKey} ${pepper}`), { statusCode: 422 });
+      });
+      await app.ready();
+      const res = await app.inject({ method: "GET", url: "/leak" });
+      expect(res.statusCode).toBe(422);
+      expect(res.body).not.toContain(apiKey);
+      expect(res.body).not.toContain(pepper);
+      await app.close();
+    } finally {
+      if (savedApiKeys === undefined) delete process.env.QTRUST_API_KEYS;
+      else process.env.QTRUST_API_KEYS = savedApiKeys;
+      if (savedPepper === undefined) delete process.env.QTRUST_TENANT_KEY_PEPPER;
+      else process.env.QTRUST_TENANT_KEY_PEPPER = savedPepper;
+    }
+  });
 });
 
 describe("QT-68 central Fastify error handler", () => {

@@ -7,7 +7,7 @@ const SECRET_HEADER_PATTERN =
 const SECRET_ASSIGNMENT_PATTERN =
   /\b(api[-_]?key|access[-_]?token|token|secret|password|credential)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
 const SENSITIVE_ENV_NAME =
-  /(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE[_-]?KEY|SIGNING[_-]?KEY|ENCRYPTION[_-]?KEY|_DSN)/i;
+  /(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE[_-]?KEY|SIGNING[_-]?KEY|ENCRYPTION[_-]?KEY|MASTER[_-]?KEY|PROVIDER[_-]?KEY|PEPPER|_DSN)/i;
 
 /**
  * Replace configured secret values and credential-shaped text before an error
@@ -22,10 +22,11 @@ function configuredSecretValues(): string[] {
     if (!value || value.length < 8 || !SENSITIVE_ENV_NAME.test(name)) continue;
     values.add(value);
     // QTRUST_API_KEYS can contain `key=binding` comma-separated entries. Redact
-    // the secret half too, not only an exact echo of the whole variable.
+    // the credential (the left-hand side) too, not only an exact echo of the
+    // whole variable or the non-secret organisation binding on the right.
     for (const part of value.split(/[,\s]+/)) {
       const equals = part.indexOf("=");
-      const piece = equals >= 0 ? part.slice(equals + 1) : part;
+      const piece = equals > 0 ? part.slice(0, equals) : part;
       if (piece.length >= 8) values.add(piece);
     }
   }
