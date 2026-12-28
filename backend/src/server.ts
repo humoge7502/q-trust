@@ -34,6 +34,7 @@ import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
 import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
+import { assertRuntimeConfig } from "./services/runtime-config.js";
 import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
 
 dotenv.config({ quiet: true });
@@ -130,6 +131,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   // Fail closed in every runtime path (standalone and serverless): production
   // must inject real JWT/KMS/webhook secrets before any route is registered.
   assertEnterpriseConfig();
+  // QT-76: malformed limits/RPC/provider/indexer settings fail at boot rather
+  // than during a request or background worker.
+  assertRuntimeConfig();
   // ajv coerceTypes:false — Mission 3 Phase 7: Fastify's default scalar
   // coercion silently turns `code: 42` into "42" before schema validation,
   // so mistyped JSON is scanned instead of rejected. Strict types at the
