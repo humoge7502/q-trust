@@ -396,7 +396,7 @@ export async function scanGithubRepo(options: {
   try {
     // QT-92: digest the extracted tree's content, not the archive bytes (gzip
     // and tar metadata would make the same tree hash differently).
-    evidenceDigest = computeRepoTreeDigest(archive);
+    evidenceDigest = await computeRepoTreeDigest(archive);
   } catch (err) {
     if (err instanceof RepoArchiveError) {
       throw new RepoScanError("repository archive could not be parsed", 422);

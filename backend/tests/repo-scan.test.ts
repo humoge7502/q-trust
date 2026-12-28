@@ -204,7 +204,7 @@ describe("POST /v1/scan/repo", () => {
     // QT-92: the evidence digest is the canonical extracted-tree digest, not
     // SHA-256 of the archive bytes (mtime/uid metadata would change that).
     const { computeRepoTreeDigest } = await import("../src/services/repo-tree-digest.js");
-    expect(body.manifest.evidence_digest).toBe(computeRepoTreeDigest(archive));
+    expect(body.manifest.evidence_digest).toBe(await computeRepoTreeDigest(archive));
     expect(body.manifest.evidence_digest).not.toBe(
       (await import("node:crypto")).createHash("sha256").update(archive).digest("hex"),
     );
@@ -312,6 +312,30 @@ describe("POST /v1/scan/repo", () => {
     expect(res.statusCode).toBe(502);
     expect(res.json().error).toContain("redirected off GitHub");
     // R-1: resolution (1) + refused tarball fetch (1); no further hops.
+    expect(fetchCalls).toHaveLength(2);
+    await app.close();
+  });
+
+  it("refuses a redirect that downgrades codeload from https to http", async () => {
+    const resolvedSha = "e".repeat(40);
+    stubFetch((url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
+      return new Response(null, {
+        status: 302,
+        headers: { location: "http://codeload.github.com/octocat/Spoon-Knife/tar.gz/evil" },
+      });
+    });
+    const app = await scannerApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/scan/repo",
+      headers: { "x-api-key": API_KEY },
+      payload: { repo: "octocat/Spoon-Knife" },
+    });
+    expect(res.statusCode).toBe(502);
+    expect(res.json().error).toContain("redirected off GitHub");
     expect(fetchCalls).toHaveLength(2);
     await app.close();
   });
