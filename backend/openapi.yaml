@@ -2081,16 +2081,31 @@ components:
 
     StatsResponse:
       type: object
-      required: [totalScans, totalFindings, riskLevels, complianceScores, scanHistory, timestamp]
+      required: [totalScans, totalFindings, retainedScans, retainedFindings, scope, retention, historyPersistent, scanHistory, timestamp]
       properties:
-        totalScans: { type: integer }
-        totalFindings: { type: integer }
-        riskLevels:
+        totalScans:
+          type: integer
+          description: Compatibility alias for retainedScans; deployment-wide scans in the retained window.
+        totalFindings:
+          type: integer
+          description: Compatibility alias for retainedFindings; findings in retained scans.
+        retainedScans:
+          type: integer
+          description: Deployment-wide scans in the bounded retained history window.
+        retainedFindings:
+          type: integer
+          description: Findings in the bounded retained history window.
+        scope:
+          type: string
+          enum: [deployment]
+        retention:
           type: object
-          additionalProperties: { type: integer }
-        complianceScores:
-          type: object
-          additionalProperties: { type: integer }
+          required: [maxEntries, rollingWindow, oldestEntryAt]
+          properties:
+            maxEntries: { type: integer }
+            rollingWindow: { type: boolean }
+            oldestEntryAt: { type: string, format: date-time, nullable: true }
+        historyPersistent: { type: boolean }
         scanHistory:
           type: array
           items:
