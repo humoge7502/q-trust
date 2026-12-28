@@ -8,8 +8,8 @@
  * unless the caller presents its own credential — see
  * `lib/api-route-policy.ts`. Server-side scans, the AI planner, evidence
  * creation, GPU analysis and estate statistics likewise require an operator
- * key; only verification, risk scoring, compliance evaluation and the
- * migration roadmap are open to every visitor and never need this panel.
+ * key; only verification, risk scoring, stateless analysis and the migration
+ * roadmap are open to every visitor and never need this panel.
  * Before this component the affected controls simply failed with an opaque
  * 403; they now render either a proactive "Operator access" panel or an
  * in-context prompt.
@@ -206,7 +206,7 @@ export function OperatorAccessPanel({
             Server-side scans, the AI planner, evidence creation, GPU analysis,
             relayer submissions, workspace writes, webhook mutations and
             credential issuance require the caller&rsquo;s own key. Public
-            verification, risk scoring, compliance evaluation and the migration
+            verification, risk scoring, stateless analysis and the migration
             roadmap are open to every visitor and need no key.
           </p>
           <KeyField />
@@ -230,8 +230,8 @@ export function OperatorAccessPanel({
         Server-side scans, the AI planner, evidence creation, GPU analysis,
         relayer submissions, workspace writes, webhook mutations and credential
         issuance require the caller&rsquo;s own key. Public verification, risk
-        scoring, compliance evaluation and the migration roadmap are open to
-        every visitor and need no key.
+        scoring, stateless analysis and the migration roadmap are open to every
+        visitor and need no key.
       </p>
       <KeyField />
     </details>
@@ -259,8 +259,8 @@ export function OperatorAccessInline({
     >
       <p className="font-semibold">Operator access required</p>
       <p className="mt-1 leading-5">
-        <code className="rounded bg-card/70 px-1 font-mono">{endpoint}</code> mutates
-        on-chain state or spends relayer gas, so it needs an API key. Add your Q-Trust API
+        <code className="rounded bg-card/70 px-1 font-mono">{endpoint}</code> requires
+        caller-supplied operator credentials, so it needs an API key. Add your Q-Trust API
         key to continue, or call the API directly with your own key.
       </p>
       {current ? (

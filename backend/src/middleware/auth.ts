@@ -1,8 +1,15 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
-import { keyFingerprint, revokeSession, validateSession } from '../services/operator-sessions.js';
+import {
+  isOperatorSessionToken,
+  keyFingerprint,
+  revokeSession,
+  sha256Hex,
+  validateSession,
+} from '../services/operator-sessions.js';
 import { verifyAccessTokenShared } from '../services/enterprise-auth.js';
 import { tenantStore } from '../services/tenant-store.js';
+import { revalidatedEnterpriseUser } from './rbac.js';
 import {
   operatorOnlyViolation,
   orgScopeViolation,
@@ -155,10 +162,10 @@ function configuredApiKeys(): ConfiguredKey[] {
  * only. No hashing: a configured key is mapped to its position in
  * QTRUST_API_KEYS (found by constant-time comparison), so the bucket is a
  * non-reversible handle that is stable across replicas and restarts and
- * carries no key material. An unrecognised credential (a bad guess or an
- * operator session token) shares one bucket and is rate-limited per IP like
- * anonymous traffic. keyFingerprint() (scrypt) remains the identifier stored
- * in sessions and audit records.
+ * carries no key material. An unrecognised credential shares one bucket and
+ * is rate-limited per IP like anonymous traffic; operator-session tokens are
+ * classified further by the async variant below. keyFingerprint() (scrypt)
+ * remains the identifier stored in sessions and audit records.
  */
 export function presentedKeyBucket(request: Pick<FastifyRequest, "headers">): string {
   const provided = request.headers['x-api-key'];
@@ -174,6 +181,105 @@ export function presentedKeyBucket(request: Pick<FastifyRequest, "headers">): st
     if (record) return `t${record.id}`;
   }
   return 'k?';
+}
+
+const SESSION_BUCKET_CACHE_TTL_MS = 10_000;
+const MAX_SESSION_BUCKET_CACHE = 4096;
+export const MAX_SESSION_LOOKUPS_PER_IP_PER_MINUTE = 120;
+const SESSION_LOOKUP_WINDOW_MS = 60_000;
+const MAX_SESSION_LOOKUP_IPS = 4096;
+
+interface SessionBucketCacheEntry {
+  bucket: string;
+  expiresAt: number;
+}
+
+interface SessionLookupWindow {
+  windowStart: number;
+  count: number;
+}
+
+const sessionBucketCache = new Map<string, SessionBucketCacheEntry>();
+const sessionLookupWindows = new Map<string, SessionLookupWindow>();
+
+function consumeSessionLookupBudget(ip: string, now: number): boolean {
+  const key = ip || 'unknown';
+  let entry = sessionLookupWindows.get(key);
+  if (!entry || now - entry.windowStart >= SESSION_LOOKUP_WINDOW_MS) {
+    sessionLookupWindows.delete(key);
+    entry = { windowStart: now, count: 0 };
+  }
+  if (entry.count >= MAX_SESSION_LOOKUPS_PER_IP_PER_MINUTE) {
+    sessionLookupWindows.delete(key);
+    sessionLookupWindows.set(key, entry);
+    return false;
+  }
+  entry.count += 1;
+  sessionLookupWindows.delete(key);
+  sessionLookupWindows.set(key, entry);
+  if (sessionLookupWindows.size > MAX_SESSION_LOOKUP_IPS) {
+    const oldest = sessionLookupWindows.keys().next().value;
+    if (oldest !== undefined && oldest !== key) sessionLookupWindows.delete(oldest);
+  }
+  return true;
+}
+
+function rememberSessionBucket(tokenHash: string, bucket: string, now: number): void {
+  if (sessionBucketCache.size >= MAX_SESSION_BUCKET_CACHE) {
+    const oldest = sessionBucketCache.keys().next().value;
+    if (oldest !== undefined) sessionBucketCache.delete(oldest);
+  }
+  sessionBucketCache.set(tokenHash, {
+    bucket,
+    expiresAt: now + SESSION_BUCKET_CACHE_TTL_MS,
+  });
+}
+
+/**
+ * QT-97: async variant used by the rate-limiter key generator. Only a value
+ * with the exact operator-session token shape can reach session storage;
+ * malformed or unrelated API-key guesses stay on the synchronous path. A
+ * per-IP lookup budget bounds storage work before validation, and successful
+ * token-to-bucket mappings are cached briefly so the auth hook's own
+ * validation is not repeated on every request.
+ *
+ * Static, tenant and anonymous credentials keep the synchronous
+ * classification. A session-storage failure falls back to the anonymous `k?`
+ * bucket rather than throwing from the rate-limit key generator.
+ */
+export async function presentedKeyBucketForRateLimit(
+  request: Pick<FastifyRequest, 'headers'> & { ip?: string },
+  now = Date.now(),
+): Promise<string> {
+  const sync = presentedKeyBucket(request);
+  if (sync !== 'k?') return sync;
+  const provided = request.headers['x-api-key'];
+  if (typeof provided !== 'string' || !provided || !isOperatorSessionToken(provided)) return sync;
+
+  const tokenHash = sha256Hex(provided);
+  const cached = sessionBucketCache.get(tokenHash);
+  if (cached) {
+    if (cached.expiresAt > now) return cached.bucket;
+    sessionBucketCache.delete(tokenHash);
+  }
+
+  if (!consumeSessionLookupBudget(request.ip ?? 'unknown', now)) return sync;
+  try {
+    const session = await validateSession(provided);
+    if (!session || !(await sessionIssuerStillValid(session))) return sync;
+    const keys = configuredApiKeys();
+    let bucket = `s${session.keyFingerprint}`;
+    for (let i = 0; i < keys.length; i++) {
+      if (safeEquals(keyFingerprint(keys[i].key), session.keyFingerprint)) {
+        bucket = `k${i}`;
+        break;
+      }
+    }
+    rememberSessionBucket(tokenHash, bucket, now);
+    return bucket;
+  } catch {
+    return sync;
+  }
 }
 
 const TENANT_KEY_PREFIX = 'qt_ent_';
@@ -459,11 +565,21 @@ export async function requireApiKeyOrEnterprise(
   if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
     const claims = await verifyAccessTokenShared(authorization.slice('Bearer '.length).trim());
     if (claims) {
-      request.enterpriseUser = claims;
+      // QT-52: this is the second JWT entry point. Without the same
+      // revalidation applied by requireEnterpriseAuth, a removed member's
+      // still-valid token would keep authenticating through the mixed gate.
+      const user = revalidatedEnterpriseUser(claims);
+      if (!user) {
+        return reply.code(401).send({
+          error: 'Membership is no longer active for this organisation',
+          code: 'membership_revoked',
+        });
+      }
+      request.enterpriseUser = user;
       request.operatorAuth = {
         type: 'tenant',
-        keyFingerprint: keyFingerprint(`${claims.sub}:${claims.orgId}`),
-        org: { kind: 'did', did: `did:qtrust:org:${claims.orgId}` },
+        keyFingerprint: keyFingerprint(`${user.sub}:${user.orgId}`),
+        org: { kind: 'did', did: `did:qtrust:org:${user.orgId}` },
         scopes: ['enterprise-jwt'],
       };
       return undefined;

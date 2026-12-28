@@ -171,6 +171,16 @@ class EnterpriseKmsManager {
     return m ? Number(m[2]) : 0;
   }
 
+  /** Highest stored version for a global (null) or per-org ring. */
+  private maxVersionFor(orgId: string | null): number {
+    return Math.max(
+      0,
+      ...Array.from(this.keys.keys())
+        .filter((id) => orgOfKeyId(id) === orgId)
+        .map((id) => this.versionOf(id)),
+    );
+  }
+
   private assertOrgId(orgId: string): void {
     if (!ORG_ID_PATTERN.test(orgId)) {
       throw new Error("Invalid organisation id for KMS key derivation");
@@ -209,12 +219,7 @@ class EnterpriseKmsManager {
     this.assertOrgId(orgId);
     const current = this.ensureOrgKey(orgId);
     current.status = "decrypt-only";
-    const maxVersion = Math.max(
-      0,
-      ...Array.from(this.keys.keys())
-        .filter((id) => orgOfKeyId(id) === orgId)
-        .map((id) => this.versionOf(id)),
-    );
+    const maxVersion = this.maxVersionFor(orgId);
     const keyId = `qtrust-kms-org-${orgId}-v${maxVersion + 1}`;
     const mat = this.deriveKeyMaterial(keyId);
     this.keys.set(keyId, mat);
@@ -272,24 +277,29 @@ class EnterpriseKmsManager {
   }
 
   /**
-   * Resolve key material by id. Unknown version ids of the canonical form are
-   * re-derived from the master secret (so rotation survives a restart); forged
-   * ids are refused. Key identity is always derived, never trusted from input.
+   * Resolve key material by id. Only versions that were created and loaded
+   * from persisted state are resolvable. Deriving an arbitrary canonical id
+   * on lookup let an attacker grow the key cache and caused CPU exhaustion;
+   * forged/nonexistent ids are rejected without mutating state.
    */
   private resolveKey(keyId: string): InternalKeyMaterial | undefined {
     const existing = this.keys.get(keyId);
     if (existing) return existing;
-    if (!KEY_ID_PATTERN.test(keyId)) return undefined;
-    const mat = this.deriveKeyMaterial(keyId, new Date().toISOString(), "decrypt-only");
-    this.keys.set(keyId, mat);
-    return mat;
+    const match = KEY_ID_PATTERN.exec(keyId);
+    if (!match) return undefined;
+    const version = Number(match[2]);
+    if (!Number.isSafeInteger(version) || version < 1) return undefined;
+    const orgId = match[1] ?? null;
+    if (version > this.maxVersionFor(orgId)) return undefined;
+    // Known version range but no stored material: never synthesize a version
+    // that no rotation/persisted state authorized.
+    return undefined;
   }
 
   rotateKey(): ManagedKeyVersion {
     const prev = this.keys.get(this.activeKeyId);
     if (prev) prev.status = "decrypt-only";
-    const globalKeys = Array.from(this.keys.keys()).filter((k) => orgOfKeyId(k) === null);
-    const maxVersion = Math.max(0, ...globalKeys.map((k) => this.versionOf(k)));
+    const maxVersion = this.maxVersionFor(null);
     const keyId = `qtrust-kms-v${maxVersion + 1}`;
     const mat = this.deriveKeyMaterial(keyId);
     this.keys.set(keyId, mat);

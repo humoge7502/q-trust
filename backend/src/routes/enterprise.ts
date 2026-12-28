@@ -7,9 +7,15 @@ import {
   signAccessToken,
   signEmailVerificationToken,
   verifyEmailVerificationToken,
-  verifyPassword,
+  verifyPasswordOrDummy,
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
+import {
+  beginLoginAttempt,
+  finishLoginAttempt,
+  recordLoginFailure,
+  recordLoginSuccess,
+} from "../services/login-throttle.js";
 import {
   issueRefreshToken,
   revokeRefreshToken,
@@ -115,42 +121,57 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     },
     async (request, reply) => {
       const body = request.body as { email: string; password: string };
-      const user = tenantStore.getUserByEmail(body.email);
-      if (!user || !verifyPassword(body.password, user.passwordHash)) {
-        trackAnalytics(request.log, "login_failed", { reason: "invalid_credentials" });
-        return reply.code(401).send({ error: "Invalid email or password" });
+      const admission = beginLoginAttempt(body.email);
+      if (!admission.admitted) {
+        trackAnalytics(request.log, "login_failed", { reason: "throttled" });
+        reply.header("Retry-After", String(admission.retryAfterSeconds));
+        return reply.code(429).send({ error: "Too many failed login attempts. Try again later." });
       }
-      const membership = tenantStore.getMembershipForUser(user.id);
-      if (!membership) {
-        trackAnalytics(request.log, "login_failed", { reason: "no_membership" });
-        return reply.code(403).send({ error: "User has no active organization membership" });
+      try {
+        const user = tenantStore.getUserByEmail(body.email);
+        // QT-87: unknown accounts verify against a dummy hash with the same
+        // scrypt work, and hashing is async so attempts do not block the loop.
+        const passwordOk = await verifyPasswordOrDummy(body.password, user?.passwordHash);
+        if (!user || !passwordOk) {
+          recordLoginFailure(body.email);
+          trackAnalytics(request.log, "login_failed", { reason: "invalid_credentials" });
+          return reply.code(401).send({ error: "Invalid email or password" });
+        }
+        recordLoginSuccess(body.email);
+        const membership = tenantStore.getMembershipForUser(user.id);
+        if (!membership) {
+          trackAnalytics(request.log, "login_failed", { reason: "no_membership" });
+          return reply.code(403).send({ error: "User has no active organization membership" });
+        }
+        trackAnalytics(request.log, "login_succeeded", { role: membership.role });
+        const org = tenantStore.getOrganization(membership.orgId);
+        const auth = signAccessToken({
+          userId: user.id,
+          email: user.email,
+          orgId: membership.orgId,
+          role: membership.role,
+        });
+        const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
+        tenantStore.appendAuditLog({
+          orgId: membership.orgId,
+          actorUserId: user.id,
+          actorEmail: user.email,
+          action: "auth.login",
+          resourceType: "user",
+          resourceId: user.id,
+        });
+        return reply.code(200).send({
+          accessToken: auth.token,
+          expiresAt: auth.expiresAt,
+          refreshToken: refresh.refreshToken,
+          refreshTokenExpiresAt: refresh.refreshTokenExpiresAt,
+          emailVerified: user.emailVerified === true,
+          user: { id: user.id, email: user.email, fullName: user.fullName, role: membership.role },
+          organization: org,
+        });
+      } finally {
+        finishLoginAttempt(body.email, admission.token);
       }
-      trackAnalytics(request.log, "login_succeeded", { role: membership.role });
-      const org = tenantStore.getOrganization(membership.orgId);
-      const auth = signAccessToken({
-        userId: user.id,
-        email: user.email,
-        orgId: membership.orgId,
-        role: membership.role,
-      });
-      const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
-      tenantStore.appendAuditLog({
-        orgId: membership.orgId,
-        actorUserId: user.id,
-        actorEmail: user.email,
-        action: "auth.login",
-        resourceType: "user",
-        resourceId: user.id,
-      });
-      return reply.code(200).send({
-        accessToken: auth.token,
-        expiresAt: auth.expiresAt,
-        refreshToken: refresh.refreshToken,
-        refreshTokenExpiresAt: refresh.refreshTokenExpiresAt,
-        emailVerified: user.emailVerified === true,
-        user: { id: user.id, email: user.email, fullName: user.fullName, role: membership.role },
-        organization: org,
-      });
     },
   );
 
