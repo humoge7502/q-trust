@@ -52,6 +52,67 @@ function publicClientFor(url: string): PooledPublicClient {
   return client as PooledPublicClient;
 }
 
+interface ChainIdClient {
+  getChainId: () => Promise<number>;
+}
+
+export interface RpcChainIdCheck {
+  endpoint: string;
+  ok: boolean;
+  chainId?: number;
+  expectedChainId: number;
+  mismatched?: boolean;
+  error?: string;
+}
+
+/**
+ * QT-74: verify every configured endpoint reports the selected chain before
+ * indexing/serving chain calls. A wrong-chain endpoint is permanently disabled
+ * for this process; transport failures retain the normal cooldown behavior.
+ */
+export async function verifyRpcChainIds(
+  clientFor: (url: string) => ChainIdClient = publicClientFor,
+  timeoutMs = 3_000,
+): Promise<RpcChainIdCheck[]> {
+  const checks = await Promise.all(
+    endpoints.map(async (endpoint): Promise<RpcChainIdCheck> => {
+      const label = describeEndpoints([endpoint.url]);
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("chain ID check timed out")), timeoutMs);
+          timer.unref?.();
+        });
+        const chainId = await Promise.race([clientFor(endpoint.url).getChainId(), timeout]);
+        if (chainId !== CHAIN.id) {
+          endpoint.downUntil = Number.POSITIVE_INFINITY;
+          return {
+            endpoint: label,
+            ok: false,
+            chainId,
+            expectedChainId: CHAIN.id,
+            mismatched: true,
+          };
+        }
+        endpoint.downUntil = 0;
+        return { endpoint: label, ok: true, chainId, expectedChainId: CHAIN.id };
+      } catch (err) {
+        endpoint.downUntil = Date.now() + COOLDOWN_MS;
+        return {
+          endpoint: label,
+          ok: false,
+          expectedChainId: CHAIN.id,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }),
+  );
+  updateHealthGauge();
+  return checks;
+}
+
 function walletClientFor(account: Account | Address, url: string): PooledWalletClient {
   const address = typeof account === "string" ? account : account.address;
   const key = `${address.toLowerCase()}|${url}`;

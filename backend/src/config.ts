@@ -82,16 +82,26 @@ export const publicClient = createPublicClient({
  * Never hardcode a real address here; they are chain-specific (Base Sepolia
  * chain-id 84532) and must come from the deploy artifact.
  */
+function contractAddress(envName: string): Address {
+  const raw = optionalEnv(envName, "0x0").trim();
+  if (isZeroAddress(raw)) return "0x0";
+  if (!isValidAddress(raw)) {
+    console.warn("[config] invalid contract address; treating contracts as unconfigured:", envName);
+    return "0x0";
+  }
+  return raw as Address;
+}
+
 export const CONTRACTS = {
-  assetRegistry: (optionalEnv("QTRUST_ASSET_REGISTRY_ADDRESS", "0x0")) as Address,
-  vendorRegistry: (optionalEnv("QTRUST_VENDOR_REGISTRY_ADDRESS", "0x0")) as Address,
-  migrationRegistry: (optionalEnv("QTRUST_MIGRATION_REGISTRY_ADDRESS", "0x0")) as Address,
-  auditRegistry: (optionalEnv("QTRUST_AUDIT_REGISTRY_ADDRESS", "0x0")) as Address,
-  revocationAnchor: (optionalEnv("QTRUST_REVOCATION_ANCHOR_ADDRESS", "0x0")) as Address,
-  policyCommitment: (optionalEnv("QTRUST_POLICY_COMMITMENT_ADDRESS", "0x0")) as Address,
-  schemaRegistry: (optionalEnv("QTRUST_SCHEMA_REGISTRY_ADDRESS", "0x0")) as Address,
-  trustAnchorRegistry: (optionalEnv("QTRUST_TRUST_ANCHOR_REGISTRY_ADDRESS", "0x0")) as Address,
-  evidenceRegistry: (optionalEnv("QTRUST_EVIDENCE_REGISTRY_ADDRESS", "0x0")) as Address,
+  assetRegistry: contractAddress("QTRUST_ASSET_REGISTRY_ADDRESS"),
+  vendorRegistry: contractAddress("QTRUST_VENDOR_REGISTRY_ADDRESS"),
+  migrationRegistry: contractAddress("QTRUST_MIGRATION_REGISTRY_ADDRESS"),
+  auditRegistry: contractAddress("QTRUST_AUDIT_REGISTRY_ADDRESS"),
+  revocationAnchor: contractAddress("QTRUST_REVOCATION_ANCHOR_ADDRESS"),
+  policyCommitment: contractAddress("QTRUST_POLICY_COMMITMENT_ADDRESS"),
+  schemaRegistry: contractAddress("QTRUST_SCHEMA_REGISTRY_ADDRESS"),
+  trustAnchorRegistry: contractAddress("QTRUST_TRUST_ANCHOR_REGISTRY_ADDRESS"),
+  evidenceRegistry: contractAddress("QTRUST_EVIDENCE_REGISTRY_ADDRESS"),
 } as const;
 
 /**
@@ -115,7 +125,9 @@ export function isZeroAddress(address: string): boolean {
 
 /** All contract addresses are configured (used to gate indexer/webhooks). */
 export function allContractsConfigured(): boolean {
-  return Object.values(CONTRACTS).every((address) => !isZeroAddress(address));
+  return Object.values(CONTRACTS).every(
+    (address) => !isZeroAddress(address) && isValidAddress(address),
+  );
 }
 
 /** Thrown when required configuration is missing or invalid. */
