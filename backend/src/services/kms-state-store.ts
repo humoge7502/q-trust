@@ -1,4 +1,4 @@
-﻿import { existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { FileKmsStateStore } from "./kms-file-store.js";
 
 /**
@@ -187,7 +187,7 @@ export class PostgresKmsStateStore implements KmsStateStore {
       await this.pool.query("SELECT key_id FROM kms_key_versions LIMIT 1");
     } catch (err) {
       throw new Error(
-        "KMS shared state is unavailable or migration 005_kms_key_state.sql has not been applied: " +
+        "KMS shared state is unavailable or migration 006_kms_key_state.sql has not been applied: " +
           (err as Error).message,
       );
     }

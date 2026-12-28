@@ -1,4 +1,4 @@
--- Migration 005: Shared KMS key custody state (QT-64 review).
+-- Migration 006: Shared KMS key custody state (QT-64 review).
 -- Idempotent. Applied by the operator before deploying the matching backend;
 -- runtime code performs no DDL because the application role is not a
 -- superuser/table owner.

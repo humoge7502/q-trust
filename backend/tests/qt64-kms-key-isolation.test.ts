@@ -738,7 +738,7 @@ describe("QT-64 shared PostgreSQL KMS custody", () => {
     const db = new FakeKmsDatabase();
     db.missingTables.add("kms_key_rings");
     const manager = pgManager(db, "bootstrap");
-    await expect(manager.ready()).rejects.toThrow(/migration 005_kms_key_state.sql/);
+    await expect(manager.ready()).rejects.toThrow(/migration 006_kms_key_state.sql/);
   });
 
   it("rolls back a rotation when the PostgreSQL commit fails and retries at the next version", async () => {

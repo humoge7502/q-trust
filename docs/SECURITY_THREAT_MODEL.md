@@ -237,7 +237,7 @@ the three open questions are answered.
   authoritative durable state; a wrong master or tampered wrapped seed fails
   closed at boot.
 - **Production/shared topology:** `QTRUST_PG_URL` (or `DATABASE_URL`) is
-  required in production. Migration `005_kms_key_state.sql` creates
+  required in production. Migration `006_kms_key_state.sql` creates
   `kms_key_rings` and `kms_key_versions`; the runtime role needs
   `SELECT/INSERT/UPDATE` and performs no DDL. Key allocation and rotation run
   in one PostgreSQL transaction under a per-ring advisory lock plus
