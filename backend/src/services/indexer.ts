@@ -26,7 +26,7 @@
  */
 import pg from "pg";
 import { parseAbiItem, type AbiEvent, type Address, type Log } from "viem";
-import { CONTRACTS, INDEXER_FROM_BLOCK, isZeroAddress, PG_URL } from "../config.js";
+import { CHAIN_ID, CONTRACTS, INDEXER_FROM_BLOCK, isZeroAddress, PG_URL } from "../config.js";
 import { getPublicClient } from "./rpc-pool.js";
 import { setIndexerLag } from "../plugins/metrics.js";
 import {
@@ -275,12 +275,19 @@ export async function getCursor(key: string): Promise<bigint> {
   return res.rows.length ? BigInt(res.rows[0].block) : BigInt(0);
 }
 
-export async function setCursor(key: string, block: bigint, blockHash = ""): Promise<void> {
+export async function setCursor(
+  key: string,
+  block: bigint,
+  blockHash = "",
+  scanComplete = false,
+): Promise<void> {
   if (!pool) return;
   await pool.query(
-    `INSERT INTO indexer_state (key, block, block_hash, updated_at) VALUES ($1,$2,$3,now())
-     ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash, updated_at=now()`,
-    [key, block.toString(), blockHash],
+    `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+     VALUES ($1,$2,$3,$4,$5,now())
+     ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash,
+       chain_id=EXCLUDED.chain_id, scan_complete=EXCLUDED.scan_complete, updated_at=now()`,
+    [key, block.toString(), blockHash, CHAIN_ID, scanComplete],
   );
 }
 
@@ -344,9 +351,11 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
         // miss the re-executed events.
         for (const s of EVENTS as unknown as EventSpec[]) {
           await client.query(
-            `INSERT INTO indexer_state (key, block, block_hash, updated_at) VALUES ($1, $2, '', now())
-             ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '', updated_at = now()`,
-            [s.key, storedNumber.toString()],
+            `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+             VALUES ($1, $2, '', $3, FALSE, now())
+             ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '',
+               chain_id = EXCLUDED.chain_id, scan_complete = FALSE, updated_at = now()`,
+            [s.key, storedNumber.toString(), CHAIN_ID],
           );
         }
         await client.query("COMMIT");
@@ -431,9 +440,9 @@ async function getUnifiedCursor(): Promise<{ cursor: bigint; hasStored: boolean 
   return { cursor: BigInt(res.rows[0]?.min_block ?? 0), hasStored: true };
 }
 
-async function setAllCursors(block: bigint): Promise<void> {
+async function setAllCursors(block: bigint, scanComplete = false): Promise<void> {
   for (const s of EVENTS as unknown as EventSpec[]) {
-    await setCursor(s.key, block);
+    await setCursor(s.key, block, "", scanComplete);
   }
   lastCursorBlock = block;
 }
@@ -573,7 +582,7 @@ async function runPollIteration(gen: number): Promise<void> {
     }
 
     cursor = chunkEnd + 1n;
-    await setAllCursors(cursor);
+    await setAllCursors(cursor, cursor > head);
     lastLagBlocks = cursor > head ? 0 : Number(head - cursor);
     setIndexerLag(lastLagBlocks);
   }
@@ -675,19 +684,53 @@ export async function startIndexer(): Promise<void> {
  * (no tables) or the indexer may never have completed a first scan (no
  * cursor), in which case an empty query result must not be treated as an
  * authoritative empty chain state.
+ *
+ * QT-102: readiness is per read model. Every required event stream for that
+ * read model must have a cursor recorded for the selected chain, all those
+ * cursors must agree on the same unified block, and the initial scan must have
+ * caught up to the head (scan_complete). A legacy row with no chain_id or a
+ * partial/behind stream set is therefore not authoritative.
  */
-export async function isIndexerReadable(): Promise<boolean> {
+export const INDEXER_STREAM_KEYS = {
+  assets: ["assets", "assets.updated", "assets.retired"],
+  attestations: ["attestations", "attestations.revoked"],
+  migrations: ["migrations", "migrations.verified"],
+  audits: ["audits"],
+  summary: [
+    "assets",
+    "assets.updated",
+    "assets.retired",
+    "migrations",
+    "migrations.verified",
+    "audits",
+  ],
+} as const;
+
+const ALL_STREAM_KEYS = (EVENTS as unknown as EventSpec[]).map((spec) => spec.key);
+
+export async function isIndexerReadable(
+  streams: readonly string[] = ALL_STREAM_KEYS,
+): Promise<boolean> {
   if (!pool) return false;
+  const required = [...new Set(streams)];
+  if (required.length === 0) return false;
   try {
-    const res = await pool.query("SELECT 1 FROM indexer_state LIMIT 1");
-    return res.rows.length > 0;
-  } catch {
+    const res = await pool.query(
+      `SELECT key, block FROM indexer_state
+       WHERE key = ANY($1::text[]) AND chain_id = $2 AND scan_complete = TRUE`,
+      [required, CHAIN_ID],
+    );
+    if (res.rows.length !== required.length) return false;
+    const blocks = new Set(res.rows.map((row: { block?: unknown }) => String(row.block)));
+    return blocks.size === 1;
+  } catch (err) {
+    console.warn("Indexer readiness check failed; falling back to direct RPC reads:", err);
     return false;
   }
 }
 
 export async function querySummary(org: string) {
-  if (!pool || !(await isIndexerReadable())) return null;
+  if (!pool || !(await isIndexerReadable(INDEXER_STREAM_KEYS.summary))) return null;
   const [assets, migrations, audits] = await Promise.all([
     pool.query("SELECT COUNT(*)::int AS count FROM assets WHERE lower(org_did)=lower($1)", [org]),
     pool.query(
@@ -714,7 +757,7 @@ export async function queryAssets(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool || !(await isIndexerReadable())) return null;
+  if (!pool || !(await isIndexerReadable(INDEXER_STREAM_KEYS.assets))) return null;
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -733,7 +776,7 @@ export async function queryAttestations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool || !(await isIndexerReadable())) return null;
+  if (!pool || !(await isIndexerReadable(INDEXER_STREAM_KEYS.attestations))) return null;
   const where = vendor ? "WHERE lower(vendor_did)=lower($1)" : "";
   const params = vendor ? [vendor, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -752,7 +795,7 @@ export async function queryMigrations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool || !(await isIndexerReadable())) return null;
+  if (!pool || !(await isIndexerReadable(INDEXER_STREAM_KEYS.migrations))) return null;
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([

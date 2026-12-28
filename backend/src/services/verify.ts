@@ -22,6 +22,7 @@ import {
 } from "../lib/abis.js";
 import {
   pool,
+  INDEXER_STREAM_KEYS,
   isIndexerReadable,
   queryAssets,
   queryAttestations,
@@ -162,7 +163,7 @@ const auditRegistry = getContract({
  */
 export async function getAsset(assetId: string): Promise<AssetInfo | null> {
   // Indexed path (fast, avoids an RPC round-trip).
-  if (pool && (await isIndexerReadable())) {
+  if (pool && (await isIndexerReadable(INDEXER_STREAM_KEYS.assets))) {
     try {
       const res = await pool.query(
         `SELECT asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active
@@ -359,7 +360,14 @@ export async function getMigrationProgress(
 
   // Indexed path: one SQL round-trip joining migrations to their assets,
   // plus asset and attestation counts — replaces per-migration RPC fetches.
-  if (pool && (await isIndexerReadable())) {
+  if (
+    pool &&
+    (await isIndexerReadable([
+      ...INDEXER_STREAM_KEYS.migrations,
+      ...INDEXER_STREAM_KEYS.assets,
+      ...INDEXER_STREAM_KEYS.attestations,
+    ]))
+  ) {
     try {
       const res = await pool.query(
         `SELECT

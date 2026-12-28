@@ -114,17 +114,50 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
     vi.resetModules();
   });
 
-  it("reports readiness only with a live pool and a persisted cursor", async () => {
-    const { isIndexerReadable } = await import("../src/services/indexer.js");
+  it("requires every stream for the read model, the selected chain and a completed initial scan", async () => {
+    const { isIndexerReadable, INDEXER_STREAM_KEYS } = await import(
+      "../src/services/indexer.js"
+    );
+    const { CHAIN_ID } = await import("../src/config.js");
+    type StateRow = { key: string; block: string; chain_id: number; scan_complete: boolean };
+    const rows: StateRow[] = INDEXER_STREAM_KEYS.assets.map((key) => ({
+      key,
+      block: "100",
+      chain_id: CHAIN_ID,
+      scan_complete: true,
+    }));
+    hoisted.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (!String(sql).includes("FROM indexer_state")) throw new Error(`unexpected query: ${sql}`);
+      const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+      const chainId = params?.[1];
+      const matched = rows.filter(
+        (row) => keys.includes(row.key) && row.chain_id === chainId && row.scan_complete,
+      );
+      return { rows: matched.map((row) => ({ key: row.key, block: row.block })), rowCount: matched.length };
+    });
 
-    hoisted.query.mockResolvedValue({ rows: [], rowCount: 0 });
-    expect(await isIndexerReadable()).toBe(false);
+    expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(true);
 
-    hoisted.query.mockResolvedValue({ rows: [{ ok: 1 }], rowCount: 1 });
-    expect(await isIndexerReadable()).toBe(true);
+    // Only one stream cursor present: the others are unavailable/behind.
+    rows.splice(1);
+    expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
+
+    // A cursor from another chain is not authoritative.
+    rows.splice(0, rows.length, ...INDEXER_STREAM_KEYS.assets.map((key) => ({
+      key, block: "100", chain_id: CHAIN_ID + 1, scan_complete: true,
+    })));
+    expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
+
+    // Initial catch-up incomplete.
+    rows.forEach((row) => { row.chain_id = CHAIN_ID; row.scan_complete = false; });
+    expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
+
+    // Required streams disagree on the unified cursor.
+    rows.forEach((row, index) => { row.scan_complete = true; row.block = String(100 + index); });
+    expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
 
     hoisted.query.mockRejectedValue(new Error('relation "indexer_state" does not exist'));
-    expect(await isIndexerReadable()).toBe(false);
+    expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
   });
 
   it("falls back to RPC when the schema exists but no cursor has been persisted", async () => {
@@ -168,9 +201,13 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
   });
 
   it("falls back when readiness passes but the indexed data query fails", async () => {
-    hoisted.query.mockImplementation(async (sql: string) => {
+    hoisted.query.mockImplementation(async (sql: string, params?: unknown[]) => {
       if (String(sql).includes("FROM indexer_state")) {
-        return { rows: [{ ok: 1 }], rowCount: 1 };
+        const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+        return {
+          rows: keys.map((key) => ({ key, block: "100" })),
+          rowCount: keys.length,
+        };
       }
       if (String(sql).includes("FROM attestations")) {
         throw new Error("connection terminated unexpectedly");

@@ -29,15 +29,21 @@ describe("getMigrationProgress read model", () => {
       QTRUST_AUDIT_REGISTRY_ADDRESS: "0x4444444444444444444444444444444444444444",
     };
     query.mockReset();
-    query.mockResolvedValue({
-      rows: [
-        {
-          total_migrations: 1,
-          verified_migrations: 0,
-          asset_count: 3,
-          attestation_count: 2,
-        },
-      ],
+    query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (String(sql).includes("FROM indexer_state")) {
+        const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+        return { rows: keys.map((key) => ({ key, block: "100" })), rowCount: keys.length };
+      }
+      return {
+        rows: [
+          {
+            total_migrations: 1,
+            verified_migrations: 0,
+            asset_count: 3,
+            attestation_count: 2,
+          },
+        ],
+      };
     });
   });
 
