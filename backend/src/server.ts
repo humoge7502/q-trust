@@ -198,7 +198,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   // route (120 req/min default); this hook persists internal tenant state and
   // is not a user-facing route handler.
   // codeql[js/missing-rate-limiting]
-  server.addHook("onSend", async (_request, _reply, payload) => {
+  server.addHook("onSend", async (request, reply, payload) => {
     try {
       await tenantStore.flush();
     } catch (err) {
@@ -209,6 +209,24 @@ export async function buildServer(): Promise<FastifyInstance> {
         );
       } else {
         server.log.warn({ err }, "TenantStore flush failed (state not yet durable)");
+      }
+      // QT-47: a rejected flush means the resulting state could not be
+      // confirmed durable. The handler already changed in-memory state and a
+      // later request can flush it, so this outcome is ambiguous: do not tell
+      // the client to retry blindly, since that can duplicate the effect. Only
+      // replace a successful mutation response; preserve reads and
+      // pre-existing errors.
+      const status = reply.statusCode;
+      const acknowledgedWrite =
+        request.method !== "GET" && request.method !== "HEAD" && status >= 200 && status < 300;
+      if (acknowledgedWrite) {
+        const body = JSON.stringify({
+          error: "state_not_durable",
+          message:
+            "The request was processed, but the outcome is ambiguous: the resulting state could not be confirmed durable. Verify the resource before retrying; do not retry automatically.",
+        });
+        reply.code(503).type("application/json; charset=utf-8");
+        return body;
       }
     }
     return payload;
