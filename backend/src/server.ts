@@ -28,12 +28,14 @@ import { registerCertifyRoutes } from "./routes/certify.js";
 import { registerAssuranceRoutes } from "./routes/assurance.js";
 import { registerWebhookRoutes } from "./routes/webhooks.js";
 import { registerAuthRoutes } from "./routes/auth.js";
-import { gracefulShutdown, presentedKeyBucket, requireApiKey } from "./middleware/auth.js";
+import { gracefulShutdown, presentedKeyBucketForRateLimit, requireApiKey } from "./middleware/auth.js";
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
+import { registerJsonBodyParser } from "./plugins/json-body-parser.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
 import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
+import { assertRuntimeConfig } from "./services/runtime-config.js";
 import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
 import { installErrorHandler } from "./services/error-handler.js";
 
@@ -101,13 +103,13 @@ export function resolveTrustProxy(): boolean | number | string {
  * probe of random URLs is still counted somewhere rather than sharing one
  * global bucket with legitimate traffic.
  */
-export function rateLimitKey(request: FastifyRequest): string {
+export async function rateLimitKey(request: FastifyRequest): Promise<string> {
   const pattern = request.routeOptions?.url;
   const route =
     typeof pattern === "string" && pattern.length > 0
       ? pattern
       : (request.url.split("?")[0] ?? request.url);
-  return `${request.ip}:${route}:${presentedKeyBucket(request)}`;
+  return `${request.ip}:${route}:${await presentedKeyBucketForRateLimit(request)}`;
 }
 
 /**
@@ -131,6 +133,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   // Fail closed in every runtime path (standalone and serverless): production
   // must inject real JWT/KMS/webhook secrets before any route is registered.
   assertEnterpriseConfig();
+  // QT-76: malformed limits/RPC/provider/indexer settings fail at boot rather
+  // than during a request or background worker.
+  assertRuntimeConfig();
   // ajv coerceTypes:false — Mission 3 Phase 7: Fastify's default scalar
   // coercion silently turns `code: 42` into "42" before schema validation,
   // so mistyped JSON is scanned instead of rejected. Strict types at the
@@ -172,29 +177,10 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   installErrorHandler(server);
 
-  // Preserve the exact raw JSON bytes for HMAC verification (the billing
-  // webhook signs the bytes the provider sent, not a re-serialization).
-  // Fastify's default JSON parser is replaced so `request.rawBody` is always
-  // available; behavior for empty/invalid JSON mirrors the default (400).
-  server.removeContentTypeParser("application/json");
-  server.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
-    const raw = typeof body === "string" ? body : body.toString("utf8");
-    (req as FastifyRequest & { rawBody?: string }).rawBody = raw;
-    if (raw.length === 0) {
-      const err = new Error(
-        "Body cannot be empty when content-type is set to application/json",
-      ) as Error & { statusCode?: number; code?: string };
-      err.statusCode = 400;
-      err.code = "FST_ERR_CTP_EMPTY_JSON_BODY";
-      done(err, undefined);
-      return;
-    }
-    try {
-      done(null, JSON.parse(raw));
-    } catch (parseErr) {
-      done(parseErr as Error, undefined);
-    }
-  });
+  // QT-79: keep Fastify's secure JSON parsing (__proto__ / constructor
+  // poisoning rejected) and retain exact raw bytes only for the billing
+  // webhook, which signs the bytes the provider sent.
+  registerJsonBodyParser(server);
 
   // F-06 durability: hydrate the in-memory TenantStore from the PostgreSQL
   // snapshot when a database is configured, and flush state changes before a
