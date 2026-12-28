@@ -3,7 +3,11 @@ import { createHmac } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
 import { resetBillingWebhookReplayCache } from "../src/services/billing.js";
-import { TenantStore, tenantStore } from "../src/services/tenant-store.js";
+import {
+  BillingCheckoutPersistenceError,
+  TenantStore,
+  tenantStore,
+} from "../src/services/tenant-store.js";
 
 process.env.QTRUST_SERVERLESS = "1";
 process.env.QTRUST_STANDALONE = "0";
@@ -333,5 +337,40 @@ describe("QT-99 idempotent checkout and provider reconciliation", () => {
       checkoutUrl: "https://checkout.stripe.test/cs_qt99_flush_retry",
     });
     expect(providerCalls).toHaveLength(1);
+  });
+
+  it("fails closed before calling the provider when checkout persistence is unavailable", async () => {
+    process.env.QTRUST_BILLING_PROVIDER = "stripe";
+    process.env.QTRUST_BILLING_PROVIDER_KEY = ["sk", "test", "fixture"].join("_");
+    process.env.QTRUST_BILLING_PRICING_APPROVED = "1";
+    const providerCalls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        providerCalls.push(String(input));
+        return new Response(
+          JSON.stringify({
+            id: "cs_qt99_missing_migration",
+            url: "https://checkout.stripe.test/cs_qt99_missing_migration",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    const { accessToken } = await onboard("qt99-missing-migration@example.com");
+    vi.spyOn(tenantStore, "claimBillingCheckoutIntent").mockRejectedValueOnce(
+      new BillingCheckoutPersistenceError("migration 005 checkout table is missing"),
+    );
+
+    const res = await server.inject({
+      method: "POST",
+      url: "/v1/billing/checkout",
+      headers: { authorization: `Bearer ${accessToken}` },
+      payload: { targetPlan: "pro", billingCycle: "monthly" },
+    });
+
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ code: "billing_state_unavailable" });
+    expect(providerCalls).toHaveLength(0);
   });
 });

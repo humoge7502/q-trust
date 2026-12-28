@@ -210,8 +210,11 @@ describe("F-06 normalized RLS persistence", () => {
     expect(byTable("enterprise_audit_logs")).toHaveLength(1);
     expect(byTable("subscriptions")).toHaveLength(1);
     expect(byTable("subscriptions")[0].params).toContain("2026-12-21T23:59:00.000Z");
-    expect(byTable("billing_checkout_intents")).toHaveLength(1);
-    expect(byTable("billing_checkout_intents")[0].params).toContain("cs_qt99_unit");
+    // Generic snapshot flushes must not own the canonical intent table.
+    expect(byTable("billing_checkout_intents")).toHaveLength(0);
+    expect(
+      client.calls.some((c) => c.sql.includes("billing_checkout_intents")),
+    ).toBe(false);
     expect(byTable("usage_records")).toHaveLength(1);
     expect(byTable("enterprise_refresh_tokens")).toHaveLength(1);
 

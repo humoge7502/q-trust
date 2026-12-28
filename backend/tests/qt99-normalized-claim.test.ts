@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  BillingCheckoutPersistenceError,
   TenantStore,
   type BillingCheckoutIntentRecord,
   type TenantPersistencePool,
@@ -15,6 +16,7 @@ function result(rows: Array<Record<string, unknown>> = []): TenantPersistenceRes
 class SharedIntentDatabase {
   readonly intents = new Map<string, Record<string, unknown>>();
   lockCalls = 0;
+  hasIntentTable = true;
   private tail: Promise<void> = Promise.resolve();
 
   async acquireLock(): Promise<() => void> {
@@ -46,14 +48,16 @@ class IntentClient {
   async query(sql: string, params: unknown[] = []): Promise<TenantPersistenceResult> {
     if (sql === "BEGIN") return result();
     if (sql.includes("SELECT to_regclass")) {
-      return result([{ reg: "billing_checkout_intents" }]);
+      return result([
+        { reg: this.db.hasIntentTable ? "billing_checkout_intents" : null },
+      ]);
     }
     if (sql.includes("pg_advisory_xact_lock")) {
       this.releaseLock = await this.db.acquireLock();
       return result();
     }
     if (sql.includes("set_config")) return result();
-    if (/FROM billing_checkout_intents WHERE org_id/i.test(sql)) {
+    if (/^SELECT .*FROM billing_checkout_intents WHERE org_id/i.test(sql)) {
       const row = this.db.intents.get(String(params[0]));
       return result(row ? [row] : []);
     }
@@ -85,6 +89,45 @@ class IntentClient {
       this.db.intents.set(String(orgId), row);
       return result([row]);
     }
+    if (/^UPDATE billing_checkout_intents/i.test(sql)) {
+      const [
+        orgId,
+        checkoutSessionId,
+        provider,
+        providerSessionId,
+        checkoutUrl,
+        updatedAt,
+      ] = params;
+      const row = this.db.intents.get(String(orgId));
+      if (!row || row.checkout_session_id !== checkoutSessionId) return result();
+      const updated = {
+        ...row,
+        provider,
+        provider_session_id: providerSessionId,
+        checkout_url: checkoutUrl,
+        updated_at: updatedAt,
+      };
+      this.db.intents.set(String(orgId), updated);
+      return result([updated]);
+    }
+    if (/^DELETE FROM billing_checkout_intents/i.test(sql)) {
+      const orgId = String(params[0]);
+      const row = this.db.intents.get(orgId);
+      if (!row) return result();
+      let matches: boolean;
+      if (sql.includes("checkout_session_id = $2 OR provider_session_id = $2")) {
+        const expected = String(params[1]);
+        matches =
+          row.checkout_session_id === expected || row.provider_session_id === expected;
+      } else if (sql.includes("updated_at <= $2")) {
+        matches = String(row.updated_at) <= String(params[1]);
+      } else {
+        matches = true;
+      }
+      if (!matches) return result();
+      this.db.intents.delete(orgId);
+      return result([row]);
+    }
     if (sql === "COMMIT" || sql === "ROLLBACK") {
       this.releaseLock?.();
       this.releaseLock = null;
@@ -96,6 +139,44 @@ class IntentClient {
   release(): void {
     // no-op fake
   }
+}
+
+const NOW = new Date("2026-12-28T18:00:00.000Z");
+const REUSE_AFTER = new Date(NOW.getTime() - 24 * 60 * 60 * 1000).toISOString();
+
+function makeIntent(
+  orgId: string,
+  checkoutSessionId: string,
+  overrides: Partial<BillingCheckoutIntentRecord> = {},
+): BillingCheckoutIntentRecord {
+  return {
+    orgId,
+    checkoutSessionId,
+    targetPlan: "pro",
+    billingCycle: "monthly",
+    amountUsd: 299,
+    provider: "stripe",
+    providerSessionId: null,
+    checkoutUrl: null,
+    createdAt: NOW.toISOString(),
+    updatedAt: NOW.toISOString(),
+    ...overrides,
+  };
+}
+
+function intentRow(intent: BillingCheckoutIntentRecord): Record<string, unknown> {
+  return {
+    org_id: intent.orgId,
+    checkout_session_id: intent.checkoutSessionId,
+    target_plan: intent.targetPlan,
+    billing_cycle: intent.billingCycle,
+    amount_usd: intent.amountUsd,
+    provider: intent.provider,
+    provider_session_id: intent.providerSessionId,
+    checkout_url: intent.checkoutUrl,
+    created_at: intent.createdAt,
+    updated_at: intent.updatedAt,
+  };
 }
 
 describe("QT-99 normalized checkout intent claim", () => {
@@ -139,5 +220,178 @@ describe("QT-99 normalized checkout intent claim", () => {
     expect(replicaB.getBillingCheckoutIntent("org-replica")?.checkoutSessionId).toBe(
       claimedA.checkoutSessionId,
     );
+  });
+
+  it("consults the shared database instead of reusing a stale local intent", async () => {
+    const db = new SharedIntentDatabase();
+    const replica = new TenantStore({
+      pool: db as unknown as TenantPersistencePool,
+    });
+    const canonical = makeIntent("org-stale", "cs_database_canonical");
+    db.intents.set(canonical.orgId, intentRow(canonical));
+    replica.saveBillingCheckoutIntent(makeIntent("org-stale", "cs_stale_local"));
+
+    const claimed = await replica.claimBillingCheckoutIntent(
+      makeIntent("org-stale", "cs_candidate"),
+      REUSE_AFTER,
+    );
+
+    expect(claimed.checkoutSessionId).toBe("cs_database_canonical");
+    expect(replica.getBillingCheckoutIntent("org-stale")?.checkoutSessionId).toBe(
+      "cs_database_canonical",
+    );
+    expect(db.lockCalls).toBe(1);
+  });
+
+  it("fails closed when migration 005 checkout table is missing", async () => {
+    const db = new SharedIntentDatabase();
+    db.hasIntentTable = false;
+    const replica = new TenantStore({
+      pool: db as unknown as TenantPersistencePool,
+    });
+
+    await expect(
+      replica.claimBillingCheckoutIntent(makeIntent("org-missing", "cs_missing"), REUSE_AFTER),
+    ).rejects.toBeInstanceOf(BillingCheckoutPersistenceError);
+    expect(
+      replica.getBillingCheckoutIntent("org-missing"),
+    ).toBeNull();
+    expect(db.intents.size).toBe(0);
+    expect(db.lockCalls).toBe(0);
+  });
+
+  it("serializes different plan/cycle races and records the final winner", async () => {
+    const db = new SharedIntentDatabase();
+    const replica = new TenantStore({
+      pool: db as unknown as TenantPersistencePool,
+    });
+    const current = makeIntent("org-plan-race", "cs_current");
+    db.intents.set(current.orgId, intentRow(current));
+
+    const [proClaim, enterpriseClaim] = await Promise.all([
+      replica.claimBillingCheckoutIntent(
+        makeIntent("org-plan-race", "cs_pro_race"),
+        REUSE_AFTER,
+      ),
+      replica.claimBillingCheckoutIntent(
+        makeIntent("org-plan-race", "cs_enterprise_race", {
+          targetPlan: "enterprise",
+          billingCycle: "annual",
+          amountUsd: 2990,
+        }),
+        REUSE_AFTER,
+      ),
+    ]);
+
+    expect(proClaim.targetPlan).toBe("pro");
+    expect(enterpriseClaim.targetPlan).toBe("enterprise");
+    expect(db.lockCalls).toBe(2);
+    const final = db.intents.get("org-plan-race");
+    expect(final).toBeDefined();
+    const winner = [proClaim, enterpriseClaim].find(
+      (claim) => claim.checkoutSessionId === final?.checkout_session_id,
+    );
+    expect(winner).toBeDefined();
+    expect(final?.target_plan).toBe(winner?.targetPlan);
+    expect(final?.billing_cycle).toBe(winner?.billingCycle);
+  });
+
+  it("conditions provider-session writes on the claimed checkout id", async () => {
+    const db = new SharedIntentDatabase();
+    const sharedPool = db as unknown as TenantPersistencePool;
+    const replicaA = new TenantStore({ pool: sharedPool });
+    const replicaB = new TenantStore({ pool: sharedPool });
+    await replicaA.claimBillingCheckoutIntent(
+      makeIntent("org-fence", "cs_fence_a"),
+      REUSE_AFTER,
+    );
+    const claimedB = await replicaB.claimBillingCheckoutIntent(
+      makeIntent("org-fence", "cs_fence_b", {
+        targetPlan: "enterprise",
+        billingCycle: "annual",
+        amountUsd: 2990,
+      }),
+      REUSE_AFTER,
+    );
+    expect(claimedB.checkoutSessionId).toBe("cs_fence_b");
+
+    const staleWrite = await replicaA.recordBillingCheckoutProviderSession(
+      "org-fence",
+      "cs_fence_a",
+      {
+        provider: "stripe",
+        providerSessionId: "cs_provider_a",
+        checkoutUrl: "https://checkout.stripe.test/cs_provider_a",
+      },
+    );
+    expect(staleWrite).toBeNull();
+    expect(db.intents.get("org-fence")).toMatchObject({
+      checkout_session_id: "cs_fence_b",
+      provider_session_id: null,
+      checkout_url: null,
+    });
+
+    const recorded = await replicaB.recordBillingCheckoutProviderSession(
+      "org-fence",
+      "cs_fence_b",
+      {
+        provider: "stripe",
+        providerSessionId: "cs_provider_b",
+        checkoutUrl: "https://checkout.stripe.test/cs_provider_b",
+      },
+    );
+    expect(recorded?.providerSessionId).toBe("cs_provider_b");
+    expect(db.intents.get("org-fence")).toMatchObject({
+      checkout_session_id: "cs_fence_b",
+      provider_session_id: "cs_provider_b",
+      checkout_url: "https://checkout.stripe.test/cs_provider_b",
+    });
+  });
+
+  it("fences completion so a stale replica cannot delete a newer claim", async () => {
+    const db = new SharedIntentDatabase();
+    const replica = new TenantStore({
+      pool: db as unknown as TenantPersistencePool,
+    });
+    const live = makeIntent("org-complete", "cs_live", {
+      providerSessionId: "cs_provider_live",
+    });
+    db.intents.set(live.orgId, intentRow(live));
+    replica.saveBillingCheckoutIntent(live);
+
+    expect(
+      await replica.completeBillingCheckoutIntent("org-complete", {
+        expectedCheckoutSessionId: "cs_stale",
+      }),
+    ).toBe(false);
+    expect(db.intents.has("org-complete")).toBe(true);
+    expect(replica.getBillingCheckoutIntent("org-complete")).not.toBeNull();
+
+    expect(
+      await replica.completeBillingCheckoutIntent("org-complete", {
+        expectedCheckoutSessionId: "cs_provider_live",
+      }),
+    ).toBe(true);
+    expect(db.intents.has("org-complete")).toBe(false);
+    expect(replica.getBillingCheckoutIntent("org-complete")).toBeNull();
+
+    const newer = makeIntent("org-complete-time", "cs_newer", {
+      updatedAt: "2026-12-28T19:00:00.000Z",
+      createdAt: "2026-12-28T19:00:00.000Z",
+    });
+    db.intents.set(newer.orgId, intentRow(newer));
+    replica.saveBillingCheckoutIntent(newer);
+    expect(
+      await replica.completeBillingCheckoutIntent("org-complete-time", {
+        notAfter: "2026-12-28T18:30:00.000Z",
+      }),
+    ).toBe(false);
+    expect(db.intents.has("org-complete-time")).toBe(true);
+    expect(
+      await replica.completeBillingCheckoutIntent("org-complete-time", {
+        notAfter: "2026-12-28T19:30:00.000Z",
+      }),
+    ).toBe(true);
+    expect(db.intents.has("org-complete-time")).toBe(false);
   });
 });

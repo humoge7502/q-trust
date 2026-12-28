@@ -204,6 +204,37 @@ export class TenantPersistenceConflictError extends Error {
   }
 }
 
+/**
+ * Raised when the authoritative billing checkout-intent store cannot be used
+ * (for example migration 005 has not been applied). Callers must fail closed
+ * before creating a provider checkout session.
+ */
+export class BillingCheckoutPersistenceError extends Error {
+  readonly code = "BILLING_CHECKOUT_PERSISTENCE_FAILED";
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "BillingCheckoutPersistenceError";
+  }
+}
+
+function billingCheckoutIntentFromRow(
+  row: Record<string, unknown>,
+): BillingCheckoutIntentRecord {
+  return {
+    checkoutSessionId: String(row.checkout_session_id),
+    orgId: String(row.org_id),
+    targetPlan: String(row.target_plan) as PlanTier,
+    billingCycle: String(row.billing_cycle) as "monthly" | "annual",
+    amountUsd: Number(row.amount_usd),
+    provider: row.provider === "stripe" ? "stripe" : null,
+    providerSessionId: row.provider_session_id ? String(row.provider_session_id) : null,
+    checkoutUrl: row.checkout_url ? String(row.checkout_url) : null,
+    createdAt: new Date(String(row.created_at)).toISOString(),
+    updatedAt: new Date(String(row.updated_at)).toISOString(),
+  };
+}
+
 /** Fixed bigint key for the snapshot advisory lock ("QTRUSTTS" in ASCII-ish form). */
 const TENANT_SNAPSHOT_LOCK_KEY = "72727074737473";
 
@@ -1073,23 +1104,138 @@ export class TenantStore {
     return intent;
   }
 
-  recordBillingCheckoutProviderSession(
+  async recordBillingCheckoutProviderSession(
     orgId: string,
     checkoutSessionId: string,
     session: Pick<BillingCheckoutIntentRecord, "provider" | "providerSessionId" | "checkoutUrl">,
-  ): BillingCheckoutIntentRecord | null {
+  ): Promise<BillingCheckoutIntentRecord | null> {
     const intent = this.billingCheckoutIntentsByOrg.get(orgId);
     if (!intent || intent.checkoutSessionId !== checkoutSessionId) return null;
-    intent.provider = session.provider;
-    intent.providerSessionId = session.providerSessionId;
-    intent.checkoutUrl = session.checkoutUrl;
-    intent.updatedAt = new Date().toISOString();
-    return intent;
+    const updatedAt = new Date().toISOString();
+    let updated: BillingCheckoutIntentRecord = {
+      ...intent,
+      provider: session.provider,
+      providerSessionId: session.providerSessionId,
+      checkoutUrl: session.checkoutUrl,
+      updatedAt,
+    };
+    const pool = this.persistencePool();
+    if (pool) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.current_org_id', $1, true)", [orgId]);
+        const res = await client.query(
+          "UPDATE billing_checkout_intents SET provider = $3, provider_session_id = $4, " +
+            "checkout_url = $5, updated_at = $6 " +
+            "WHERE org_id = $1 AND checkout_session_id = $2 " +
+            "RETURNING org_id, checkout_session_id, target_plan, billing_cycle, amount_usd, " +
+            "provider, provider_session_id, checkout_url, created_at, updated_at",
+          [
+            orgId,
+            checkoutSessionId,
+            session.provider,
+            session.providerSessionId,
+            session.checkoutUrl,
+            updatedAt,
+          ],
+        );
+        if (res.rows.length === 0) {
+          await client.query("COMMIT");
+          return null;
+        }
+        updated = billingCheckoutIntentFromRow(res.rows[0]);
+        await client.query("COMMIT");
+      } catch (err) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // preserve the original persistence error
+        }
+        if (err instanceof BillingCheckoutPersistenceError) throw err;
+        throw new BillingCheckoutPersistenceError(
+          "Billing checkout provider session could not be persisted",
+          { cause: err },
+        );
+      } finally {
+        client.release();
+      }
+    }
+    this.billingCheckoutIntentsByOrg.set(orgId, updated);
+    return updated;
   }
 
-  /** Clear a pending checkout once its paid subscription is confirmed. */
-  completeBillingCheckoutIntent(orgId: string): boolean {
-    return this.billingCheckoutIntentsByOrg.delete(orgId);
+  /**
+   * Clear a pending checkout once its paid subscription is confirmed. With
+   * persistence enabled the delete is fenced by the claimed checkout session
+   * or event timestamp so a stale replica cannot remove a newer intent.
+   */
+  async completeBillingCheckoutIntent(
+    orgId: string,
+    options: { expectedCheckoutSessionId?: string; notAfter?: string } = {},
+  ): Promise<boolean> {
+    const local = this.billingCheckoutIntentsByOrg.get(orgId);
+    const expected = options.expectedCheckoutSessionId;
+    const notAfterMs = options.notAfter ? Date.parse(options.notAfter) : Number.NaN;
+    const localMatches =
+      local !== undefined &&
+      (expected
+        ? local.checkoutSessionId === expected || local.providerSessionId === expected
+        : Number.isFinite(notAfterMs)
+          ? Date.parse(local.updatedAt) <= notAfterMs
+          : true);
+    const pool = this.persistencePool();
+    let deleted = false;
+    if (pool) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1), 0)", [
+          `billing_checkout:${orgId}`,
+        ]);
+        await client.query("SELECT set_config('app.current_org_id', $1, true)", [orgId]);
+        let res: TenantPersistenceResult;
+        if (expected) {
+          res = await client.query(
+            "DELETE FROM billing_checkout_intents WHERE org_id = $1 " +
+              "AND (checkout_session_id = $2 OR provider_session_id = $2)",
+            [orgId, expected],
+          );
+        } else if (Number.isFinite(notAfterMs)) {
+          res = await client.query(
+            "DELETE FROM billing_checkout_intents WHERE org_id = $1 AND updated_at <= $2::timestamptz",
+            [orgId, options.notAfter],
+          );
+        } else {
+          res = await client.query(
+            "DELETE FROM billing_checkout_intents WHERE org_id = $1",
+            [orgId],
+          );
+        }
+        deleted = (res.rowCount ?? 0) > 0;
+        await client.query("COMMIT");
+      } catch (err) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // preserve the original persistence error
+        }
+        if (err instanceof BillingCheckoutPersistenceError) throw err;
+        throw new BillingCheckoutPersistenceError(
+          "Billing checkout intent could not be completed",
+          { cause: err },
+        );
+      } finally {
+        client.release();
+      }
+    } else {
+      if (!local || !localMatches) return false;
+      deleted = true;
+    }
+    if (local && localMatches) {
+      this.billingCheckoutIntentsByOrg.delete(orgId);
+    }
+    return deleted;
   }
 
   /**
@@ -1118,11 +1264,12 @@ export class TenantStore {
       );
     };
 
-    const existingLocal = this.billingCheckoutIntentsByOrg.get(intent.orgId);
-    if (existingLocal && reusable(existingLocal)) return existingLocal;
-
     const pool = this.persistencePool();
-    if (!pool) return this.saveBillingCheckoutIntent(intent);
+    if (!pool) {
+      const existingLocal = this.billingCheckoutIntentsByOrg.get(intent.orgId);
+      if (existingLocal && reusable(existingLocal)) return existingLocal;
+      return this.saveBillingCheckoutIntent(intent);
+    }
 
     const client = await pool.connect();
     try {
@@ -1131,8 +1278,9 @@ export class TenantStore {
         "public.billing_checkout_intents",
       ]);
       if (!table.rows[0]?.reg) {
-        await client.query("COMMIT");
-        return this.saveBillingCheckoutIntent(intent);
+        throw new BillingCheckoutPersistenceError(
+          "Billing checkout intent table is unavailable; apply migration 005 before creating checkout",
+        );
       }
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1), 0)", [
         `billing_checkout:${intent.orgId}`,
@@ -1149,21 +1297,7 @@ export class TenantStore {
 
       let canonical = intent;
       if (existing.rows.length > 0) {
-        const row = existing.rows[0];
-        const persisted: BillingCheckoutIntentRecord = {
-          checkoutSessionId: String(row.checkout_session_id),
-          orgId: String(row.org_id),
-          targetPlan: String(row.target_plan) as "free" | "pro" | "enterprise",
-          billingCycle: String(row.billing_cycle) as "monthly" | "annual",
-          amountUsd: Number(row.amount_usd),
-          provider: row.provider === "stripe" ? "stripe" : null,
-          providerSessionId: row.provider_session_id
-            ? String(row.provider_session_id)
-            : null,
-          checkoutUrl: row.checkout_url ? String(row.checkout_url) : null,
-          createdAt: new Date(String(row.created_at)).toISOString(),
-          updatedAt: new Date(String(row.updated_at)).toISOString(),
-        };
+        const persisted = billingCheckoutIntentFromRow(existing.rows[0]);
         if (reusable(persisted)) canonical = persisted;
       }
 
@@ -1199,7 +1333,11 @@ export class TenantStore {
       } catch {
         // preserve the original persistence error
       }
-      throw err;
+      if (err instanceof BillingCheckoutPersistenceError) throw err;
+      throw new BillingCheckoutPersistenceError(
+        "Billing checkout intent could not be claimed",
+        { cause: err },
+      );
     } finally {
       client.release();
     }

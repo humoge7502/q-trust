@@ -86,8 +86,6 @@ export async function syncNormalizedState(
     "subscriptions",
     "last_provider_event_at",
   );
-  const checkoutIntentsTable = await tableExists(client, "billing_checkout_intents");
-
   // Base tables (no RLS): upsert current owners first so scoped FKs resolve.
   for (const org of state.orgs ?? []) {
     await client.query(
@@ -318,35 +316,10 @@ export async function syncNormalizedState(
       await client.query("DELETE FROM subscriptions WHERE org_id = $1", [orgId]);
     }
 
-    if (checkoutIntentsTable) {
-      const intent = state.billingCheckoutIntentsByOrg?.[orgId];
-      if (intent) {
-        await client.query(
-          "INSERT INTO billing_checkout_intents (org_id, checkout_session_id, target_plan, billing_cycle, " +
-            "amount_usd, provider, provider_session_id, checkout_url, created_at, updated_at) " +
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (org_id) DO UPDATE SET " +
-            "checkout_session_id = EXCLUDED.checkout_session_id, target_plan = EXCLUDED.target_plan, " +
-            "billing_cycle = EXCLUDED.billing_cycle, amount_usd = EXCLUDED.amount_usd, " +
-            "provider = EXCLUDED.provider, provider_session_id = EXCLUDED.provider_session_id, " +
-            "checkout_url = EXCLUDED.checkout_url, created_at = EXCLUDED.created_at, " +
-            "updated_at = EXCLUDED.updated_at",
-          [
-            orgId,
-            intent.checkoutSessionId,
-            intent.targetPlan,
-            intent.billingCycle,
-            intent.amountUsd,
-            intent.provider,
-            intent.providerSessionId,
-            intent.checkoutUrl,
-            intent.createdAt,
-            intent.updatedAt,
-          ],
-        );
-      } else {
-        await client.query("DELETE FROM billing_checkout_intents WHERE org_id = $1", [orgId]);
-      }
-    }
+    // billing_checkout_intents is intentionally not mirrored from generic
+    // snapshots: claim/provider-session/complete perform fenced direct writes.
+    // A stale replica flushing unrelated state must not overwrite or delete
+    // the canonical checkout row.
 
     if (refreshTokensTable) {
       const tokens = (state.refreshTokens ?? []).filter((t) => t.orgId === orgId);

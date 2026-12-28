@@ -19,7 +19,11 @@ import {
   verifyStripeWebhookSignature,
   type StripeBillingEvent,
 } from "../services/billing.js";
-import { tenantStore, type PlanTier } from "../services/tenant-store.js";
+import {
+  BillingCheckoutPersistenceError,
+  tenantStore,
+  type PlanTier,
+} from "../services/tenant-store.js";
 
 /**
  * Stage 6 — SaaS Commercialization Routes.
@@ -124,13 +128,25 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         targetPlan: PlanTier;
         billingCycle?: "monthly" | "annual";
       };
-      const checkout = await createBillingCheckout({
-        orgId: claims.orgId,
-        targetPlan: body.targetPlan,
-        billingCycle: body.billingCycle ?? "monthly",
-        actorUserId: claims.sub,
-        actorEmail: claims.email,
-      });
+      let checkout;
+      try {
+        checkout = await createBillingCheckout({
+          orgId: claims.orgId,
+          targetPlan: body.targetPlan,
+          billingCycle: body.billingCycle ?? "monthly",
+          actorUserId: claims.sub,
+          actorEmail: claims.email,
+        });
+      } catch (err) {
+        if (err instanceof BillingCheckoutPersistenceError) {
+          return reply.code(503).send({
+            error:
+              "Billing checkout state is unavailable; no provider session was created",
+            code: "billing_state_unavailable",
+          });
+        }
+        throw err;
+      }
       if (checkout.status === "pending_payment") {
         try {
           // Make the intent durable before a provider session can be opened;
@@ -159,16 +175,25 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
       // pricing, open a real provider checkout session. The subscription still
       // activates only from a verified webhook — never from this response.
       if (checkout.purchasable && checkout.status === "pending_payment" && !checkout.checkoutUrl) {
+        let session;
         try {
-          const session = await createProviderCheckoutSession({
+          session = await createProviderCheckoutSession({
             orgId: claims.orgId,
             targetPlan: body.targetPlan,
             billingCycle: body.billingCycle ?? "monthly",
             customerEmail: claims.email,
             idempotencyKey: checkout.checkoutSessionId,
           });
-          if (session) {
-            tenantStore.recordBillingCheckoutProviderSession(
+        } catch {
+          return reply.code(502).send({
+            error: "Payment provider checkout could not be created; no charge was made",
+            code: "billing_provider_unavailable",
+          });
+        }
+        if (session) {
+          let recorded;
+          try {
+            recorded = await tenantStore.recordBillingCheckoutProviderSession(
               claims.orgId,
               checkout.checkoutSessionId,
               {
@@ -177,27 +202,36 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
                 checkoutUrl: session.checkoutUrl,
               },
             );
-            try {
-              // Persist the provider session/URL before telling the caller the
-              // checkout is ready; a retry with the durable intent is safe.
-              await tenantStore.flush();
-            } catch {
-              return reply.code(503).send({
-                error: "Payment provider session was created but could not be persisted; retry safely",
-                code: "billing_state_unavailable",
-              });
-            }
-            return reply.code(200).send({
-              ...checkout,
-              provider: session.provider,
-              providerSessionId: session.providerSessionId,
-              checkoutUrl: session.checkoutUrl,
+          } catch {
+            return reply.code(503).send({
+              error:
+                "Payment provider session was created but could not be persisted; retry safely",
+              code: "billing_state_unavailable",
             });
           }
-        } catch {
-          return reply.code(502).send({
-            error: "Payment provider checkout could not be created; no charge was made",
-            code: "billing_provider_unavailable",
+          if (!recorded) {
+            return reply.code(409).send({
+              error:
+                "Checkout intent was superseded before the provider session could be recorded; retry checkout",
+              code: "billing_checkout_intent_superseded",
+            });
+          }
+          try {
+            // Persist the rest of the request state; the canonical intent row
+            // has already been updated conditionally on the claimed session id.
+            await tenantStore.flush();
+          } catch {
+            return reply.code(503).send({
+              error:
+                "Payment provider session was created but could not be persisted; retry safely",
+              code: "billing_state_unavailable",
+            });
+          }
+          return reply.code(200).send({
+            ...checkout,
+            provider: session.provider,
+            providerSessionId: session.providerSessionId,
+            checkoutUrl: session.checkoutUrl,
           });
         }
       }
@@ -255,7 +289,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
             code: "billing_webhook_replayed",
           });
         }
-        const result = processStripeBillingEvent(event);
+        const result = await processStripeBillingEvent(event);
         if (!result.handled) {
           return reply.code(200).send({ received: true, ignored: true });
         }
@@ -316,7 +350,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
           code: "billing_webhook_replayed",
         });
       }
-      const updated = processBillingWebhookEvent(
+      const updated = await processBillingWebhookEvent(
         internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
       );
       if (!updated) {
