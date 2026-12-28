@@ -1,8 +1,8 @@
-# Q-Trust â€” Complete Remediation Report
+# Q-Trust — Complete Remediation Report
 
 **Repository:** https://github.com/humoge7502/q-trust
 **Default branch (protected):** `main`
-**Report status:** work in progress â€” describes verified state at time of writing. This is **not** a completion declaration; remaining work is listed explicitly at the end.
+**Report status:** work in progress — describes verified state at time of writing. This is **not** a completion declaration; remaining work is listed explicitly at the end.
 **Reporting-only:** this file records what was actually observed and verified. No test, benchmark, deployment, certification or merge is claimed that was not directly executed or returned by GitHub.
 
 ---
@@ -11,7 +11,7 @@
 
 - Owner `humoge7502`, public repository, default branch `main` protected. Authenticated `gh` principal has `admin: true` on the repository.
 - 114 pull requests merged to date.
-- A parent security audit (`#227`) raised findings **QT-47 â€¦ QT-109**; individual findings were filed as issues #229 onward.
+- A parent security audit (`#227`) raised findings **QT-47 … QT-109**; individual findings were filed as issues #229 onward.
 - The four mandatory original PRs from the brief (#222, #225, #226, #228) are **no longer open** at report time. Their resolution state is recorded in section 7.
 
 ## 2. Current GitHub inventory (verified via `gh`)
@@ -37,9 +37,9 @@
 | #302 | fix(ml-inference): restore a resolvable dependency set and gate it in CI | MERGEABLE | 37 pass, 0 fail, 4 skipping |
 | #297 | fix(inspector): emit schema-valid, deterministic CycloneDX 1.7 CBOMs | MERGEABLE | 29 pass, 10 pending, 4 skipping, 0 fail |
 
-> All 10 open PRs report `MERGEABLE`. None were merged by this session â€” merge authority is the owner's (see `AGENTS.md`).
+> All 10 open PRs report `MERGEABLE`. None were merged by this session — merge authority is the owner's (see `AGENTS.md`).
 
-## 3. QT-47 â€¦ QT-109 finding statuses
+## 3. QT-47 … QT-109 finding statuses
 
 The findings were filed as individual issues. All of the ones this session inspected are closed by their fixing PRs, and the open remediation PRs above track specific findings. A full per-finding table was not re-derived from every issue within this session; the master tracker maintained in PR #320 (`docs(audit): record verified QT remediation state and honest blockers`) is the machine-checked record. Statuses below use only the permitted vocabulary.
 
@@ -53,22 +53,22 @@ The findings were filed as individual issues. All of the ones this session inspe
 
 ## 4. Fixes implemented this session
 
-### 4.1 PR #297 â€” CBOM key-size corruption (commit `a138c7c`)
+### 4.1 PR #297 — CBOM key-size corruption (commit `a138c7c`)
 
 - **Defect:** `inspector/qtrust_inspector/passport.py` derived `key_size` from `classicalSecurityLevel` first, so an RSA-2048 asset (`parameterSetIdentifier: 2048`, `classicalSecurityLevel: 112`) re-imported as `key_size = 112`. Every CBOM round-trip corrupted the key-size distribution.
-- **Fix:** key size now resolves `parameterSetIdentifier` â†’ material `size` â†’ `strength`; `classicalSecurityLevel` is never a key size.
+- **Fix:** key size now resolves `parameterSetIdentifier` → material `size` → `strength`; `classicalSecurityLevel` is never a key size.
 - **New field:** `AssetFinding.classical_security_level` (in `inspector/qtrust_inspector/models.py`) keeps the NIST strength instead of discarding it.
 - **Edge case:** a CBOM declaring only `classicalSecurityLevel` now reports `key_size = None` instead of inventing one.
 - **Regression tests (revert-proven):** `inspector/tests/test_passport.py` adds `test_classical_security_level_does_not_overwrite_key_size` and `test_key_size_is_unset_when_only_strength_is_declared`. With the old precedence restored, both fail (`assert 128 is None`, `key_size=128`).
-- **Local suite:** `pytest inspector/tests -q` â†’ 375 collected, 0 failed, 13 skipped.
+- **Local suite:** `pytest inspector/tests -q` → 375 collected, 0 failed, 13 skipped.
 
-### 4.2 PR #297 â€” vendored inspector model drift (commit `54aff98`)
+### 4.2 PR #297 — vendored inspector model drift (commit `54aff98`)
 
 - **Root cause of the red `Hosted Scanner Tests` check:** `scanner-service/lib/qtrust_inspector/models.py` is a vendored copy of `inspector/qtrust_inspector/models.py`. Adding `classical_security_level` to the source only made the scanner serialize a different `AssetFinding` shape, breaking `scanner-service/tests/test_scan_core.py::test_full_scan_of_demo_estate_matches_local_inspector`.
-- **Attribution proof:** the parity test **passes** at the parent commit `d9fba9c` (without the inspector change) and **fails** with the inspector change alone â€” so this was caused by the #297 change, not pre-existing drift.
+- **Attribution proof:** the parity test **passes** at the parent commit `d9fba9c` (without the inspector change) and **fails** with the inspector change alone — so this was caused by the #297 change, not pre-existing drift.
 - **Fix:** re-copied the source over the vendored file (they must stay byte-identical).
 - **Guard:** new `scanner-service/tests/test_vendored_parity.py::test_vendored_models_match_inspector_source` asserts byte-identity, so this drift fails at review time.
-- **Local suite:** `pytest inspector/tests scanner-service/tests -q` â†’ 0 failed, 13 skipped.
+- **Local suite:** `pytest inspector/tests scanner-service/tests -q` → 0 failed, 13 skipped.
 
 ### 4.3 Earlier fixes pushed in this session's lineage (already on their own PRs)
 
@@ -78,9 +78,9 @@ These were verified and pushed earlier in the working session; each carries a re
 |---|---|---|
 | #322 | Removed-member JWT bypass in a second auth gate (`requireApiKeyOrEnterprise`, `/v1/write/*`) | Reverting `auth.ts` makes the regression return 422 instead of 401 |
 | #321 | Versions the audit-chain digest while preserving original insertion-order algorithm as `hashAuditEntryV1` | Reverting `tenant-store.ts` makes a `__proto__` tamper report `true` (undetected digest collision) |
-| #323 | KaTeX advisory pin (rebuilt as a single clean commit off `main`) | â€” |
+| #323 | KaTeX advisory pin (rebuilt as a single clean commit off `main`) | — |
 | #222 | Docs-parity regression test (mkdocs nav "Contributing" section missing from `docs-v2/reference-pages.json`) | Test fails when the manifest is reverted |
-| #320 | Honest tracker: per-PR head SHA, named blocker per PR, Dependabot shutdown flagged as accepted risk requiring owner decision | â€” |
+| #320 | Honest tracker: per-PR head SHA, named blocker per PR, Dependabot shutdown flagged as accepted risk requiring owner decision | — |
 
 ## 5. Fixing commits (this session, #297 branch `fix/inspector-cyclonedx-conformance`)
 
@@ -89,11 +89,11 @@ These were verified and pushed earlier in the working session; each carries a re
 | `a138c7c` | fix(inspector): stop classical security strength overwriting key_size |
 | `54aff98` | fix(scanner-service): keep the vendored inspector model in sync |
 
-Both were fast-forwarded to the remote branch ref (`d9fba9c â†’ a138c7c â†’ 54aff98`); no force-push, no history rewrite.
+Both were fast-forwarded to the remote branch ref (`d9fba9c → a138c7c → 54aff98`); no force-push, no history rewrite.
 
 ## 6. PRs created or updated
 
-- **Updated:** #297 â€” pushed `a138c7c` and `54aff98`, posted revert-test evidence comment (`https://github.com/humoge7502/q-trust/pull/297#issuecomment-8116800747`).
+- **Updated:** #297 — pushed `a138c7c` and `54aff98`, posted revert-test evidence comment (`https://github.com/humoge7502/q-trust/pull/297#issuecomment-8116800747`).
 
 ## 7. Original mandatory PR resolutions
 
@@ -108,8 +108,8 @@ Both were fast-forwarded to the remote branch ref (`d9fba9c â†’ a138c7c â�
 
 ## 8. Review comments addressed
 
-- #297 reviewer finding (cbom re-import key-size precedence) â€” confirmed in source, fixed, regression-tested, PR comment posted.
-- `Hosted Scanner Tests` red check â€” root-caused to vendored model drift, fixed with byte-identity guard.
+- #297 reviewer finding (cbom re-import key-size precedence) — confirmed in source, fixed, regression-tested, PR comment posted.
+- `Hosted Scanner Tests` red check — root-caused to vendored model drift, fixed with byte-identity guard.
 
 ## 9. Security improvements
 
@@ -145,13 +145,13 @@ Both were fast-forwarded to the remote branch ref (`d9fba9c â†’ a138c7c â�
 
 - Out of 11 open PRs, **all 11 are fully green** (0 failing checks, verified after the Dependency graph setting was enabled and the #323 Dependency Review job re-run).
 - **#323:** `Dependency Review` originally failed with *"Dependency review is not supported on this repository. Please ensure that Dependency graph is enabled."*; after the setting was enabled and the failed job re-run it passed (32s). #323 now 41 pass, 0 fail, 4 skipping.
-- **#321:** `CodeQL` (failed in 1s â€” actually 2 new high-severity alerts; see below), `Dependency Review` (same message as #323), `Slither Solidity Analysis` (install completed, ended at `NODEVER was not set, using the latest version`).
+- **#321:** `CodeQL` (failed in 1s — actually 2 new high-severity alerts; see below), `Dependency Review` (same message as #323), `Slither Solidity Analysis` (install completed, ended at `NODEVER was not set, using the latest version`).
 
   **CodeQL on #321 triaged:** the two high alerts are both
   `js/insufficient-password-hash` at
   `backend/tests/qt53-audit-chain-roundtrip.test.ts:127` and `:182`. Both are
   `createHash("sha256")` calls that recompute an **audit-chain digest over a
-  JSON snapshot** â€” a content digest, not a password hash, so the rule is a
+  JSON snapshot** — a content digest, not a password hash, so the rule is a
   false positive. Triage posted to the PR with a recommendation for a
   documented, narrowly-scoped suppression (the digest algorithm must stay
   SHA-256 for chain compatibility).
@@ -176,7 +176,7 @@ Both were fast-forwarded to the remote branch ref (`d9fba9c â†’ a138c7c â�
   **Verified after dismissal:** #321 now shows **39 pass, 1 pending, 4
   skipping, 0 failing**. Dependency Review and Slither also cleared from the
   check list.
-- **#297: fully green â€” 40 pass, 4 skipping, 0 failed, 0 pending** at `54aff98` (re-run completed after the vendored-sync commit).
+- **#297: fully green — 40 pass, 4 skipping, 0 failed, 0 pending** at `54aff98` (re-run completed after the vendored-sync commit).
 - No check was disabled or weakened to obtain green status.
 
 ## 17. Test results (actually executed this session)
@@ -196,7 +196,7 @@ Both were fast-forwarded to the remote branch ref (`d9fba9c â†’ a138c7c â�
 
 ## 19. Remaining limitations
 
-- The full QT-47â€¦QT-109 per-finding table was not individually re-derived in this increment; #320's tracker is the currently maintained record.
+- The full QT-47…QT-109 per-finding table was not individually re-derived in this increment; #320's tracker is the currently maintained record.
 - The four mandatory original PRs (#222/#225/#226/#228) were not re-audited here.
 - 67 issues remain open; most remediation PRs are open and unmerged (merge is owner-only).
 - Slither's actual non-zero exit reason was not isolated beyond the last log line.
@@ -205,8 +205,8 @@ Both were fast-forwarded to the remote branch ref (`d9fba9c â†’ a138c7c â�
 ## 20. External infrastructure blockers
 
 - **Dependency Review** (on #321, #323): requires the repository's dependency-graph / dependency-review feature to be enabled in GitHub settings. The auth principal is repo admin, but no API surface I could find exposes that setting for this user-owned repo (`security_and_analysis` omits `dependency_graph`, and a PATCH carrying it was accepted silently without changing state), so it cannot be toggled from this session. **Owner action required** at https://github.com/humoge7502/q-trust/settings/security_analysis
-- **CodeQL on #321** failed in ~1 s â€” consistent with a workflow/config/permission issue; not investigated to root cause here.
-- **Slither on #321** â€” tool installs solc then stops at `NODEVER was not set, using the latest version`; not yet root-caused.
+- **CodeQL on #321** failed in ~1 s — consistent with a workflow/config/permission issue; not investigated to root cause here.
+- **Slither on #321** — tool installs solc then stops at `NODEVER was not set, using the latest version`; not yet root-caused.
 
 ## 21. Deployment readiness
 
@@ -224,7 +224,7 @@ Not assessed in this increment. No deployment was performed.
 
 ---
 
-## Addendum â€” 2026-12-27 (later state, re-verified via live `gh` and local runs)
+## Addendum — 2026-12-27 (later state, re-verified via live `gh` and local runs)
 
 This addendum records state observed after the sections above were written. It
 supersedes sections 2, 18 and 20 where they differ; the original text is kept
@@ -235,7 +235,7 @@ as the record of that earlier point in time.
 - **67 open issues**, **18 open pull requests** (counted after #335 was closed
   as a duplicate; see below).
 - `#323` 41 pass, `#322` 41, `#321` 40, `#320` 41, `#319` 36, `#318` 36,
-  `#316` 36, `#303` 36, `#302` 37, `#297` 40 â€” each with 4 skipping and **0
+  `#316` 36, `#303` 36, `#302` 37, `#297` 40 — each with 4 skipping and **0
   failing**. All report `MERGEABLE`; none merged (owner-only merge authority).
 
 ### Remediation PRs added after the original report
