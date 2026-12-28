@@ -35,6 +35,7 @@ import {
   MigrationRegistryAbi,
   AuditRegistryAbi,
 } from "../lib/abis.js";
+import { normalizeWebhookValue } from "./webhook-serialization.js";
 
 const { Pool } = pg;
 
@@ -582,16 +583,25 @@ async function runPollIteration(gen: number): Promise<void> {
           const logArgs = (log as unknown as { args?: Record<string, unknown> }).args ?? {};
           const orgDid = await resolveEventOwner(spec.key, logArgs);
           if (orgDid) {
+            const eventId = `${log.transactionHash}:${log.logIndex ?? 0}`;
             const payload = {
               event: spec.key,
-              eventId: `${log.transactionHash}:${log.logIndex ?? 0}`,
+              eventId,
               blockNumber: Number(log.blockNumber),
               txHash: log.transactionHash,
-              args: logArgs,
+              // QT-54: viem decodes uint256 values as bigint. Normalize them
+              // at the indexing boundary so webhook JSON is lossless and the
+              // stable event id can be computed without throwing.
+              args: normalizeWebhookValue(logArgs) as Record<string, unknown>,
             };
             void import("./webhook.js")
               .then((m) => m.fanOut(orgDid, spec.key, payload))
-              .catch(() => undefined);
+              .catch((err: unknown) => {
+                const message = err instanceof Error ? err.message : "unknown error";
+                console.error(
+                  `Indexer webhook dispatch failed for ${spec.key} (${eventId}) at block ${log.blockNumber}: ${message}`,
+                );
+              });
           } else {
             console.warn("Indexer: webhook skipped; owner unresolved:", {
               event: spec.key,
