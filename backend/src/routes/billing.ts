@@ -131,6 +131,18 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         actorUserId: claims.sub,
         actorEmail: claims.email,
       });
+      if (checkout.status === "pending_payment") {
+        try {
+          // Make the intent durable before a provider session can be opened;
+          // its checkoutSessionId is also the provider idempotency key.
+          await tenantStore.flush();
+        } catch {
+          return reply.code(503).send({
+            error: "Billing checkout intent could not be persisted; no provider session was created",
+            code: "billing_state_unavailable",
+          });
+        }
+      }
       trackAnalytics(request.log, "checkout_started", {
         target_plan: body.targetPlan,
         billing_cycle: body.billingCycle ?? "monthly",
@@ -146,15 +158,25 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
       // F-12: when the provider is configured AND the owner has approved paid
       // pricing, open a real provider checkout session. The subscription still
       // activates only from a verified webhook — never from this response.
-      if (checkout.purchasable && checkout.status === "pending_payment") {
+      if (checkout.purchasable && checkout.status === "pending_payment" && !checkout.checkoutUrl) {
         try {
           const session = await createProviderCheckoutSession({
             orgId: claims.orgId,
             targetPlan: body.targetPlan,
             billingCycle: body.billingCycle ?? "monthly",
             customerEmail: claims.email,
+            idempotencyKey: checkout.checkoutSessionId,
           });
           if (session) {
+            tenantStore.recordBillingCheckoutProviderSession(
+              claims.orgId,
+              checkout.checkoutSessionId,
+              {
+                provider: session.provider,
+                providerSessionId: session.providerSessionId,
+                checkoutUrl: session.checkoutUrl,
+              },
+            );
             return reply.code(200).send({
               ...checkout,
               provider: session.provider,

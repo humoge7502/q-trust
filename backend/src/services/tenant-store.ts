@@ -131,6 +131,21 @@ export interface SubscriptionRecord {
   currentPeriodStart: string;
   currentPeriodEnd: string;
   updatedAt: string;
+  /** Provider event time used to reject stale out-of-order updates. */
+  lastProviderEventAt?: string;
+}
+
+export interface BillingCheckoutIntentRecord {
+  checkoutSessionId: string;
+  orgId: string;
+  targetPlan: PlanTier;
+  billingCycle: "monthly" | "annual";
+  amountUsd: number;
+  provider: "stripe" | null;
+  providerSessionId: string | null;
+  checkoutUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface UsageRecord {
@@ -265,6 +280,8 @@ export interface TenantStoreSnapshot {
   assets: CryptoAssetRecord[];
   auditLogsByOrg: Record<string, EnterpriseAuditLogRecord[]>;
   subscriptionsByOrg: Record<string, SubscriptionRecord>;
+  /** Optional so snapshots written before checkout intents still load. */
+  billingCheckoutIntentsByOrg?: Record<string, BillingCheckoutIntentRecord>;
   usageRecords: UsageRecord[];
   /** CTO-J: optional so snapshots written before refresh tokens still load. */
   refreshTokens?: RefreshTokenRecord[];
@@ -288,6 +305,7 @@ export class TenantStore {
   private assets = new Map<string, CryptoAssetRecord>();
   private auditLogsByOrg = new Map<string, EnterpriseAuditLogRecord[]>();
   private subscriptionsByOrg = new Map<string, SubscriptionRecord>();
+  private billingCheckoutIntentsByOrg = new Map<string, BillingCheckoutIntentRecord>();
   private usageRecords: UsageRecord[] = [];
   private refreshTokens = new Map<string, RefreshTokenRecord>();
   private securityEvents: Array<{
@@ -309,6 +327,7 @@ export class TenantStore {
     this.assets.clear();
     this.auditLogsByOrg.clear();
     this.subscriptionsByOrg.clear();
+    this.billingCheckoutIntentsByOrg.clear();
     this.usageRecords = [];
     this.refreshTokens.clear();
     this.securityEvents = [];
@@ -343,6 +362,9 @@ export class TenantStore {
       assets: Array.from(this.assets.values()),
       auditLogsByOrg: Object.fromEntries(this.auditLogsByOrg),
       subscriptionsByOrg: Object.fromEntries(this.subscriptionsByOrg),
+      ...(this.billingCheckoutIntentsByOrg.size > 0
+        ? { billingCheckoutIntentsByOrg: Object.fromEntries(this.billingCheckoutIntentsByOrg) }
+        : {}),
       usageRecords: [...this.usageRecords],
       refreshTokens: Array.from(this.refreshTokens.values()),
       securityEvents: [...this.securityEvents],
@@ -367,6 +389,9 @@ export class TenantStore {
     }
     for (const [orgId, sub] of Object.entries(state.subscriptionsByOrg ?? {})) {
       this.subscriptionsByOrg.set(orgId, sub);
+    }
+    for (const [orgId, intent] of Object.entries(state.billingCheckoutIntentsByOrg ?? {})) {
+      this.billingCheckoutIntentsByOrg.set(orgId, intent);
     }
     this.usageRecords = [...(state.usageRecords ?? [])];
     for (const t of state.refreshTokens ?? []) this.refreshTokens.set(t.id, t);
@@ -1022,6 +1047,43 @@ export class TenantStore {
     return null;
   }
 
+  /** Reconcile provider subscription events even when customer metadata is absent. */
+  getOrgIdByProviderSubscriptionId(providerSubscriptionId: string): string | null {
+    if (!providerSubscriptionId) return null;
+    for (const sub of this.subscriptionsByOrg.values()) {
+      if (sub.providerSubscriptionId === providerSubscriptionId) return sub.orgId;
+    }
+    return null;
+  }
+
+  getBillingCheckoutIntent(orgId: string): BillingCheckoutIntentRecord | null {
+    return this.billingCheckoutIntentsByOrg.get(orgId) ?? null;
+  }
+
+  saveBillingCheckoutIntent(intent: BillingCheckoutIntentRecord): BillingCheckoutIntentRecord {
+    this.billingCheckoutIntentsByOrg.set(intent.orgId, intent);
+    return intent;
+  }
+
+  recordBillingCheckoutProviderSession(
+    orgId: string,
+    checkoutSessionId: string,
+    session: Pick<BillingCheckoutIntentRecord, "provider" | "providerSessionId" | "checkoutUrl">,
+  ): BillingCheckoutIntentRecord | null {
+    const intent = this.billingCheckoutIntentsByOrg.get(orgId);
+    if (!intent || intent.checkoutSessionId !== checkoutSessionId) return null;
+    intent.provider = session.provider;
+    intent.providerSessionId = session.providerSessionId;
+    intent.checkoutUrl = session.checkoutUrl;
+    intent.updatedAt = new Date().toISOString();
+    return intent;
+  }
+
+  /** Clear a pending checkout once its paid subscription is confirmed. */
+  completeBillingCheckoutIntent(orgId: string): boolean {
+    return this.billingCheckoutIntentsByOrg.delete(orgId);
+  }
+
   upsertSubscription(
     orgId: string,
     patch: Partial<
@@ -1034,6 +1096,7 @@ export class TenantStore {
         | "providerSubscriptionId"
         | "currentPeriodStart"
         | "currentPeriodEnd"
+        | "lastProviderEventAt"
       >
     >,
   ): SubscriptionRecord | null {
@@ -1051,6 +1114,9 @@ export class TenantStore {
     }
     if (patch.currentPeriodStart !== undefined) sub.currentPeriodStart = patch.currentPeriodStart;
     if (patch.currentPeriodEnd !== undefined) sub.currentPeriodEnd = patch.currentPeriodEnd;
+    if (patch.lastProviderEventAt !== undefined) {
+      sub.lastProviderEventAt = patch.lastProviderEventAt;
+    }
     sub.updatedAt = new Date().toISOString();
     return sub;
   }
