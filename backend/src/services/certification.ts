@@ -36,7 +36,7 @@ import {
   type LatestAuditInfo,
 } from "./verify.js";
 import { canonicalJson, issuerKeyPair, resolveIssuerKey } from "./vc.js";
-import type { CertificationPolicy, CertificationBundle, EvidenceKind, EvidenceLeaf, BundleAnchor, RevocationState, BundleClaims, BundleProof } from "./certification-bundle.js";
+import type { CertificationPolicy, CertificationBundle, EvidenceKind, EvidenceLeaf, BundleAnchor, RevocationState, BundleClaims, BundleProof, EvidenceCoverage } from "./certification-bundle.js";
 import { BUNDLE_SCHEMA, evidenceLeafHash, merkleRoot, bundleDigest, bundleId, auditTimestamp, sha256Hex } from "./certification-bundle.js";
 export { BUNDLE_SCHEMA, evidenceLeafHash, merkleRoot, bundleDigest } from "./certification-bundle.js";
 export type { CertificationPolicy, CertificationBundle, EvidenceKind, EvidenceLeaf, MerkleEvidence, BundleAnchor, RevocationState, BundleClaims, BundleProof } from "./certification-bundle.js";
@@ -245,12 +245,32 @@ export async function issueCertification(
   ]);
   const revocation = await deps.revocation(org);
   const anchor = await deps.anchor();
+  const coverageFor = (included: number, total: number): EvidenceCoverage["assets"] => {
+    const safeTotal = Number.isFinite(total) && total >= included ? Math.floor(total) : included;
+    return { included, total: safeTotal, complete: included >= safeTotal };
+  };
+  const evidenceCoverage: EvidenceCoverage = {
+    assets: coverageFor(assetPage.items.length, assetPage.total),
+    migrations: coverageFor(migrationPage.items.length, migrationPage.total),
+    attestations: coverageFor(attestationPage.items.length, attestationPage.total),
+  };
 
   // ------------------------------------------------------------------
   // Validity gate — refuse before signing anything unsupportable.
   // ------------------------------------------------------------------
   const refusals: string[] = [];
   const caveats: string[] = [];
+  for (const [label, bucket] of [
+    ["asset", evidenceCoverage.assets],
+    ["migration", evidenceCoverage.migrations],
+    ["attestation", evidenceCoverage.attestations],
+  ] as const) {
+    if (!bucket.complete) {
+      caveats.push(
+        `evidence truncated: included ${bucket.included} of ${bucket.total} ${label}(s)`,
+      );
+    }
+  }
 
   if (policy.require_asset_evidence && assetPage.total === 0) {
     refusals.push("no registered assets — nothing to certify");
@@ -380,6 +400,7 @@ export async function issueCertification(
       : null,
     attestation_count: attestationPage.total,
     revocation,
+    evidence_coverage: evidenceCoverage,
   };
 
   const issuedAt = now.toISOString();
@@ -558,6 +579,7 @@ export async function verifyCertificationBundle(
   if (bundle.evidence.hash_algorithm === "sha256" && Array.isArray(bundle.evidence.leaves)) {
     merkleOk = true;
     const hashes: string[] = [];
+    const leafCounts = { asset: 0, migration: 0, attestation: 0, audit: 0 };
     for (const leaf of bundle.evidence.leaves) {
       if (
         !isRecord(leaf) ||
@@ -576,6 +598,7 @@ export async function verifyCertificationBundle(
         break;
       }
       hashes.push(evidenceLeafHash(leaf));
+      leafCounts[leaf.kind] += 1;
     }
     if (merkleOk) {
       if (hashes.length !== bundle.evidence.leaf_count) {
@@ -584,6 +607,37 @@ export async function verifyCertificationBundle(
       } else if (merkleRoot(hashes) !== bundle.evidence.merkle_root) {
         merkleOk = false;
         result.reasons.push("Merkle root mismatch — evidence set was altered");
+      }
+    }
+    if (merkleOk) {
+      const coverage: unknown = bundle.claims.evidence_coverage;
+      if (coverage !== undefined) {
+        if (!isRecord(coverage)) {
+          merkleOk = false;
+          result.reasons.push("evidence coverage metadata is malformed");
+        } else {
+          const fields: Array<[string, "asset" | "migration" | "attestation"]> = [
+            ["assets", "asset"],
+            ["migrations", "migration"],
+            ["attestations", "attestation"],
+          ];
+          for (const [field, kind] of fields) {
+            const bucket = coverage[field];
+            if (
+              !isRecord(bucket) ||
+              typeof bucket.included !== "number" ||
+              typeof bucket.total !== "number" ||
+              typeof bucket.complete !== "boolean" ||
+              bucket.included !== leafCounts[kind] ||
+              bucket.total < bucket.included ||
+              bucket.complete !== (bucket.included >= bucket.total)
+            ) {
+              merkleOk = false;
+              result.reasons.push(`evidence coverage metadata is inconsistent for ${kind}`);
+              break;
+            }
+          }
+        }
       }
     }
   } else {
