@@ -74,7 +74,7 @@ describe("QT-04 — rate-limit bucket keys and proxy trust", () => {
         headers: {},
         routeOptions: { url: "/v1/assets/:id" },
       } as unknown as FastifyRequest;
-      const key = rateLimitKey(request);
+      const key = await rateLimitKey(request);
       expect(key).toContain("/v1/assets/:id");
       expect(key).not.toContain("0xdeadbeef");
       expect(key).not.toContain("verbose");
@@ -89,7 +89,7 @@ describe("QT-04 — rate-limit bucket keys and proxy trust", () => {
         headers: {},
         routeOptions: undefined,
       } as unknown as FastifyRequest;
-      expect(rateLimitKey(request)).toBe("203.0.113.7:/nope:anon");
+      expect(await rateLimitKey(request)).toBe("203.0.113.7:/nope:anon");
     });
   });
 
