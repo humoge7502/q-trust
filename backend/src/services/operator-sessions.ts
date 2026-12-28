@@ -63,6 +63,15 @@ export function sha256Hex(value: string): string {
 
 const FINGERPRINT_SALT = "qtrust:operator-key-fingerprint:v1";
 const fingerprintCache = new Map<string, string>();
+// QT-97: the cache is a memo, not a registry — bound it so distinct credentials
+// (e.g. many tenant keys) cannot grow process memory without limit.
+const MAX_FINGERPRINT_CACHE = 4096;
+
+function boundFingerprintCache(): void {
+  if (fingerprintCache.size < MAX_FINGERPRINT_CACHE) return;
+  const oldest = fingerprintCache.keys().next().value;
+  if (oldest !== undefined) fingerprintCache.delete(oldest);
+}
 
 /**
  * First 16 hex chars of the scrypt-derived digest of `value`: a stable,
@@ -75,6 +84,7 @@ export function keyFingerprint(value: string): string {
   let fp = fingerprintCache.get(value);
   if (fp === undefined) {
     fp = scryptSync(value, FINGERPRINT_SALT, 32).toString("hex").slice(0, 16);
+    boundFingerprintCache();
     fingerprintCache.set(value, fp);
   }
   return fp;
@@ -91,6 +101,7 @@ export async function keyFingerprintAsync(value: string): Promise<string> {
   if (fp === undefined) {
     const derived = (await scryptAsync(value, FINGERPRINT_SALT, 32)) as Buffer;
     fp = derived.toString("hex").slice(0, 16);
+    boundFingerprintCache();
     fingerprintCache.set(value, fp);
   }
   return fp;
@@ -115,6 +126,16 @@ function sessionExceededMaxAge(issuedAtMs: number | null | undefined): boolean {
 
 const TOKEN_PREFIX = "qtrust:opsess:";
 const INDEX_PREFIX = "qtrust:opsess-key:";
+const SESSION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * QT-97: session tokens are 32 random bytes encoded as unpadded base64url
+ * (always 43 characters). The rate limiter uses this cheap shape check to
+ * avoid sending arbitrary unknown API-key traffic through session storage.
+ */
+export function isOperatorSessionToken(value: string): boolean {
+  return SESSION_TOKEN_PATTERN.test(value);
+}
 
 function isProduction(): boolean {
   // Read per call, not at module load: NODE_ENV is juggled in tests and a
@@ -212,6 +233,15 @@ interface MemorySession {
 const memorySessions = new Map<string, MemorySession>();
 const memoryIndex = new Map<string, Set<string>>();
 
+// QT-97: the in-memory fallback is unbounded by default. Cap it and evict the
+// oldest session when full (Map preserves insertion order). Env override exists
+// for tests; production never uses this store (it fails closed without Redis).
+function operatorSessionMemoryCap(): number {
+  const raw = Number(process.env.QTRUST_OPERATOR_SESSION_MEMORY_MAX);
+  if (!Number.isFinite(raw) || raw <= 0) return 10_000;
+  return Math.min(1_000_000, Math.max(1, Math.floor(raw)));
+}
+
 function memorySet(
   tokenHash: string,
   fingerprint: string,
@@ -219,6 +249,10 @@ function memorySet(
   org?: OrgBinding,
   issuer: SessionIssuer = "static",
 ): void {
+  if (memorySessions.size >= operatorSessionMemoryCap()) {
+    const oldest = memorySessions.keys().next().value;
+    if (oldest !== undefined) memoryDrop(oldest);
+  }
   memorySessions.set(tokenHash, {
     keyFingerprint: fingerprint,
     ...(org ? { org } : {}),
