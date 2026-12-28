@@ -3,12 +3,14 @@ import type { FastifyInstance } from "fastify";
 
 // Composed at runtime so secret scanners never see credential-shaped literals.
 const OPERATOR_KEY = ["qt80", "operator", "key", "test", "6d1f"].join("-");
+const SHARED_SECRET = ["qt80", "proxy", "shared", "secret", "test", "4f9c", "2a7b"].join("-");
 const PROXY_URL = "https://scanner-hosted.test.invalid";
 const ENV_KEYS = [
   "NODE_ENV",
   "QTRUST_STANDALONE",
   "QTRUST_SERVERLESS",
   "QTRUST_SCANNER_PROXY_URL",
+  "QTRUST_SCANNER_PROXY_SHARED_SECRET",
   "QTRUST_API_KEYS",
   "QTRUST_RATE_LIMIT_MAX",
   "QTRUST_REDIS_URL",
@@ -32,6 +34,7 @@ process.env.NODE_ENV = "test";
 process.env.QTRUST_STANDALONE = "0";
 process.env.QTRUST_SERVERLESS = "1";
 process.env.QTRUST_SCANNER_PROXY_URL = PROXY_URL;
+process.env.QTRUST_SCANNER_PROXY_SHARED_SECRET = SHARED_SECRET;
 process.env.QTRUST_API_KEYS = OPERATOR_KEY;
 process.env.QTRUST_RATE_LIMIT_MAX = "0";
 delete process.env.QTRUST_REDIS_URL;
@@ -143,6 +146,7 @@ describe("QT-80 hosted scanner proxy", () => {
         authorization: "Bearer upstream-jwt",
         "x-qtrust-session": "session-token",
         "x-qtrust-api-key": "legacy-key",
+        "x-qtrust-proxy-accounting": "forged.client.token",
         cookie: "qt80-cookie-must-not-be-forwarded",
       },
       payload,
@@ -157,11 +161,12 @@ describe("QT-80 hosted scanner proxy", () => {
     expect(headers.authorization).toBe("Bearer upstream-jwt");
     expect(headers["x-qtrust-session"]).toBe("session-token");
     expect(headers["x-qtrust-api-key"]).toBe("legacy-key");
+    expect(headers["x-qtrust-proxy-accounting"]).toBeUndefined();
     expect(headers.cookie).toBeUndefined();
     expect(init.body).toBe(JSON.stringify(payload));
   });
 
-  it("meters proxied GPU compute routes, denies over-quota before upstream, and leaves status unmetered", async () => {
+  it("does not consume quota locally, forwards a signed accounting token, and propagates upstream denial", async () => {
     const org = tenantStore.createOrganization("QT80 GPU org");
     const key = tenantStore.createTenantApiKey({
       orgId: org.id,
@@ -186,18 +191,34 @@ describe("QT-80 hosted scanner proxy", () => {
     });
     expect(allowed.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(tenantStore.getMonthlyUsage(org.id).scans).toBe(25);
+    // The upstream route is the sole quota authority. The proxy must not
+    // charge locally, or a shared store would charge one request twice.
+    expect(tenantStore.getMonthlyUsage(org.id).scans).toBe(24);
+    const forwardedHeaders = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>;
+    expect(forwardedHeaders["x-qtrust-proxy-accounting"]).toMatch(
+      /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
+    );
 
-    const denied = await server!.inject({
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: "Monthly scan quota exceeded for the current plan.",
+          code: "quota_exceeded",
+          quota: { allowed: false, resource: "scans", used: 25, limit: 25, planTier: "free" },
+        }),
+        { status: 402, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const upstreamDenied = await server!.inject({
       method: "POST",
       url: "/v1/gpu/anomaly/score",
       headers: { "x-api-key": key },
       payload: { cbom: { assets: [] } },
     });
-    expect(denied.statusCode).toBe(402);
-    expect(denied.json().code).toBe("quota_exceeded");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(tenantStore.getMonthlyUsage(org.id).scans).toBe(25);
+    expect(upstreamDenied.statusCode).toBe(402);
+    expect(upstreamDenied.json().code).toBe("quota_exceeded");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(tenantStore.getMonthlyUsage(org.id).scans).toBe(24);
 
     const status = await server!.inject({
       method: "GET",
@@ -205,7 +226,7 @@ describe("QT-80 hosted scanner proxy", () => {
       headers: { "x-api-key": key },
     });
     expect(status.statusCode).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("does not forward unregistered /v1/scan paths", async () => {

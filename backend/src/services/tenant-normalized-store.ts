@@ -81,6 +81,11 @@ export async function syncNormalizedState(
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
   const refreshTokensTable = await tableExists(client, "enterprise_refresh_tokens");
+  // Deployment applies migration 002 for this column. Installations that have
+  // not rerun it keep working with the old normalized insert; their JSONB
+  // snapshot still carries operation ids and hydrateFromPostgres merges them
+  // back by usage-record id.
+  const usageHasOperationId = await columnExists(client, "usage_records", "operation_id");
 
   // Base tables (no RLS): upsert current owners first so scoped FKs resolve.
   for (const org of state.orgs ?? []) {
@@ -266,11 +271,27 @@ export async function syncNormalizedState(
       );
     }
     for (const usageRow of usage) {
-      await client.query(
-        "INSERT INTO usage_records (id, org_id, metric, quantity, period_ym, created_at) " +
-          "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING",
-        [usageRow.id, usageRow.orgId, usageRow.metric, usageRow.quantity, usageRow.periodKey, usageRow.recordedAt],
-      );
+      if (usageHasOperationId) {
+        await client.query(
+          "INSERT INTO usage_records (id, org_id, metric, quantity, period_ym, created_at, operation_id) " +
+            "VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+          [
+            usageRow.id,
+            usageRow.orgId,
+            usageRow.metric,
+            usageRow.quantity,
+            usageRow.periodKey,
+            usageRow.recordedAt,
+            usageRow.operationId ?? null,
+          ],
+        );
+      } else {
+        await client.query(
+          "INSERT INTO usage_records (id, org_id, metric, quantity, period_ym, created_at) " +
+            "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING",
+          [usageRow.id, usageRow.orgId, usageRow.metric, usageRow.quantity, usageRow.periodKey, usageRow.recordedAt],
+        );
+      }
     }
     const sub = state.subscriptionsByOrg?.[orgId];
     if (sub) {
@@ -406,6 +427,7 @@ export async function hydrateNormalizedState(
   const subscriptionsByOrg: TenantStoreSnapshot["subscriptionsByOrg"] = {};
   const refreshTokens: NonNullable<TenantStoreSnapshot["refreshTokens"]> = [];
   const refreshTokensTable = await tableExists(pool, "enterprise_refresh_tokens");
+  const usageHasOperationId = await columnExists(pool, "usage_records", "operation_id");
 
   for (const org of orgs) {
     const client = await pool.connect();
@@ -514,7 +536,9 @@ export async function hydrateNormalizedState(
         };
       }
       const u = await client.query(
-        "SELECT id, org_id, metric, quantity, period_ym, created_at FROM usage_records ORDER BY created_at",
+        usageHasOperationId
+          ? "SELECT id, org_id, metric, quantity, period_ym, operation_id, created_at FROM usage_records ORDER BY created_at"
+          : "SELECT id, org_id, metric, quantity, period_ym, created_at FROM usage_records ORDER BY created_at",
       );
       for (const r of u.rows) {
         usageRecords.push({
@@ -524,6 +548,11 @@ export async function hydrateNormalizedState(
           quantity: Number(r.quantity ?? 1),
           periodKey: String(r.period_ym),
           recordedAt: new Date(String(r.created_at)).toISOString(),
+          ...(usageHasOperationId &&
+          typeof r.operation_id === "string" &&
+          r.operation_id.length > 0
+            ? { operationId: r.operation_id }
+            : {}),
         });
       }
       if (refreshTokensTable) {

@@ -1,6 +1,11 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { consumeMeteredUsage } from "../services/billing.js";
 import { trackAnalytics } from "../services/analytics.js";
+import {
+  PROXY_ACCOUNTING_HEADER,
+  PROXY_ACCOUNTING_SECRET_ENV,
+  verifyProxyAccountingToken,
+} from "../services/proxy-accounting.js";
 
 /**
  * Usage metering for organisation-bound credentials (D-05).
@@ -42,7 +47,45 @@ export function enforceUsageQuota(metric: MeteredMetric) {
     const orgId = meteredOrgId(request);
     if (orgId === null) return undefined;
 
-    const result = consumeMeteredUsage(orgId, metric, 1);
+    // QT-80: the upstream route is the only quota authority. A request
+    // forwarded by another trusted backend carries a signed, request-bound
+    // operation id so retries of that inbound request do not charge twice.
+    // Any presented token must verify; it can never suppress the quota check
+    // for a different tenant, request or credential.
+    const presented = request.headers[PROXY_ACCOUNTING_HEADER];
+    let operationId: string | undefined;
+    if (presented !== undefined) {
+      const secret = process.env[PROXY_ACCOUNTING_SECRET_ENV]?.trim() ?? "";
+      if (!secret) {
+        return reply.code(503).send({
+          error: "Proxy accounting is not configured on this backend",
+          code: "proxy_accounting_unavailable",
+        });
+      }
+      if (typeof presented !== "string") {
+        return reply.code(403).send({
+          error: "Invalid proxy accounting token",
+          code: "invalid_proxy_accounting",
+        });
+      }
+      const verified = verifyProxyAccountingToken(presented, secret, {
+        orgId,
+        metric,
+        method: request.method,
+        url: request.url,
+        body: request.body,
+        keyFingerprint: request.operatorAuth?.keyFingerprint ?? "",
+      });
+      if (!verified.ok) {
+        return reply.code(403).send({
+          error: "Invalid proxy accounting token",
+          code: "invalid_proxy_accounting",
+        });
+      }
+      operationId = verified.operationId;
+    }
+
+    const result = consumeMeteredUsage(orgId, metric, 1, Date.now(), operationId);
     if (!result.allowed) {
       trackAnalytics(request.log, "quota_exceeded", {
         resource: metric,

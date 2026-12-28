@@ -143,12 +143,16 @@ ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS billing_cycle TEXT NOT NULL D
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS provider_customer_id TEXT;
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS provider_subscription_id TEXT;
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS current_period_start TIMESTAMPTZ;
+ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS operation_id TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_memberships_org ON memberships (org_id);
 CREATE INDEX IF NOT EXISTS idx_projects_org ON projects (org_id);
 CREATE INDEX IF NOT EXISTS idx_crypto_assets_org_proj ON crypto_assets (org_id, project_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_org_time ON enterprise_audit_logs (org_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_org_period ON usage_records (org_id, period_ym, metric);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_operation
+  ON usage_records (org_id, metric, operation_id)
+  WHERE operation_id IS NOT NULL;
 
 -- Row-Level Security (RLS) for strict tenant isolation (Stage 5).
 -- FORCE makes the policy apply even to the table owner; the runtime role must

@@ -29,7 +29,16 @@ import { registerAssuranceRoutes } from "./routes/assurance.js";
 import { registerWebhookRoutes } from "./routes/webhooks.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { gracefulShutdown, presentedKeyBucketForRateLimit, requireApiKey } from "./middleware/auth.js";
-import { applyProxiedRouteGuards } from "./middleware/scanner-proxy-guards.js";
+import {
+  applyProxiedRouteGuards,
+  isMeteredProxiedRoute,
+} from "./middleware/scanner-proxy-guards.js";
+import { meteredOrgId } from "./middleware/metering.js";
+import {
+  PROXY_ACCOUNTING_HEADER,
+  PROXY_ACCOUNTING_SECRET_ENV,
+  createProxyAccountingToken,
+} from "./services/proxy-accounting.js";
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerJsonBodyParser } from "./plugins/json-body-parser.js";
 import { registerMetrics } from "./plugins/metrics.js";
@@ -154,6 +163,7 @@ export async function buildServer(): Promise<FastifyInstance> {
           "req.headers['x-qtrust-api-key']",
           "req.headers['x-qtrust-session']",
           "req.headers.cookie",
+          "req.headers['x-qtrust-proxy-accounting']",
           "res.headers['set-cookie']",
           "headers.authorization",
           "headers['x-api-key']",
@@ -402,6 +412,28 @@ export async function buildServer(): Promise<FastifyInstance> {
           code: "payload_too_large",
         });
       }
+      // QT-80: metering happens only at the upstream route. This token is a
+      // signed operation identity (never a quota bypass) shared across all
+      // retry attempts of this one inbound request.
+      const meteredRoute = isMeteredProxiedRoute(request);
+      const meteredOrg = meteredRoute ? meteredOrgId(request) : null;
+      let accountingToken: string | undefined;
+      if (meteredOrg) {
+        const secret = process.env[PROXY_ACCOUNTING_SECRET_ENV]?.trim() ?? "";
+        if (secret) {
+          accountingToken = createProxyAccountingToken(
+            {
+              orgId: meteredOrg,
+              metric: "scans",
+              method: request.method,
+              url: request.url,
+              body: request.body,
+              keyFingerprint: request.operatorAuth?.keyFingerprint ?? "",
+            },
+            secret,
+          );
+        }
+      }
       try {
         const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
         // Forward every credential header the backend can authenticate from.
@@ -410,12 +442,21 @@ export async function buildServer(): Promise<FastifyInstance> {
           const value = request.headers[name];
           if (typeof value === "string" && value) headers[name] = value;
         }
+        // Always server-generated; any caller-supplied value was never copied
+        // above and is therefore overwritten/ignored.
+        if (accountingToken) headers[PROXY_ACCOUNTING_HEADER] = accountingToken;
         const upstream = await fetchWithRetry(`${scannerProxy}${request.url}`, {
           method: request.method,
           headers,
           body: bodyToForward,
         }, {
-          attempts: 3,
+          // Without a shared accounting secret an ambiguous tunnel failure
+          // cannot be retried safely for a metered tenant request: the
+          // upstream may already have charged once. Single-attempt keeps the
+          // at-most-once charging guarantee; direct backend calls are
+          // unaffected. With the secret, signed operation ids make retries
+          // idempotent.
+          attempts: meteredOrg && !accountingToken ? 1 : 3,
           timeoutMs: 45_000,
           onRetry: ({ attempt, status }) =>
             server.log.warn({ attempt, status, path }, "Scanner proxy retrying after tunnel failure"),

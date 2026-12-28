@@ -148,6 +148,8 @@ export interface UsageRecord {
   quantity: number;
   periodKey: string; // YYYY-MM
   recordedAt: string;
+  /** QT-80: authenticated proxy operation id for idempotent charging/retries. */
+  operationId?: string;
 }
 
 /**
@@ -442,6 +444,20 @@ export class TenantStore {
         normalized.securityEvents = [...(snapshotState.securityEvents ?? [])];
         if (!normalized.refreshTokens?.length && snapshotState.refreshTokens?.length) {
           normalized.refreshTokens = [...snapshotState.refreshTokens];
+        }
+        // Preserve proxy accounting ids when the normalized schema predates
+        // the operation_id column (or cannot be altered by this role).
+        const operationIdsById = new Map(
+          (snapshotState.usageRecords ?? [])
+            .filter((u) => typeof u.operationId === "string" && u.operationId.length > 0)
+            .map((u) => [u.id, u.operationId as string]),
+        );
+        if (operationIdsById.size > 0) {
+          normalized.usageRecords = (normalized.usageRecords ?? []).map((u) => {
+            if (u.operationId) return u;
+            const operationId = operationIdsById.get(u.id);
+            return operationId ? { ...u, operationId } : u;
+          });
         }
       }
       this.importState(normalized);
@@ -1068,7 +1084,18 @@ export class TenantStore {
     metric: UsageRecord["metric"],
     quantity = 1,
     periodKey = currentPeriodKey(),
+    operationId?: string,
   ): UsageRecord {
+    const effectiveOperationId = operationId?.trim() || undefined;
+    if (effectiveOperationId) {
+      const existing = this.usageRecords.find(
+        (r) =>
+          r.orgId === orgId &&
+          r.metric === metric &&
+          r.operationId === effectiveOperationId,
+      );
+      if (existing) return existing;
+    }
     const rec: UsageRecord = {
       id: randomUUID(),
       orgId,
@@ -1076,9 +1103,22 @@ export class TenantStore {
       quantity: Math.max(1, Math.round(quantity)),
       periodKey,
       recordedAt: new Date().toISOString(),
+      ...(effectiveOperationId ? { operationId: effectiveOperationId } : {}),
     };
     this.usageRecords.push(rec);
     return rec;
+  }
+
+  /** QT-80: has this authenticated proxy operation already been charged? */
+  hasUsageOperation(
+    orgId: string,
+    metric: UsageRecord["metric"],
+    operationId: string,
+  ): boolean {
+    if (!operationId) return false;
+    return this.usageRecords.some(
+      (r) => r.orgId === orgId && r.metric === metric && r.operationId === operationId,
+    );
   }
 
   getMonthlyUsage(orgId: string, periodKey = currentPeriodKey()): Record<UsageRecord["metric"], number> {

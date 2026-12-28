@@ -135,7 +135,15 @@ function sampleState(): TenantStoreSnapshot {
       },
     },
     usageRecords: [
-      { id: "u1", orgId: UUID_ORG, metric: "scans", quantity: 2, periodKey: "2026-12", recordedAt: now },
+      {
+        id: "u1",
+        orgId: UUID_ORG,
+        metric: "scans",
+        quantity: 2,
+        periodKey: "2026-12",
+        recordedAt: now,
+        operationId: "proxy-op-1",
+      },
     ],
     refreshTokens: [
       {
@@ -195,6 +203,7 @@ describe("F-06 normalized RLS persistence", () => {
     expect(byTable("enterprise_audit_logs")).toHaveLength(1);
     expect(byTable("subscriptions")).toHaveLength(1);
     expect(byTable("usage_records")).toHaveLength(1);
+    expect(byTable("usage_records")[0].params).toContain("proxy-op-1");
     expect(byTable("enterprise_refresh_tokens")).toHaveLength(1);
 
     // Stale rows are removed only within the current org's RLS scope.
@@ -319,6 +328,7 @@ describe("F-06 normalized RLS persistence", () => {
             metric: "scans",
             quantity: 2,
             period_ym: "2026-12",
+            operation_id: "proxy-op-1",
             created_at: now,
           },
         ]);
@@ -360,7 +370,11 @@ describe("F-06 normalized RLS persistence", () => {
     expect(state!.apiKeys[0].keyHash).toBe("hmac-digest");
     expect(state!.auditLogsByOrg[UUID_ORG]).toHaveLength(1);
     expect(state!.subscriptionsByOrg[UUID_ORG].planTier).toBe("free");
-    expect(state!.usageRecords[0]).toMatchObject({ metric: "scans", quantity: 2 });
+    expect(state!.usageRecords[0]).toMatchObject({
+      metric: "scans",
+      quantity: 2,
+      operationId: "proxy-op-1",
+    });
     expect(state!.refreshTokens?.[0].tokenHash).toBe("token-hash");
 
     // The scoped reads ran with the tenant GUC inside a transaction.
