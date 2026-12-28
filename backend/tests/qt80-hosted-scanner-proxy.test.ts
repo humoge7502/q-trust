@@ -97,6 +97,42 @@ describe("QT-80 hosted scanner proxy", () => {
     expect(tenantStore.getMonthlyUsage(org.id).scans).toBe(0);
   });
 
+  it("enforces tenant-key scopes before forwarding a proxied GPU request", async () => {
+    const org = tenantStore.createOrganization("QT80 scoped org");
+    const readOnlyKey = tenantStore.createTenantApiKey({
+      orgId: org.id,
+      name: "QT80 projects read key",
+      scopes: ["projects:read"],
+      createdBy: "qt80-test",
+    }).plaintextKey;
+
+    const denied = await server!.inject({
+      method: "GET",
+      url: "/v1/gpu/status",
+      headers: { "x-api-key": readOnlyKey },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toMatchObject({
+      code: "insufficient_scope",
+      required_scope: "scan:write",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const allowedKey = tenantStore.createTenantApiKey({
+      orgId: org.id,
+      name: "QT80 scan key",
+      scopes: ["scan:write"],
+      createdBy: "qt80-test",
+    }).plaintextKey;
+    const allowed = await server!.inject({
+      method: "GET",
+      url: "/v1/gpu/status",
+      headers: { "x-api-key": allowedKey },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("forwards allowlisted auth headers and the original JSON body for operator requests", async () => {
     const payload = { directory: "/tmp/qt80-project" };
     const res = await server!.inject({

@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { requireApiKey, requireOperatorKey } from "./auth.js";
+import { requireScope } from "./scopes.js";
 import { enforceUsageQuota } from "./metering.js";
 
 type ProxyGuard = (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
@@ -21,14 +22,14 @@ const scanQuota = enforceUsageQuota("scans");
  * quota, and `/v1/gpu/status` is deliberately unmetered).
  */
 const PROXIED_ROUTE_GUARDS: Readonly<Record<string, readonly ProxyGuard[]>> = {
-  "POST /v1/scan/source": [requireApiKey, requireOperatorKey, scanQuota],
-  "POST /v1/scan/manifests": [requireApiKey, requireOperatorKey, scanQuota],
-  "POST /v1/scan/full": [requireApiKey, requireOperatorKey, scanQuota],
-  "GET /v1/gpu/status": [requireApiKey],
-  "POST /v1/gpu/side-channel/analyze": [requireApiKey, scanQuota],
-  "POST /v1/gpu/anomaly/score": [requireApiKey, scanQuota],
-  "GET /v1/gpu/quantum/estimate/:bits": [requireApiKey, scanQuota],
-  "POST /v1/gpu/rl/plan": [requireApiKey, scanQuota],
+  "POST /v1/scan/source": [requireApiKey, requireOperatorKey, requireScope("scan:write"), scanQuota],
+  "POST /v1/scan/manifests": [requireApiKey, requireOperatorKey, requireScope("scan:write"), scanQuota],
+  "POST /v1/scan/full": [requireApiKey, requireOperatorKey, requireScope("scan:write"), scanQuota],
+  "GET /v1/gpu/status": [requireApiKey, requireScope("scan:write")],
+  "POST /v1/gpu/side-channel/analyze": [requireApiKey, requireScope("scan:write"), scanQuota],
+  "POST /v1/gpu/anomaly/score": [requireApiKey, requireScope("scan:write"), scanQuota],
+  "GET /v1/gpu/quantum/estimate/:bits": [requireApiKey, requireScope("scan:write"), scanQuota],
+  "POST /v1/gpu/rl/plan": [requireApiKey, requireScope("scan:write"), scanQuota],
 };
 
 /**
