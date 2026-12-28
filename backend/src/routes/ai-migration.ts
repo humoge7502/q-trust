@@ -1,4 +1,4 @@
-﻿import { Type } from "@sinclair/typebox";
+import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
 import { requireScope } from "../middleware/scopes.js";
@@ -57,12 +57,12 @@ const CodeAssistBody = Type.Object(
 );
 
 /**
- * Stage 2 â€” AI Migration Intelligence Routes.
+ * Stage 2 — AI Migration Intelligence Routes.
  *
- *  - POST /v1/ai/codebert/classify     â€” Live CodeBERTa v4 classification (+ honest fallback)
- *  - POST /v1/ai/dependencies/analyze  â€” Blast-radius & transitive supply-chain analysis
- *  - POST /v1/ai/recommendations       â€” Automated PQC migration recommendations
- *  - POST /v1/ai/migrate/assist        â€” Language-specific code-level migration patches & diffs
+ *  - POST /v1/ai/codebert/classify     — Live CodeBERTa v4 classification (+ honest fallback)
+ *  - POST /v1/ai/dependencies/analyze  — Blast-radius & transitive supply-chain analysis
+ *  - POST /v1/ai/recommendations       — Automated PQC migration recommendations
+ *  - POST /v1/ai/migrate/assist        — Language-specific code-level migration patches & diffs
  */
 export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/ai/codebert/classify", {

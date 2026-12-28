@@ -1,4 +1,4 @@
-﻿import { execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promises as fsp } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,12 +78,12 @@ const INSPECTOR_SCRIPT = fileURLToPath(new URL("../../scripts/run_inspector.py",
 
 /**
  * Execute the real Python inspector and parse its JSON output.
- * Fails loudly (throws) â€” callers must NEVER substitute fabricated findings.
+ * Fails loudly (throws) — callers must NEVER substitute fabricated findings.
  */
 async function runInspector(args: string[]): Promise<InspectorResult> {
   const pythonBin = process.env.QTRUST_INSPECTOR_PYTHON || "python3";
   const script = process.env.QTRUST_INSPECTOR_SCRIPT || INSPECTOR_SCRIPT;
-  // QT-21: bounded global Python concurrency â€” one subprocess per request
+  // QT-21: bounded global Python concurrency — one subprocess per request
   // previously had no cap; saturation yields 503 + Retry-After at the route.
   return withPythonSlot(async () => {
     const { stdout } = await execFileAsync(pythonBin, [script, ...args], {
@@ -109,7 +109,7 @@ export async function validateScanDirectory(rawDir: string): Promise<string> {
     );
   }
 
-  // String-level normalization only â€” no filesystem call touches the
+  // String-level normalization only — no filesystem call touches the
   // caller-supplied path until it has passed the allowed-roots guard below.
   const normalized = path.resolve(rawDir);
   /** CodeQL-recognized containment guard: the canonical path.relative idiom. */
@@ -213,7 +213,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       result = await runInspector(["--scan-type", "source", "--path", resolvedDir]);
     } catch (err) {
       // REG-15: internal inspector stderr/raw error strings are logged, but
-      // never returned to the caller â€” only a generic 503.
+      // never returned to the caller — only a generic 503.
       if (err instanceof PythonSaturatedError) {
         reply.header("retry-after", String(err.retryAfterSeconds));
         reply.code(503);
@@ -252,7 +252,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       result = await runInspector(["--scan-type", "manifests", "--path", resolvedDir]);
     } catch (err) {
       // REG-15: internal inspector stderr/raw error strings are logged, but
-      // never returned to the caller â€” only a generic 503.
+      // never returned to the caller — only a generic 503.
       if (err instanceof PythonSaturatedError) {
         reply.header("retry-after", String(err.retryAfterSeconds));
         reply.code(503);
@@ -301,7 +301,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       result = await runInspector(["--scan-type", scanType, "--path", resolvedTarget]);
     } catch (err) {
       // REG-15: internal inspector stderr/raw error strings are logged, but
-      // never returned to the caller â€” only a generic 503.
+      // never returned to the caller — only a generic 503.
       if (err instanceof PythonSaturatedError) {
         reply.header("retry-after", String(err.retryAfterSeconds));
         reply.code(503);
@@ -556,7 +556,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     // Past the guard, previousHash/chainIndex are known strings/numbers.
     // `version` is included in the current integrity hash (and the legacy 1.0
     // formula is accepted only under the 1.0 marker). It is optional in the
-    // verify schema for older clients, so default to the legacy marker â€” a
+    // verify schema for older clients, so default to the legacy marker — a
     // current-version entry always carries its version and hashes with it.
     const entry: Omit<LedgerEntry, "integrityHash"> = {
       version: typeof ledger.version === "string" ? ledger.version : LEGACY_LEDGER_VERSION,
@@ -582,7 +582,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     try {
       // 2. Validate the whole chain (tamper detection across history). With
       //    Postgres this is the shared chain, so a ledger issued by any
-      //    instance verifies here â€” the old per-process array could not.
+      //    instance verifies here — the old per-process array could not.
       entries = await evidenceStore.list();
       // 3. Confirm this entry still matches the chain record at its index.
       known = await evidenceStore.find(ledger.chainIndex);
@@ -604,8 +604,8 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
 
     // QT-20: compare the local head against the newest anchor published to
-    // EvidenceRegistry. Only enforced when the registry is configured â€” the
-    // default deployment has the zero address and no anchor to compare â€” but
+    // EvidenceRegistry. Only enforced when the registry is configured — the
+    // default deployment has the zero address and no anchor to compare — but
     // once configured, a missing or mismatched anchor fails closed: a DB-level
     // principal can rewrite the tail and recompute the chain, and only an
     // externally witnessed head can tell that apart from an intact one.
@@ -780,7 +780,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       return { error: "scan history storage is unavailable", code: "scan_history_unavailable" };
     }
     // QT-15: riskLevels/complianceScores used to be fabricated constants
-    // (all-zero / 100) â€” scan history stores only per-scan finding counts,
+    // (all-zero / 100) — scan history stores only per-scan finding counts,
     // so honest per-severity or per-framework aggregates cannot be derived
     // here. Removed rather than reported as real metrics.
     return {

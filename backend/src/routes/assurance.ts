@@ -1,4 +1,4 @@
-﻿import type { FastifyInstance } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
 import { requireScope } from "../middleware/scopes.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
@@ -12,7 +12,7 @@ import { PythonSaturatedError } from "../services/python-limiter.js";
 const OPS = new Set(["report", "agility", "crqc", "packs"]);
 
 /**
- * POST /v1/assurance/report â€” crypto-agility grade, CRQC financial exposure
+ * POST /v1/assurance/report — crypto-agility grade, CRQC financial exposure
  * and sector-pack verdicts for one CBOM. API-key gated because each request
  * spawns a Python process.
  */
@@ -63,7 +63,7 @@ export async function registerAssuranceRoutes(app: FastifyInstance): Promise<voi
         return reply.status(422).send({ error: err.message, code: "invalid_findings" });
       }
       if (err instanceof PythonSaturatedError) {
-        // QT-21: saturated worker pool â€” explicit backpressure contract.
+        // QT-21: saturated worker pool — explicit backpressure contract.
         return reply
           .header("retry-after", String(err.retryAfterSeconds))
           .status(503)
@@ -71,7 +71,7 @@ export async function registerAssuranceRoutes(app: FastifyInstance): Promise<voi
       }
       request.log.error({ err }, "assurance bridge failed");
       return reply.status(503).send({
-        error: "Assurance engine unavailable â€” check the inspector bridge configuration",
+        error: "Assurance engine unavailable — check the inspector bridge configuration",
         code: "assurance_unavailable",
       });
     }

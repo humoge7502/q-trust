@@ -1,4 +1,4 @@
-﻿import type { FastifyInstance } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
 import { requireScope } from "../middleware/scopes.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
@@ -20,7 +20,7 @@ import { ErrorResponseSchema } from "../schemas/index.js";
 import { trackAnalytics } from "../services/analytics.js";
 
 /**
- * Dependency discovery routes (Stage 1 â€” Core Cybersecurity Engine).
+ * Dependency discovery routes (Stage 1 — Core Cybersecurity Engine).
  *
  * - POST /v1/scan/dependencies            (requireApiKey, 30 req/min)
  * - GET  /v1/scan/dependencies/ecosystems (public metadata)
