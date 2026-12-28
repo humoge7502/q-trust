@@ -1,0 +1,281 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Address } from "viem";
+
+const hoisted = vi.hoisted(() => ({
+  query: vi.fn(),
+  readContract: vi.fn(),
+}));
+
+vi.mock("pg", () => {
+  class Pool {
+    query = hoisted.query;
+    connect = vi.fn();
+    end = vi.fn();
+    // indexer.ts registers an error listener on the pool.
+    on = vi.fn();
+    removeListener = vi.fn();
+  }
+  return { default: { Pool } };
+});
+
+vi.mock("../src/config.js", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    publicClient: {
+      readContract: hoisted.readContract,
+    },
+    CONTRACTS: {
+      ...(actual.CONTRACTS as Record<string, unknown>),
+      assetRegistry: `0x${"11".repeat(20)}`,
+      vendorRegistry: `0x${"22".repeat(20)}`,
+      migrationRegistry: `0x${"33".repeat(20)}`,
+      auditRegistry: `0x${"44".repeat(20)}`,
+    },
+  };
+});
+
+const ORG: Address = `0x${"aa".repeat(20)}`;
+const ASSET_A = `0x${"a1".repeat(32)}`;
+const ASSET_B = `0x${"b2".repeat(32)}`;
+const MIGRATION_A = `0x${"c3".repeat(32)}`;
+const MIGRATION_B = `0x${"d4".repeat(32)}`;
+const ATTESTATION_A = `0x${"e5".repeat(32)}`;
+const ATTESTATION_B = `0x${"f6".repeat(32)}`;
+
+type ContractCall = { functionName?: string; args?: readonly unknown[] };
+
+function asset(id: string) {
+  return {
+    assetId: id,
+    orgDid: ORG,
+    cbomHash: `0x${"ab".repeat(32)}`,
+    metadataURI: "ipfs://asset",
+    timestamp: 1_700_000_000n,
+    lastUpdated: 1_700_000_001n,
+    active: true,
+  };
+}
+
+function migration(id: string, verified: boolean) {
+  return {
+    assetId: ASSET_A,
+    orgDid: ORG,
+    fromAlgorithm: "RSA-2048",
+    toAlgorithm: "ML-KEM-768",
+    evidenceHash: `0x${"cd".repeat(32)}`,
+    evidenceURI: "ipfs://migration",
+    timestamp: 1_700_000_000n,
+    verified,
+    _id: id,
+  };
+}
+
+function attestation(vendorDid: Address) {
+  return {
+    vendorDid,
+    productId: "product",
+    version: "1.0.0",
+    algorithm: "ML-KEM-768",
+    supported: true,
+    evidenceURI: "ipfs://attestation",
+    timestamp: 1_700_000_000n,
+    revoked: false,
+  };
+}
+
+function noCursor() {
+  hoisted.query.mockImplementation(async (sql: string) => {
+    if (String(sql).includes("FROM indexer_state")) {
+      return { rows: [], rowCount: 0 };
+    }
+    throw new Error(`unexpected query: ${sql}`);
+  });
+}
+
+describe("QT-102 indexer readiness and RPC read completeness", () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    process.env = {
+      ...originalEnv,
+      QTRUST_PG_URL: "postgres://test",
+      QTRUST_ASSET_REGISTRY_ADDRESS: `0x${"11".repeat(20)}`,
+      QTRUST_VENDOR_REGISTRY_ADDRESS: `0x${"22".repeat(20)}`,
+      QTRUST_MIGRATION_REGISTRY_ADDRESS: `0x${"33".repeat(20)}`,
+      QTRUST_AUDIT_REGISTRY_ADDRESS: `0x${"44".repeat(20)}`,
+    };
+    hoisted.query.mockReset();
+    hoisted.readContract.mockReset();
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+    vi.resetModules();
+  });
+
+  it("reports readiness only with a live pool and a persisted cursor", async () => {
+    const { isIndexerReadable } = await import("../src/services/indexer.js");
+
+    hoisted.query.mockResolvedValue({ rows: [], rowCount: 0 });
+    expect(await isIndexerReadable()).toBe(false);
+
+    hoisted.query.mockResolvedValue({ rows: [{ ok: 1 }], rowCount: 1 });
+    expect(await isIndexerReadable()).toBe(true);
+
+    hoisted.query.mockRejectedValue(new Error('relation "indexer_state" does not exist'));
+    expect(await isIndexerReadable()).toBe(false);
+  });
+
+  it("falls back to RPC when the schema exists but no cursor has been persisted", async () => {
+    noCursor();
+    hoisted.readContract.mockImplementation(async (call: ContractCall) => {
+      if (call.functionName === "getAssetsByOrg") return [ASSET_A, ASSET_B];
+      if (call.functionName === "getAsset") {
+        return asset(String(call.args?.[0]));
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const { getAssetsByOrg } = await import("../src/services/verify.js");
+    const page = await getAssetsByOrg(ORG, 0, 50);
+
+    expect(page.total).toBe(2);
+    expect(page.items.map((item) => item.asset_id)).toEqual([ASSET_A, ASSET_B]);
+    expect(
+      hoisted.query.mock.calls.every(([sql]) => String(sql).includes("FROM indexer_state")),
+    ).toBe(true);
+  });
+
+  it("falls back to RPC when schema bootstrap/readiness fails", async () => {
+    hoisted.query.mockRejectedValue(new Error('relation "indexer_state" does not exist'));
+    hoisted.readContract.mockImplementation(async (call: ContractCall) => {
+      if (call.functionName === "getMigrationsByOrg") return [MIGRATION_A, MIGRATION_B];
+      if (call.functionName === "getMigration") {
+        return migration(String(call.args?.[0]), call.args?.[0] === MIGRATION_A);
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const { getMigrationProgress } = await import("../src/services/verify.js");
+    const progress = await getMigrationProgress(ORG);
+
+    expect(progress).toMatchObject({
+      total_migrations: 2,
+      verified_migrations: 1,
+      unverified_migrations: 1,
+    });
+  });
+
+  it("falls back when readiness passes but the indexed data query fails", async () => {
+    hoisted.query.mockImplementation(async (sql: string) => {
+      if (String(sql).includes("FROM indexer_state")) {
+        return { rows: [{ ok: 1 }], rowCount: 1 };
+      }
+      if (String(sql).includes("FROM attestations")) {
+        throw new Error("connection terminated unexpectedly");
+      }
+      throw new Error(`unexpected query: ${sql}`);
+    });
+    hoisted.readContract.mockImplementation(async (call: ContractCall) => {
+      if (call.functionName === "getAttestationsByVendor") return [ATTESTATION_A];
+      if (call.functionName === "getAttestation") return attestation(ORG);
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const { getVendorAttestations } = await import("../src/services/verify.js");
+    const page = await getVendorAttestations(ORG, 0, 50);
+
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toMatchObject({
+      attestation_id: ATTESTATION_A,
+      supported: true,
+    });
+    expect(
+      hoisted.query.mock.calls.some(([sql]) => String(sql).includes("FROM attestations")),
+    ).toBe(true);
+  });
+
+  it("fails the whole asset page when one RPC lookup fails instead of dropping it", async () => {
+    noCursor();
+    hoisted.readContract.mockImplementation(async (call: ContractCall) => {
+      if (call.functionName === "getAssetsByOrg") return [ASSET_A, ASSET_B];
+      if (call.functionName === "getAsset") {
+        if (call.args?.[0] === ASSET_B) throw new Error("RPC timeout");
+        return asset(String(call.args?.[0]));
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const { getAssetsByOrg } = await import("../src/services/verify.js");
+    await expect(getAssetsByOrg(ORG, 0, 50)).rejects.toMatchObject({
+      statusCode: 503,
+      code: "chain_read_unavailable",
+    });
+  });
+
+  it("fails the whole vendor attestation page when one RPC lookup fails", async () => {
+    noCursor();
+    hoisted.readContract.mockImplementation(async (call: ContractCall) => {
+      if (call.functionName === "getAttestationsByVendor") {
+        return [ATTESTATION_A, ATTESTATION_B];
+      }
+      if (call.functionName === "getAttestation") {
+        if (call.args?.[0] === ATTESTATION_B) throw new Error("RPC timeout");
+        return attestation(ORG);
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const { getVendorAttestations } = await import("../src/services/verify.js");
+    await expect(getVendorAttestations(ORG, 0, 50)).rejects.toMatchObject({
+      statusCode: 503,
+      code: "chain_read_unavailable",
+    });
+  });
+
+  it("does not undercount migration progress when one RPC lookup fails", async () => {
+    noCursor();
+    hoisted.readContract.mockImplementation(async (call: ContractCall) => {
+      if (call.functionName === "getMigrationsByOrg") return [MIGRATION_A, MIGRATION_B];
+      if (call.functionName === "getMigration") {
+        if (call.args?.[0] === MIGRATION_B) throw new Error("RPC timeout");
+        return migration(String(call.args?.[0]), true);
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const { getMigrationProgress } = await import("../src/services/verify.js");
+    await expect(getMigrationProgress(ORG)).rejects.toMatchObject({
+      statusCode: 503,
+      code: "chain_read_unavailable",
+    });
+  });
+
+  it.each([
+    ["asset lookup", `/v1/assets/${ASSET_A}`],
+    ["organization assets", `/v1/orgs/${ORG}/assets`],
+    ["organization migrations", `/v1/orgs/${ORG}/migrations`],
+    ["organization summary", `/v1/orgs/${ORG}/summary`],
+    ["organization audit", `/v1/orgs/${ORG}/audit`],
+    ["migration lookup", `/v1/migrations/${ASSET_A}`],
+    ["vendor attestations", `/v1/vendors/${ORG}/attestations`],
+    ["legacy asset lookup", `/assets/${ASSET_A}`],
+    ["legacy migration progress", `/migration/progress/${ORG}`],
+  ])("returns a typed 503 when both PostgreSQL and RPC are unavailable (%s)", async (_name, url) => {
+    hoisted.query.mockRejectedValue(new Error("PostgreSQL unavailable"));
+    hoisted.readContract.mockRejectedValue(new Error("RPC unavailable"));
+
+    const Fastify = (await import("fastify")).default;
+    const { registerReadRoutes } = await import("../src/routes/read.js");
+    const app = Fastify({ logger: false });
+    await app.register(registerReadRoutes);
+    try {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toMatchObject({ code: "chain_read_unavailable" });
+    } finally {
+      await app.close();
+    }
+  });
+});

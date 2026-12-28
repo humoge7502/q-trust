@@ -20,7 +20,15 @@ import {
   TrustAnchorRegistryAbi,
   auditResultName,
 } from "../lib/abis.js";
-import { pool, queryAssets, queryAttestations, queryMigrations, querySummary } from "./indexer.js";
+import {
+  pool,
+  isIndexerReadable,
+  queryAssets,
+  queryAttestations,
+  queryMigrations,
+  querySummary,
+} from "./indexer.js";
+import { asChainReadUnavailable } from "./chain-read.js";
 
 // ------------------------------------------------------------------
 // Types
@@ -106,6 +114,17 @@ export interface Page<T> {
   limit: number;
 }
 
+async function readIndexed<T>(read: () => Promise<T | null>): Promise<T | null> {
+  try {
+    return await read();
+  } catch {
+    // A missing schema, a dropped connection, or a query failure means the
+    // read model is not a trustworthy source for this request. Let the caller
+    // use the direct RPC path (or return 503 if that also fails).
+    return null;
+  }
+}
+
 // ------------------------------------------------------------------
 // Contract instances
 // ------------------------------------------------------------------
@@ -143,25 +162,29 @@ const auditRegistry = getContract({
  */
 export async function getAsset(assetId: string): Promise<AssetInfo | null> {
   // Indexed path (fast, avoids an RPC round-trip).
-  if (pool) {
-    const res = await pool.query(
-      `SELECT asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active
-       FROM assets WHERE asset_id=$1`,
-      [assetId.toLowerCase()],
-    );
-    if (res.rows.length) {
-      const r = res.rows[0];
-      return {
-        asset_id: r.asset_id,
-        org_did: r.org_did,
-        cbom_hash: r.cbom_hash,
-        metadata_uri: r.metadata_uri,
-        timestamp: Number(r.timestamp),
-        last_updated: Number(r.last_updated),
-        active: r.active,
-      };
+  if (pool && (await isIndexerReadable())) {
+    try {
+      const res = await pool.query(
+        `SELECT asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active
+         FROM assets WHERE asset_id=$1`,
+        [assetId.toLowerCase()],
+      );
+      if (res.rows.length) {
+        const r = res.rows[0];
+        return {
+          asset_id: r.asset_id,
+          org_did: r.org_did,
+          cbom_hash: r.cbom_hash,
+          metadata_uri: r.metadata_uri,
+          timestamp: Number(r.timestamp),
+          last_updated: Number(r.last_updated),
+          active: r.active,
+        };
+      }
+      return null;
+    } catch {
+      // Schema/bootstrap or transient Postgres failure: use the RPC fallback.
     }
-    return null;
   }
 
   try {
@@ -184,7 +207,7 @@ export async function getAsset(assetId: string): Promise<AssetInfo | null> {
     if (msg.includes("AssetNotFound") || msg.includes("execution reverted")) {
       return null;
     }
-    throw new Error(`getAsset(${assetId}) failed: ${msg}`);
+    throw asChainReadUnavailable(err);
   }
 }
 
@@ -215,7 +238,7 @@ export async function getAssetsByOrg(
   offset = 0,
   limit = 50,
 ): Promise<Page<AssetInfo>> {
-  const indexed = await queryAssets(orgAddress.toLowerCase(), offset, limit);
+  const indexed = await readIndexed(() => queryAssets(orgAddress.toLowerCase(), offset, limit));
   if (indexed) {
     const items = indexed.rows.map((r: any) => ({
       asset_id: r.asset_id as string,
@@ -229,14 +252,15 @@ export async function getAssetsByOrg(
     return { items, total: indexed.total, offset, limit };
   }
 
-  const ids = (await assetRegistry.read.getAssetsByOrg([orgAddress])) as readonly `0x${string}`[];
-  // QT-39: bounded-concurrency reads (was sequential per asset ID).
-  const fetched = await Promise.allSettled(ids.slice(offset, offset + limit).map((id) => getAsset(id)));
-  const items: AssetInfo[] = [];
-  for (const settled of fetched) {
-    if (settled.status === "fulfilled" && settled.value) items.push(settled.value);
+  try {
+    const ids = (await assetRegistry.read.getAssetsByOrg([orgAddress])) as readonly `0x${string}`[];
+    // QT-39: bounded-concurrency reads (was sequential per asset ID).
+    const fetched = await Promise.all(ids.slice(offset, offset + limit).map((id) => getAsset(id)));
+    const items = fetched.filter((item): item is AssetInfo => item !== null);
+    return { items, total: ids.length, offset, limit };
+  } catch (err) {
+    throw asChainReadUnavailable(err);
   }
-  return { items, total: ids.length, offset, limit };
 }
 
 // ------------------------------------------------------------------
@@ -252,7 +276,9 @@ export async function getVendorAttestations(
   offset = 0,
   limit = 50,
 ): Promise<Page<VendorAttestationInfo>> {
-  const indexed = await queryAttestations(vendorAddress.toLowerCase(), offset, limit);
+  const indexed = await readIndexed(() =>
+    queryAttestations(vendorAddress.toLowerCase(), offset, limit),
+  );
   if (indexed) {
     const items = indexed.rows.map((r: any) => ({
       attestation_id: r.attestation_id as string,
@@ -268,33 +294,34 @@ export async function getVendorAttestations(
     return { items, total: indexed.total, offset, limit };
   }
 
-  const attestationIds = (await vendorRegistry.read.getAttestationsByVendor([
-    vendorAddress,
-  ])) as readonly `0x${string}`[];
+  try {
+    const attestationIds = (await vendorRegistry.read.getAttestationsByVendor([
+      vendorAddress,
+    ])) as readonly `0x${string}`[];
 
-  // QT-39: parallel bounded reads instead of one RPC round trip per ID.
-  const page = attestationIds.slice(offset, offset + limit);
-  const settled = await Promise.allSettled(
-    page.map((attId) => vendorRegistry.read.getAttestation([attId])),
-  );
-  const results: VendorAttestationInfo[] = [];
-  settled.forEach((outcome, idx) => {
-    if (outcome.status !== "fulfilled") return; // skip unfetchable attestation
-    const att = outcome.value;
-    const attId = page[idx];
-    results.push({
-      attestation_id: attId,
-      vendor_did: att.vendorDid,
-      product_id: att.productId,
-      version: att.version,
-      algorithm: att.algorithm,
-      supported: att.supported,
-      evidence_uri: att.evidenceURI,
-      timestamp: Number(att.timestamp),
-      revoked: att.revoked,
-    });
-  });
-  return { items: results, total: attestationIds.length, offset, limit };
+    // QT-39: parallel bounded reads instead of one RPC round trip per ID.
+    // QT-102: one failed read must fail the request, not silently shrink it.
+    const page = attestationIds.slice(offset, offset + limit);
+    const results: VendorAttestationInfo[] = await Promise.all(
+      page.map(async (attId) => {
+        const att = await vendorRegistry.read.getAttestation([attId]);
+        return {
+          attestation_id: attId,
+          vendor_did: att.vendorDid,
+          product_id: att.productId,
+          version: att.version,
+          algorithm: att.algorithm,
+          supported: att.supported,
+          evidence_uri: att.evidenceURI,
+          timestamp: Number(att.timestamp),
+          revoked: att.revoked,
+        };
+      }),
+    );
+    return { items: results, total: attestationIds.length, offset, limit };
+  } catch (err) {
+    throw asChainReadUnavailable(err);
+  }
 }
 
 /**
@@ -332,52 +359,57 @@ export async function getMigrationProgress(
 
   // Indexed path: one SQL round-trip joining migrations to their assets,
   // plus asset and attestation counts — replaces per-migration RPC fetches.
-  if (pool) {
-    const res = await pool.query(
-      `SELECT
-         COUNT(DISTINCT m.migration_id)::int AS total_migrations,
-         COUNT(DISTINCT m.migration_id) FILTER (WHERE m.verified)::int AS verified_migrations,
-         (SELECT COUNT(*)::int FROM assets a
-           WHERE lower(a.org_did) = $1 AND a.active) AS asset_count,
-         (SELECT COUNT(*)::int FROM attestations att
-           WHERE lower(att.vendor_did) = $1 AND NOT att.revoked) AS attestation_count
-       FROM migrations m
-       WHERE lower(m.org_did) = $1`,
-      [org],
+  if (pool && (await isIndexerReadable())) {
+    try {
+      const res = await pool.query(
+        `SELECT
+           COUNT(DISTINCT m.migration_id)::int AS total_migrations,
+           COUNT(DISTINCT m.migration_id) FILTER (WHERE m.verified)::int AS verified_migrations,
+           (SELECT COUNT(*)::int FROM assets a
+             WHERE lower(a.org_did) = $1 AND a.active) AS asset_count,
+           (SELECT COUNT(*)::int FROM attestations att
+             WHERE lower(att.vendor_did) = $1 AND NOT att.revoked) AS attestation_count
+         FROM migrations m
+         WHERE lower(m.org_did) = $1`,
+        [org],
+      );
+      const r = res.rows[0];
+      const total = Number(r.total_migrations);
+      const verified = Number(r.verified_migrations);
+      return {
+        org_address: orgAddress,
+        total_migrations: total,
+        verified_migrations: verified,
+        unverified_migrations: total - verified,
+        asset_count: Number(r.asset_count),
+        attestation_count: Number(r.attestation_count),
+        fetched_at: Math.floor(Date.now() / 1000),
+      };
+    } catch {
+      // Fall through to the direct RPC path.
+    }
+  }
+
+  try {
+    const migrationIds = (await migrationRegistry.read.getMigrationsByOrg([orgAddress])) as
+      readonly `0x${string}`[];
+
+    // RPC fallback: batch all migration lookups concurrently instead of
+    // fetching them sequentially. Any failed read fails the whole count.
+    const migrations = await Promise.all(
+      migrationIds.map((migId) => migrationRegistry.read.getMigration([migId])),
     );
-    const r = res.rows[0];
-    const total = Number(r.total_migrations);
-    const verified = Number(r.verified_migrations);
+    const verified = migrations.filter((m) => m.verified).length;
     return {
       org_address: orgAddress,
-      total_migrations: total,
+      total_migrations: migrationIds.length,
       verified_migrations: verified,
-      unverified_migrations: total - verified,
-      asset_count: Number(r.asset_count),
-      attestation_count: Number(r.attestation_count),
+      unverified_migrations: migrationIds.length - verified,
       fetched_at: Math.floor(Date.now() / 1000),
     };
+  } catch (err) {
+    throw asChainReadUnavailable(err);
   }
-
-  const migrationIds = (await migrationRegistry.read.getMigrationsByOrg([orgAddress])) as
-    readonly `0x${string}`[];
-
-  // RPC fallback: batch all migration lookups concurrently instead of
-  // fetching them sequentially.
-  const settled = await Promise.allSettled(
-    migrationIds.map((migId) => migrationRegistry.read.getMigration([migId])),
-  );
-  let verified = 0;
-  for (const outcome of settled) {
-    if (outcome.status === "fulfilled" && outcome.value.verified) verified += 1;
-  }
-  return {
-    org_address: orgAddress,
-    total_migrations: migrationIds.length,
-    verified_migrations: verified,
-    unverified_migrations: migrationIds.length - verified,
-    fetched_at: Math.floor(Date.now() / 1000),
-  };
 }
 
 /**
@@ -388,7 +420,9 @@ export async function getMigrationsByOrg(
   offset = 0,
   limit = 50,
 ): Promise<Page<MigrationInfo>> {
-  const indexed = await queryMigrations(orgAddress.toLowerCase(), offset, limit);
+  const indexed = await readIndexed(() =>
+    queryMigrations(orgAddress.toLowerCase(), offset, limit),
+  );
   if (indexed) {
     const items = indexed.rows.map((r: any) => ({
       migration_id: r.migration_id as string,
@@ -404,29 +438,30 @@ export async function getMigrationsByOrg(
     return { items, total: indexed.total, offset, limit };
   }
 
-  const migrationIds = (await migrationRegistry.read.getMigrationsByOrg([orgAddress])) as
-    readonly `0x${string}`[];
+  try {
+    const migrationIds = (await migrationRegistry.read.getMigrationsByOrg([orgAddress])) as
+      readonly `0x${string}`[];
 
-  const results: MigrationInfo[] = [];
-  for (const migId of migrationIds.slice(offset, offset + limit)) {
-    try {
-      const m = await migrationRegistry.read.getMigration([migId]);
-      results.push({
-        migration_id: migId,
-        asset_id: m.assetId,
-        org_did: m.orgDid,
-        from_algorithm: m.fromAlgorithm,
-        to_algorithm: m.toAlgorithm,
-        evidence_hash: m.evidenceHash,
-        evidence_uri: m.evidenceURI,
-        timestamp: Number(m.timestamp),
-        verified: m.verified,
-      });
-    } catch {
-      continue;
-    }
+    const results: MigrationInfo[] = await Promise.all(
+      migrationIds.slice(offset, offset + limit).map(async (migId) => {
+        const m = await migrationRegistry.read.getMigration([migId]);
+        return {
+          migration_id: migId,
+          asset_id: m.assetId,
+          org_did: m.orgDid,
+          from_algorithm: m.fromAlgorithm,
+          to_algorithm: m.toAlgorithm,
+          evidence_hash: m.evidenceHash,
+          evidence_uri: m.evidenceURI,
+          timestamp: Number(m.timestamp),
+          verified: m.verified,
+        };
+      }),
+    );
+    return { items: results, total: migrationIds.length, offset, limit };
+  } catch (err) {
+    throw asChainReadUnavailable(err);
   }
-  return { items: results, total: migrationIds.length, offset, limit };
 }
 
 /**
@@ -453,7 +488,7 @@ export async function getMigration(
     if (msg.includes("MigrationNotFound") || msg.includes("execution reverted")) {
       return null;
     }
-    throw err;
+    throw asChainReadUnavailable(err);
   }
 }
 
@@ -466,21 +501,25 @@ export async function getMigration(
 export async function getLatestAudit(
   orgAddress: Address,
 ): Promise<LatestAuditInfo> {
-  const result = await auditRegistry.read.getLatestAudit([orgAddress]);
-  return {
-    org_address: orgAddress,
-    exists: result[0],
-    result: auditResultName(result[1]),
-    result_code: result[1],
-    timestamp: Number(result[2]),
-  };
+  try {
+    const result = await auditRegistry.read.getLatestAudit([orgAddress]);
+    return {
+      org_address: orgAddress,
+      exists: result[0],
+      result: auditResultName(result[1]),
+      result_code: result[1],
+      timestamp: Number(result[2]),
+    };
+  } catch (err) {
+    throw asChainReadUnavailable(err);
+  }
 }
 
 // ------------------------------------------------------------------
 // Org summary (indexer-backed)
 // ------------------------------------------------------------------
 export async function getOrgSummary(orgAddress: Address): Promise<OrgSummary> {
-  const indexed = await querySummary(orgAddress.toLowerCase());
+  const indexed = await readIndexed(() => querySummary(orgAddress.toLowerCase()));
   if (indexed) {
     const auditRow = indexed.latest_audit as { result: number; timestamp: string } | null;
     return {
@@ -504,22 +543,26 @@ export async function getOrgSummary(orgAddress: Address): Promise<OrgSummary> {
     };
   }
 
-  const [assets, progress, latestAudit] = await Promise.all([
-    getAssetsByOrg(orgAddress, 0, 1),
-    getMigrationProgress(orgAddress),
-    getLatestAudit(orgAddress),
-  ]);
-  return {
-    org: orgAddress,
-    asset_count: assets.total,
-    migration_counts: {
-      total: progress.total_migrations,
-      verified: progress.verified_migrations,
-      unverified: progress.unverified_migrations,
-    },
-    latest_audit: latestAudit.exists ? latestAudit : null,
-    source: "rpc",
-  };
+  try {
+    const [assets, progress, latestAudit] = await Promise.all([
+      getAssetsByOrg(orgAddress, 0, 1),
+      getMigrationProgress(orgAddress),
+      getLatestAudit(orgAddress),
+    ]);
+    return {
+      org: orgAddress,
+      asset_count: assets.total,
+      migration_counts: {
+        total: progress.total_migrations,
+        verified: progress.verified_migrations,
+        unverified: progress.unverified_migrations,
+      },
+      latest_audit: latestAudit.exists ? latestAudit : null,
+      source: "rpc",
+    };
+  } catch (err) {
+    throw asChainReadUnavailable(err);
+  }
 }
 
 export interface DecodedTxEvent {

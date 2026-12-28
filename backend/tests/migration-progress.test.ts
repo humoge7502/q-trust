@@ -59,7 +59,11 @@ describe("getMigrationProgress read model", () => {
       attestation_count: 2,
     });
 
-    const [sql, params] = query.mock.calls[0];
+    const progressCall = query.mock.calls.find(([sql]) =>
+      String(sql).includes("COUNT(DISTINCT m.migration_id)"),
+    );
+    expect(progressCall).toBeDefined();
+    const [sql, params] = progressCall!;
     expect(String(sql)).toContain("lower(m.org_did) = $1");
     expect(String(sql)).toContain("lower(a.org_did) = $1");
     expect(String(sql)).toContain("lower(att.vendor_did) = $1");

@@ -669,8 +669,25 @@ export async function startIndexer(): Promise<void> {
 // Query helpers (used by verify.ts when Postgres is available)
 // ------------------------------------------------------------------
 
+/**
+ * True only when the read model has both schema and at least one persisted
+ * cursor. A pool connection alone is not readiness: bootstrap may have failed
+ * (no tables) or the indexer may never have completed a first scan (no
+ * cursor), in which case an empty query result must not be treated as an
+ * authoritative empty chain state.
+ */
+export async function isIndexerReadable(): Promise<boolean> {
+  if (!pool) return false;
+  try {
+    const res = await pool.query("SELECT 1 FROM indexer_state LIMIT 1");
+    return res.rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function querySummary(org: string) {
-  if (!pool) return null;
+  if (!pool || !(await isIndexerReadable())) return null;
   const [assets, migrations, audits] = await Promise.all([
     pool.query("SELECT COUNT(*)::int AS count FROM assets WHERE lower(org_did)=lower($1)", [org]),
     pool.query(
@@ -697,7 +714,7 @@ export async function queryAssets(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool) return null;
+  if (!pool || !(await isIndexerReadable())) return null;
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -716,7 +733,7 @@ export async function queryAttestations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool) return null;
+  if (!pool || !(await isIndexerReadable())) return null;
   const where = vendor ? "WHERE lower(vendor_did)=lower($1)" : "";
   const params = vendor ? [vendor, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -735,7 +752,7 @@ export async function queryMigrations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool) return null;
+  if (!pool || !(await isIndexerReadable())) return null;
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
