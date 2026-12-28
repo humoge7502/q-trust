@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import * as dotenv from "dotenv";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
+import { enforceUsageQuota } from "../middleware/metering.js";
 import { PLANNER_API_KEY, PLANNER_URL } from "../config.js";
 import {
   SideChannelAnalyzeSchema,
@@ -226,12 +227,20 @@ export async function registerGPURoutes(server: FastifyInstance): Promise<void> 
   // Auth gate for every /v1/gpu/* route (audit B-1: side-channel analyze was an
   // unauthenticated RCE when QTRUST_GPU_ENABLED=true).
   server.addHook("preHandler", requireApiKey);
+  // QT-70: meter every compute route while leaving the status probe unmetered.
+  server.addHook("preHandler", async (request, reply) => {
+    const path = request.url.split("?")[0] ?? "";
+    if (path.startsWith("/v1/gpu/") && path !== "/v1/gpu/status") {
+      return enforceUsageQuota("scans")(request, reply);
+    }
+    return undefined;
+  });
   server.get("/v1/gpu/status", {
     schema: { tags: ["gpu"], summary: "GPU availability and model info" },
     async handler() {
       const now = Date.now();
       if (cachedStatus && now - cachedStatus.at < STATUS_CACHE_TTL_MS) {
-        return { ...cachedStatus.data, gpu_enabled: gpuEnabled(), planner_url: PLANNER_URL };
+        return { ...cachedStatus.data, gpu_enabled: gpuEnabled() };
       }
       const { payload } = await runBridge("status", {}, 10_000);
       const data: GpuStatus = {
@@ -241,7 +250,7 @@ export async function registerGPURoutes(server: FastifyInstance): Promise<void> 
         models_loaded: Array.isArray(payload.models_loaded) ? (payload.models_loaded as string[]) : [],
       };
       cachedStatus = { at: now, data };
-      return { ...data, gpu_enabled: gpuEnabled(), planner_url: PLANNER_URL };
+      return { ...data, gpu_enabled: gpuEnabled() };
     },
   });
 

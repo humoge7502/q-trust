@@ -10,6 +10,7 @@ import * as dns from "node:dns";
 import * as https from "node:https";
 import { pool as pgPool } from "./indexer.js";
 import { decryptSecret, encryptSecret } from "./secret-box.js";
+import { stringifyWebhookJson } from "./webhook-serialization.js";
 
 const MAX_ATTEMPTS = 3;
 const BASE_BACKOFF_MS = 500;
@@ -183,7 +184,7 @@ export function stableWebhookEventId(event: WebhookEvent): string {
   const fromPayload = event.payload?.eventId;
   if (typeof fromPayload === "string" && fromPayload.length > 0) return fromPayload;
   return createHash("sha256")
-    .update(`${event.type}|${event.orgDid}|${JSON.stringify(event.payload ?? {})}`)
+    .update(`${event.type}|${event.orgDid}|${stringifyWebhookJson(event.payload ?? {})}`)
     .digest("hex");
 }
 
@@ -193,7 +194,7 @@ export function buildDeliveryBody(event: WebhookEvent): string {
   // replay. Recipients SHOULD reject deliveries whose timestamp is older
   // than expires_at.
   const now = Date.now();
-  return JSON.stringify({
+  return stringifyWebhookJson({
     id: stableWebhookEventId(event),
     timestamp: now,
     expires_at: now + DELIVERY_TTL_MS,
