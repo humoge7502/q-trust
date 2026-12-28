@@ -1,6 +1,6 @@
 
 import type { FastifyInstance } from "fastify";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
 import { bindingAddress, orgScopeViolation, requireApiKey, subjectAddress } from "../middleware/auth.js";
 import { isPublicHttpsUrl } from "../services/webhook.js"; // REG-19
@@ -9,56 +9,126 @@ import { setSubscriberResolver } from "../services/webhook.js";
 import { isValidAddress } from "../config.js";
 import { WebhookSubscribeSchema, WebhookUnsubscribeSchema } from "../schemas/index.js";
 
+class WebhookStoreUnavailableError extends Error {
+  constructor(message = "Webhook storage unavailable") {
+    super(message);
+    this.name = "WebhookStoreUnavailableError";
+  }
+}
+
 /**
- * Subscriber storage is Redis-backed when a healthy Redis connection exists
- * (the Docker/local deployment), and falls back to a process-local in-memory
- * set otherwise (serverless deployments without Redis). Without the fallback
- * every webhook route returned 503 on Vercel, so even the demo subscription
- * flow failed.
- *
- * The in-memory store is per-instance and non-durable — exactly the documented
- * trade-off of running without Redis. Redis stays authoritative whenever it is
- * configured and ready.
+ * Subscriber storage is Redis-backed whenever Redis is configured. Every
+ * operation requires that connection to be ready; a configured-but-unavailable
+ * Redis fails closed (503) instead of silently writing to process-local memory,
+ * where records would disappear on reconnect. The in-memory store is used only
+ * when no Redis client is configured (serverless deployments without Redis) and
+ * is reported as `storage: "memory"` so callers know it is not durable.
  */
 export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis | null): Promise<void> {
-  const redisReady = (): boolean => redis?.status === "ready";
-  const useRedis = (): boolean => Boolean(redis) && redisReady();
+  // Fastify may pass a plugin-options object (or undefined) as the second
+  // argument when this plugin is registered via app.register(). Only a real
+  // client exposing the storage API counts as Redis; anything else keeps the
+  // intentional no-Redis (serverless) memory mode.
+  const redisClient: Redis | null =
+    redis &&
+    typeof (redis as Partial<Redis>).sadd === "function" &&
+    typeof (redis as Partial<Redis>).smembers === "function"
+      ? redis
+      : null;
+  const redisConfigured = (): boolean => redisClient !== null;
+  const redisStore = (): Redis => {
+    if (!redisClient) throw new WebhookStoreUnavailableError("Redis is not configured");
+    if (redisClient.status !== "ready") throw new WebhookStoreUnavailableError();
+    return redisClient;
+  };
 
   /** Fallback store: key -> raw JSON records, mirroring Redis sets. */
   const memoryStore = new Map<string, Set<string>>();
+  const memoryMutationQueues = new Map<string, Promise<void>>();
 
-  async function storeAdd(key: string, value: string): Promise<void> {
-    if (useRedis()) {
-      await redis!.sadd(key, value);
-      return;
+  type StoredSubscriptionRemoval = { key: string; raw: string };
+
+  async function withMemoryMutationLock<T>(
+    address: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const key = address.toLowerCase();
+    const previous = memoryMutationQueues.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.catch(() => undefined).then(() => gate);
+    memoryMutationQueues.set(key, tail);
+    await previous.catch(() => undefined);
+    try {
+      return await task();
+    } finally {
+      release();
+      if (memoryMutationQueues.get(key) === tail) memoryMutationQueues.delete(key);
     }
-    let set = memoryStore.get(key);
-    if (!set) {
-      set = new Set();
-      memoryStore.set(key, set);
+  }
+
+  async function withRedisMutationLock<T>(
+    address: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const client = redisStore();
+    const key = `qtrust:webhooks:lock:${address.toLowerCase()}`;
+    const token = randomUUID();
+    let acquired = false;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const result = await client.set(key, token, "PX", 5000, "NX");
+      if (result === "OK") {
+        acquired = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    set.add(value);
+    if (!acquired) {
+      throw new WebhookStoreUnavailableError("Webhook mutation lock timeout");
+    }
+    try {
+      return await task();
+    } finally {
+      try {
+        await client.eval(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          1,
+          key,
+          token,
+        );
+      } catch {
+        // The lock TTL expires on its own if Redis is unreachable during release.
+      }
+    }
+  }
+
+  async function withMutationLock<T>(address: string, task: () => Promise<T>): Promise<T> {
+    return redisConfigured()
+      ? withRedisMutationLock(address, task)
+      : withMemoryMutationLock(address, task);
   }
 
   async function storeMembers(key: string): Promise<string[]> {
-    if (useRedis()) return redis!.smembers(key);
+    if (redisConfigured()) return redisStore().smembers(key);
     return Array.from(memoryStore.get(key) ?? []);
   }
 
-  async function storeRemove(key: string, value: string): Promise<number> {
-    if (useRedis()) return redis!.srem(key, value);
-    const set = memoryStore.get(key);
-    if (!set) return 0;
-    return set.delete(value) ? 1 : 0;
-  }
-
   async function storeKeys(): Promise<string[]> {
-    if (useRedis()) {
+    if (redisConfigured()) {
+      const client = redisStore();
       // REG-20: SCAN not KEYS (blocking O(N) on live Redis)
       const keys: string[] = [];
       let cursor = "0";
       do {
-        const [nextCursor, batch] = await redis!.scan(cursor, "MATCH", "subscribers:*", "COUNT", 100);
+        const [nextCursor, batch] = await client.scan(
+          cursor,
+          "MATCH",
+          "subscribers:*",
+          "COUNT",
+          100,
+        );
         cursor = nextCursor;
         keys.push(...batch);
       } while (cursor !== "0");
@@ -75,41 +145,98 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 25;
   })();
 
-  async function subscriptionUrlsForAddress(address: string): Promise<Set<string>> {
-    const urls = new Set<string>();
+  async function planSubscriptionUpsert(
+    address: string,
+    url: string,
+  ): Promise<{ limitExceeded: boolean; removals: StoredSubscriptionRemoval[] }> {
+    const normalizedAddress = address.toLowerCase();
+    const existingUrls = new Set<string>();
+    const removals: StoredSubscriptionRemoval[] = [];
     for (const key of await storeKeys()) {
       for (const raw of await storeMembers(key)) {
+        let parsed: { url?: unknown; address?: unknown };
         try {
-          const parsed = JSON.parse(raw) as { url?: string; address?: string };
-          if (
-            typeof parsed.url === "string" &&
-            typeof parsed.address === "string" &&
-            parsed.address.toLowerCase() === address.toLowerCase()
-          ) {
-            urls.add(parsed.url);
-          }
+          parsed = JSON.parse(raw) as { url?: unknown; address?: unknown };
         } catch {
           continue;
+        }
+        if (
+          typeof parsed.address !== "string" ||
+          parsed.address.toLowerCase() !== normalizedAddress
+        ) {
+          continue;
+        }
+        if (typeof parsed.url === "string") existingUrls.add(parsed.url);
+        if (parsed.url === url) removals.push({ key, raw });
+      }
+    }
+    return {
+      limitExceeded: !existingUrls.has(url) && existingUrls.size >= MAX_SUBSCRIPTIONS_PER_ORG,
+      removals,
+    };
+  }
+
+  async function collectSubscriptionRemovals(
+    keys: string[],
+    address: string,
+    url: string,
+  ): Promise<StoredSubscriptionRemoval[]> {
+    const normalizedAddress = address.toLowerCase();
+    const removals: StoredSubscriptionRemoval[] = [];
+    for (const key of keys) {
+      for (const raw of await storeMembers(key)) {
+        let parsed: { url?: unknown; address?: unknown };
+        try {
+          parsed = JSON.parse(raw) as { url?: unknown; address?: unknown };
+        } catch {
+          continue;
+        }
+        if (
+          parsed.url === url &&
+          typeof parsed.address === "string" &&
+          parsed.address.toLowerCase() === normalizedAddress
+        ) {
+          removals.push({ key, raw });
         }
       }
     }
-    return urls;
+    return removals;
   }
 
-  /** Remove every stored record for (address, url) across all buckets (QT-24 upsert). */
-  async function removeSubscriptionRecords(address: string, url: string): Promise<number> {
-    let removed = 0;
-    for (const key of await storeKeys()) {
-      for (const raw of await storeMembers(key)) {
-        try {
-          const parsed = JSON.parse(raw) as { url?: string; address?: string };
-          if (parsed.url === url && parsed.address?.toLowerCase() === address.toLowerCase()) {
-            removed += await storeRemove(key, raw);
-          }
-        } catch {
-          continue;
-        }
+  async function commitSubscriptionChange(
+    removals: StoredSubscriptionRemoval[],
+    additions: Array<{ key: string; value: string }>,
+  ): Promise<number> {
+    if (redisConfigured()) {
+      const tx = redisStore().multi();
+      for (const { key, raw } of removals) tx.srem(key, raw);
+      for (const { key, value } of additions) tx.sadd(key, value);
+      const results = await tx.exec();
+      if (!results) {
+        throw new WebhookStoreUnavailableError("Webhook transaction was not executed");
       }
+      let removed = 0;
+      results.forEach((entry, index) => {
+        const [error, value] = entry;
+        if (error) throw error;
+        if (index < removals.length) removed += Number(value ?? 0);
+      });
+      return removed;
+    }
+
+    let removed = 0;
+    for (const { key, raw } of removals) {
+      const set = memoryStore.get(key);
+      if (set?.delete(raw)) removed += 1;
+      if (set && set.size === 0) memoryStore.delete(key);
+    }
+    for (const { key, value } of additions) {
+      let set = memoryStore.get(key);
+      if (!set) {
+        set = new Set();
+        memoryStore.set(key, set);
+      }
+      set.add(value);
     }
     return removed;
   }
@@ -141,26 +268,36 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       return reply.status(400).send({ error: "secret (>= 16 chars) is required in production", code: "secret_required" });
     }
     const eventList = events && events.length ? events : ["*"];
-    let stored: string;
+    const stored = JSON.stringify({
+      url,
+      address,
+      secret: encryptSecret(secret ?? "", () =>
+        app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED"),
+      ),
+    });
     try {
       // QT-24: cap distinct URLs per organisation, and upsert by
       // (address, url): re-subscribing replaces the stored secret/events
-      // instead of appending a duplicate record.
-      const existingUrls = await subscriptionUrlsForAddress(address);
-      if (!existingUrls.has(url) && existingUrls.size >= MAX_SUBSCRIPTIONS_PER_ORG) {
+      // instead of appending a duplicate record. QT-103: serialized per
+      // address and committed atomically, so a failed or concurrent mutation
+      // cannot lose the previously acknowledged subscription.
+      const limitExceeded = await withMutationLock(address, async () => {
+        const plan = await planSubscriptionUpsert(address, url);
+        if (plan.limitExceeded) return true;
+        await commitSubscriptionChange(
+          plan.removals,
+          eventList.map((event) => ({
+            key: event === "*" ? "subscribers:*" : `subscribers:${event}`,
+            value: stored,
+          })),
+        );
+        return false;
+      });
+      if (limitExceeded) {
         return reply.status(429).send({
           error: `Subscription limit reached (${MAX_SUBSCRIPTIONS_PER_ORG} per organisation)`,
           code: "subscription_limit",
         });
-      }
-      await removeSubscriptionRecords(address, url);
-      stored = JSON.stringify({
-        url, address,
-        secret: encryptSecret(secret ?? "", () => app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED")),
-      });
-      for (const event of eventList) {
-        const key = event === "*" ? "subscribers:*" : `subscribers:${event}`;
-        await storeAdd(key, stored);
       }
     } catch (err) {
       request.log.warn({ err }, "Webhook subscription storage failed");
@@ -168,7 +305,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     }
     return {
       subscribed: true,
-      storage: useRedis() ? "redis" : "memory",
+      storage: redisConfigured() ? "redis" : "memory",
       subscriber: { address, url, events: eventList, secret: secret ? "•••" : "" },
     };
   });
@@ -192,28 +329,15 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     // only the wildcard key left the real subscription behind and returned
     // 200 with removed=0 — a silent no-op for any caller that did not echo the
     // exact event list back.
-    let keys: string[];
-    try {
-      keys = events && events.length
-        ? events.map((event) => (event === "*" ? "subscribers:*" : `subscribers:${event}`))
-        : await storeKeys();
-    } catch (err) {
-      request.log.warn({ err }, "Webhook unsubscription storage failed");
-      return reply.status(503).send({ error: "Webhook storage unavailable" });
-    }
     let removed = 0;
     try {
-      for (const key of keys) {
-        const records = await storeMembers(key);
-        for (const raw of records) {
-          try {
-            const parsed = JSON.parse(raw) as { url?: string; address?: string };
-            if (parsed.url === url && parsed.address?.toLowerCase() === address.toLowerCase()) {
-              removed += await storeRemove(key, raw);
-            }
-          } catch { continue; }
-        }
-      }
+      removed = await withMutationLock(address, async () => {
+        const keys = events && events.length
+          ? events.map((event) => (event === "*" ? "subscribers:*" : `subscribers:${event}`))
+          : await storeKeys();
+        const removals = await collectSubscriptionRemovals(keys, address, url);
+        return commitSubscriptionChange(removals, []);
+      });
     } catch (err) {
       request.log.warn({ err }, "Webhook unsubscription storage failed");
       return reply.status(503).send({ error: "Webhook storage unavailable" });
@@ -221,42 +345,41 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return { unsubscribed: removed > 0, removed };
   });
 
-  app.get("/v1/webhooks/subscribers", { preHandler: requireApiKey }, async (request) => {
-    let keys: string[] = [];
+  app.get("/v1/webhooks/subscribers", { preHandler: requireApiKey }, async (request, reply) => {
     // A tenant key sees its own organisation's subscriptions only. Operator
     // keys (no binding) see every subscription, as before.
     const scope = request.operatorAuth?.org;
     const scopedAddress = scope ? (bindingAddress(scope) ?? "") : null;
     try {
-      keys = await storeKeys();
-    } catch (err) {
-      app.log.warn({ err }, "Webhook subscriber listing failed");
-      return { subscribers: [], error: "Webhook storage unavailable" };
-    }
-    const byId = new Map<string, { id: string; url: string; address: string; events: string[] }>();
-    for (const key of keys) {
-      const event = key.replace("subscribers:", "");
-      const records = await storeMembers(key);
-      for (const raw of records) {
-        let url = "";
-        let address = "";
-        try {
-          const parsed = JSON.parse(raw) as { url?: string; address?: string; secret?: string };
-          url = typeof parsed.url === "string" ? parsed.url : "";
-          address = typeof parsed.address === "string" ? parsed.address : "";
-        } catch { continue; }
-        if (!url) continue;
-        if (scopedAddress !== null && address.toLowerCase() !== scopedAddress) continue;
-        const id = createHash("sha256").update(url).digest("hex").slice(0, 16);
-        const existing = byId.get(id);
-        if (existing) {
-          if (!existing.events.includes(event)) existing.events.push(event);
-        } else {
-          byId.set(id, { id, url, address, events: [event] });
+      const keys = await storeKeys();
+      const byId = new Map<string, { id: string; url: string; address: string; events: string[] }>();
+      for (const key of keys) {
+        const event = key.replace("subscribers:", "");
+        const records = await storeMembers(key);
+        for (const raw of records) {
+          let url = "";
+          let address = "";
+          try {
+            const parsed = JSON.parse(raw) as { url?: string; address?: string; secret?: string };
+            url = typeof parsed.url === "string" ? parsed.url : "";
+            address = typeof parsed.address === "string" ? parsed.address : "";
+          } catch { continue; }
+          if (!url) continue;
+          if (scopedAddress !== null && address.toLowerCase() !== scopedAddress) continue;
+          const id = createHash("sha256").update(url).digest("hex").slice(0, 16);
+          const existing = byId.get(id);
+          if (existing) {
+            if (!existing.events.includes(event)) existing.events.push(event);
+          } else {
+            byId.set(id, { id, url, address, events: [event] });
+          }
         }
       }
+      return { subscribers: Array.from(byId.values()), storage: redisConfigured() ? "redis" : "memory" };
+    } catch (err) {
+      app.log.warn({ err }, "Webhook subscriber listing failed");
+      return reply.status(503).send({ error: "Webhook storage unavailable" });
     }
-    return { subscribers: Array.from(byId.values()), storage: useRedis() ? "redis" : "memory" };
   });
 
   // Delivery fan-out consults the same store the routes write to, so
