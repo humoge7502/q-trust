@@ -425,9 +425,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Issue a signed verifiable credential (Ed25519Signature2020)
-         * @description API-key gated. Issues a W3C Verifiable Credential v2.0 signed with
-         *     Ed25519Signature2020 under the backend's configured issuer key
+         * Issue a signed verifiable credential (QTrustEd25519Signature)
+         * @description API-key gated. Issues a W3C Verifiable Credential with the VC v1.1
+         *     context and a QTrustEd25519Signature canonical-JSON proof under the
+         *     backend's configured issuer key
          *     (`QTRUST_VC_ISSUER_KEY`; a deterministic dev key is generated when
          *     unset). The issuer is a self-contained `did:key` so the credential can
          *     be verified offline by `POST /v1/credentials/verify` or the Python
@@ -919,7 +920,7 @@ export interface components {
             expiration_date?: string;
         };
         CredentialIssued: {
-            /** @description The full signed W3C Verifiable Credential (Ed25519Signature2020 proof attached) */
+            /** @description The full signed W3C Verifiable Credential (QTrustEd25519Signature proof attached) */
             credential?: Record<string, never>;
             /** @description URN:uuid credential identifier */
             credential_id?: string;
@@ -929,7 +930,7 @@ export interface components {
             schema_id?: string | null;
             /** Format: date-time */
             issued_at?: string;
-            /** @description e.g. Ed25519Signature2020 */
+            /** @description QTrustEd25519Signature */
             proof_type?: string;
             note?: string;
         };

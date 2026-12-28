@@ -124,7 +124,7 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
       schema_id: schema_id ?? null,
       issued_at: vc.issuanceDate,
       proof_type: vc.proof?.type ?? null,
-      note: "Signed with Ed25519Signature2020 (Ed25519). Verify via POST /v1/credentials/verify.",
+      note: "Signed with QTrustEd25519Signature (Ed25519 canonical-JSON proof). Verify via POST /v1/credentials/verify.",
     };
   });
 

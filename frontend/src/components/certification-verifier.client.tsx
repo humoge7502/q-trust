@@ -64,7 +64,14 @@ interface BundleVerification {
   valid_until: string | null;
   expired: boolean;
   /** Mission 4 Phase 6 lifecycle vocabulary from the backend verifier. */
-  lifecycle_state?: "ACTIVE" | "EXPIRED" | "NOT_YET_VALID" | "INVALID" | "REVOKED_UNCHECKED";
+  lifecycle_state?:
+    | "ACTIVE"
+    | "EXPIRED"
+    | "NOT_YET_VALID"
+    | "INVALID"
+    | "REVOKED_UNCHECKED"
+    | "ANCHOR_UNAVAILABLE"
+    | "ANCHOR_MISMATCH";
   checked: VerificationChecklist;
   chain_anchor: ChainAnchor;
   timestamp: string;
@@ -78,6 +85,10 @@ const LIFECYCLE_COPY: Record<NonNullable<BundleVerification["lifecycle_state"]>,
   INVALID: "Invalid — a structural, digest, Merkle, or signature check failed.",
   REVOKED_UNCHECKED:
     "Revocation unproven — this bundle's policy requires a revocation root but the snapshot carries none. Revocation status was NOT verified.",
+  ANCHOR_UNAVAILABLE:
+    "Chain anchor unavailable — the anchored block could not be fetched, so online re-anchoring is unverified.",
+  ANCHOR_MISMATCH:
+    "Chain anchor mismatch — the anchored block hash does not match the chain.",
 };
 
 const CHECKS: Array<{ key: keyof VerificationChecklist; label: string; detail: string }> = [
