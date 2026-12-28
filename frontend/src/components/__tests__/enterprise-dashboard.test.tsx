@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { EnterpriseDashboard } from "@/components/enterprise-dashboard.client";
+import { clearOperatorSession } from "@/lib/operator-session";
+import { setOperatorKey } from "@/lib/operator-key";
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -10,8 +12,23 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
+const AI_ASSIST_RESPONSE = {
+  language: "typescript",
+  detectedAlgorithm: "RSA-2048",
+  targetAlgorithm: "ML-DSA-65",
+  targetLibrary: "@noble/post-quantum",
+  beforeSnippet: "crypto.sign('RSA-SHA256', data, key)",
+  afterSnippet: "ml_dsa65.sign(key, data)",
+  unifiedDiff: "- RSA\n+ ML-DSA-65",
+  installCommand: "npm install @noble/post-quantum",
+  verificationChecklist: ["Run the signature conformance tests."],
+  rollbackPlan: "Restore the previous signer behind a feature flag.",
+};
+
 describe("EnterpriseDashboard", () => {
   afterEach(() => {
+    clearOperatorSession();
+    setOperatorKey(null);
     window.sessionStorage.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -214,6 +231,25 @@ describe("EnterpriseDashboard", () => {
       if (url === "/api/v1/enterprise/auth/logout" && method === "POST") {
         return jsonResponse({ revoked: true, refreshRevoked: true });
       }
+      if (url === "/api/v1/auth/session" && method === "POST") {
+        return jsonResponse(
+          {
+            sessionToken: ["qt81", "enterprise", "session", "token"].join("-"),
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          },
+          200,
+        );
+      }
+      if (url === "/api/v1/ai/migrate/assist" && method === "POST") {
+        const headers = new Headers(init?.headers);
+        if (!headers.get("x-qtrust-session")) {
+          return jsonResponse(
+            { code: "operator_key_required", error: "operator access required" },
+            403,
+          );
+        }
+        return jsonResponse(AI_ASSIST_RESPONSE, 200);
+      }
       return jsonResponse({ error: `Unhandled ${method} ${url}` }, 404);
     });
 
@@ -244,6 +280,17 @@ describe("EnterpriseDashboard", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Migration Patch Assist" }));
     expect(screen.getByText(/qtrust-pattern-ast-v1/)).toBeInTheDocument();
     expect(screen.getByText(/not live CodeBERTa inference/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Generate PQC Migration Diff" }));
+    await waitFor(() =>
+      expect(screen.getByText("Operator access required")).toBeInTheDocument(),
+    );
+    fireEvent.change(screen.getByLabelText("Q-Trust API key"), {
+      target: { value: ["qt81", "enterprise", "operator", "key"].join("-") },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    await waitFor(() =>
+      expect(screen.getByText("Detected: RSA-2048")).toBeInTheDocument(),
+    );
 
     // Verify Team & KMS tabs render live backend data
     fireEvent.click(screen.getByRole("tab", { name: "Team, RBAC & API Keys" }));

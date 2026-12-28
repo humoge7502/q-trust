@@ -72,4 +72,8 @@ regexes = [
   # string in the test file and elsewhere.
   '''qt91-operator-key''',
   '''abcdef0123456789''',
+  # QT-104 test placeholder (branch-range scan also sees the earlier commit):
+  # names the in-process QTRUST_API_KEYS fixture only, never a real credential.
+  # Allowlist the exact value rather than the whole test file.
+  '''qt104-operator-key''',
 ]
