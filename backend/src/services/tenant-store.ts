@@ -20,7 +20,15 @@ import {
  */
 
 export type PlanTier = "free" | "pro" | "enterprise";
-export type SubscriptionStatus = "active" | "trialing" | "past_due" | "canceled";
+export type SubscriptionStatus =
+  | "active"
+  | "trialing"
+  | "past_due"
+  | "canceled"
+  | "unpaid"
+  | "incomplete"
+  | "incomplete_expired"
+  | "paused";
 export type AssetMigrationStatus = "discovered" | "in_progress" | "hybrid_deployed" | "migrated" | "accepted_risk";
 
 export interface OrganizationRecord {
@@ -914,7 +922,11 @@ export class TenantStore {
     if (patch.criticality !== undefined) asset.criticality = patch.criticality;
     if (patch.location !== undefined) asset.location = patch.location.trim();
     if (patch.internetFacing !== undefined) asset.internetFacing = patch.internetFacing;
-    if (patch.dataShelfLifeYears !== undefined) asset.dataShelfLifeYears = patch.dataShelfLifeYears;
+    if (patch.dataShelfLifeYears !== undefined) {
+      // QT-88: mirror createAsset's clamp so scoring inputs stay in range even
+      // when a caller (or a future route) bypasses the request schema.
+      asset.dataShelfLifeYears = Math.max(0, Math.min(50, patch.dataShelfLifeYears));
+    }
     if (patch.migrationStatus !== undefined) asset.migrationStatus = patch.migrationStatus;
     if (patch.notes !== undefined) asset.notes = patch.notes.trim();
     asset.updatedAt = new Date().toISOString();

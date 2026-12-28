@@ -165,21 +165,24 @@ describe("API route policy", () => {
       ["/v1/gpu/anomaly/score", "POST"],
       ["/v1/gpu/quantum/estimate/2048", "GET"],
       ["/v1/assurance/report", "POST"],
+      ["/v1/compliance/evaluate", "POST"],
+      ["/v1/compliance/full-report", "POST"],
+      ["/v1/advise", "POST"],
       ["/v1/stats", "GET"],
       // CTO-A: these are requireApiKey-gated on the backend and must never be
       // public-compute (the proxy would lend the server admin key anonymously).
       ["/v1/ai/codebert/classify", "POST"],
       ["/v1/ai/dependencies/analyze", "POST"],
+      ["/v1/ai/recommendations", "POST"],
+      ["/v1/ai/migrate/assist", "POST"],
       ["/v1/scan/dependencies", "POST"],
     ] as Array<[string, string]>) {
       expect(endpointRequiresOperatorKey(path, method), `${method} ${path}`).toBe(true);
       expect(classifyEndpoint(path, method), `${method} ${path}`).toBe("operator");
     }
 
-    // CTO-A companion: the genuinely backend-open Stage 2 helpers stay public.
+    // Remaining backend-open helper routes stay public.
     for (const [path, method] of [
-      ["/v1/ai/recommendations", "POST"],
-      ["/v1/ai/migrate/assist", "POST"],
       ["/v1/engine/identify", "POST"],
       ["/v1/scan/dependencies/ecosystems", "GET"],
     ] as Array<[string, string]>) {
@@ -190,12 +193,9 @@ describe("API route policy", () => {
     // Stateless compute for anonymous browsers (backend-open routes only).
     for (const [path, method] of [
       ["/v1/risk/score", "POST"],
-      ["/v1/compliance/evaluate", "POST"],
       ["/v1/evidence/verify", "POST"],
       ["/v1/roadmap/generate", "POST"],
       ["/v1/certify/verify", "POST"],
-      ["/v1/ai/recommendations", "POST"],
-      ["/v1/ai/migrate/assist", "POST"],
     ] as Array<[string, string]>) {
       expect(endpointRequiresOperatorKey(path, method), `${method} ${path}`).toBe(false);
       expect(classifyEndpoint(path, method)).toBe("public-compute");
