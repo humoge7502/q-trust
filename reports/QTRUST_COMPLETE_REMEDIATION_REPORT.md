@@ -1,4 +1,4 @@
-﻿# Q-Trust â€” Complete Remediation Report
+# Q-Trust â€” Complete Remediation Report
 
 **Repository:** https://github.com/humoge7502/q-trust
 **Default branch (protected):** `main`
@@ -297,7 +297,7 @@ pass (2 files, 7 tests) and emit no `Server listening`.
 
 All are unmerged (owner-only merge authority). Postgres-backed paths in #339/#340/#343 were typechecked but not exercised against a live database here; #346 requires new production env vars QTRUST_TENANT_KEY_PEPPER and QTRUST_SCAN_TARGET_PEPPER.
 
-### Additional remediation PRs (#349â€“#365)
+### Additional remediation PRs (#349-#366)
 
 | PR | Commit | Finding | Status at time of writing |
 |---|---|---|---|
@@ -310,10 +310,10 @@ All are unmerged (owner-only merge authority). Postgres-backed paths in #339/#34
 | #360 | b6426c1 | #291 (QT-108) access tokens bound to refresh families; logout, refresh reuse and member removal revoke the whole family | green (40 pass, 4 skipping) |
 | #362 | 4ecebcc | #243 (QT-62) bounded dependency manifest parsers: linear Maven scanner, line-based Ruby parsers, service-level file/byte limits | green (40 pass, 4 skipping) |
 | #363 | 33d240b | #256 (QT-72) tenant API-key scope allowlist/enforcement, expiry/lastUsedAt, per-org active-key quota, aligned default scopes | green (40 pass, 4 skipping) |
-| #364 | 2e35645 | #258 (QT-76) startup runtime-config validation: numeric limits, billing provider, use-mainnet flag, RPC URLs and production HTTPS | CI running (pending at tracker update) |
-| #365 | 6f2476a | #285 (QT-101) effective subscription entitlement from status + currentPeriodEnd + past-due grace; annual/monthly cycle and renewal periods propagated from Stripe events | CI running (pending at tracker update) |
+| #364 | 2e35645 | #258 (QT-76) startup runtime-config validation: numeric limits, billing provider, use-mainnet flag, RPC URLs and production HTTPS | green (40 pass, 4 skipping) |
+| #365 | 6f2476a | #285 (QT-101) effective subscription entitlement from status + currentPeriodEnd + past-due grace; annual/monthly cycle and renewal periods propagated from Stripe events | green (40 pass, 4 skipping) |
+| #366 | 836594a | #287 (QT-106) certification lifecycle states ANCHOR_UNAVAILABLE / ANCHOR_MISMATCH with valid=false; frontend copy + runbook updated | CI running (pending at tracker update) |
 
-All are unmerged (owner-only merge authority). #351 added `backend/tests/qt68-error-sanitization.test.ts` (6 tests) and documented the generic 5xx `internal_error`/`requestId` body in `docs/api.md` and the OpenAPI schema. #353 added `backend/tests/qt82-subprocess-env.test.ts` and `backend/tests/qt82-subprocess-safety.test.ts` (4 tests). #355 added `backend/tests/qt80-hosted-scanner-proxy.test.ts` (5 integration tests). #357 added `backend/tests/qt79-secure-json-parser.test.ts` (7 tests) and declared `secure-json-parse` as a direct dependency. #360 added `backend/tests/qt108-session-family.test.ts` (3 integration tests). #362 added `backend/tests/qt62-dependency-parser-bounds.test.ts` (5 tests). #363 added `backend/tests/qt72-tenant-key-scopes.test.ts` (5 integration tests). #364 added `backend/tests/qt76-runtime-config.test.ts` (4 tests). #365 added `backend/tests/qt101-billing-entitlements.test.ts` (4 tests).
+All are unmerged (owner-only merge authority). #351 added `backend/tests/qt68-error-sanitization.test.ts` (6 tests) and documented the generic 5xx `internal_error`/`requestId` body in `docs/api.md` and the OpenAPI schema. #353 added `backend/tests/qt82-subprocess-env.test.ts` and `backend/tests/qt82-subprocess-safety.test.ts` (4 tests). #355 added `backend/tests/qt80-hosted-scanner-proxy.test.ts` (5 integration tests). #357 added `backend/tests/qt79-secure-json-parser.test.ts` (7 tests) and declared `secure-json-parse` as a direct dependency. #360 added `backend/tests/qt108-session-family.test.ts` (3 integration tests). #362 added `backend/tests/qt62-dependency-parser-bounds.test.ts` (5 tests). #363 added `backend/tests/qt72-tenant-key-scopes.test.ts` (5 integration tests). #364 added `backend/tests/qt76-runtime-config.test.ts` (4 tests). #365 added `backend/tests/qt101-billing-entitlements.test.ts` (4 tests). #366 added `backend/tests/qt106-certification-anchor-lifecycle.test.ts` (3 tests).
 
 Since the previous checkpoint, #347 (QT-70, #252) merged into `main` as `fa42058` and closed issue #252; its tracker row is now `CI_VERIFIED`.
-
