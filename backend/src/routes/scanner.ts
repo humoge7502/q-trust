@@ -14,6 +14,7 @@ import {
 } from "../services/evidence-anchor.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import { PythonSaturatedError, withPythonSlot } from "../services/python-limiter.js";
+import { subprocessEnv } from "../services/subprocess-env.js";
 import { RepoScanError, scanGithubRepo } from "../services/repo-scan.js";
 import { MAX_SNIPPET_BYTES, scanCodeSnippet } from "../services/snippet-scan.js";
 import {
@@ -88,6 +89,10 @@ async function runInspector(args: string[]): Promise<InspectorResult> {
     const { stdout } = await execFileAsync(pythonBin, [script, ...args], {
       timeout: 60_000,
       maxBuffer: 16 * 1024 * 1024,
+      // QT-82: don't inherit backend secrets; SIGKILL guarantees a timed-out
+      // executor cannot linger past the callback/slot release.
+      killSignal: "SIGKILL",
+      env: subprocessEnv({ forward: ["QTRUST_INSPECTOR_PATH"] }),
     });
     return JSON.parse(stdout);
   });
@@ -456,21 +461,37 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/compliance/evaluate", {
+    preHandler: [requireApiKey, enforceUsageQuota("reports")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
-    schema: { body: ComplianceEvaluateSchema, response: { 200: ComplianceEvaluateResponseSchema } },
-  }, async (request) => {
+    schema: {
+      body: ComplianceEvaluateSchema,
+      response: {
+        200: ComplianceEvaluateResponseSchema,
+        400: Type.Object({ error: Type.String(), code: Type.String() }),
+      },
+    },
+  }, async (request, reply) => {
     const { findings, framework } = request.body as { findings: InspectorFinding[]; framework: string };
-    const evaluator = framework.toUpperCase() === "CNSA" ? evaluateCNSACompliance : evaluateNISTCompliance;
+    const normalizedFramework = framework.toUpperCase();
+    if (normalizedFramework !== "NIST" && normalizedFramework !== "CNSA") {
+      return reply.code(400).send({
+        error: "framework must be NIST or CNSA",
+        code: "invalid_framework",
+      });
+    }
+    const evaluator =
+      normalizedFramework === "CNSA" ? evaluateCNSACompliance : evaluateNISTCompliance;
     const results = findings.map((f) => ({
       ...f,
       compliance: evaluator(f),
     }));
     const compliant = results.filter((r) => r.compliance.compliant).length;
     const nonCompliant = results.length - compliant;
-    return { framework, results, compliant, nonCompliant, total: results.length };
+    return { framework: normalizedFramework, results, compliant, nonCompliant, total: results.length };
   });
 
   app.post("/v1/compliance/full-report", {
+    preHandler: [requireApiKey, enforceUsageQuota("reports")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: RiskScoreSchema },
   }, async (request) => {

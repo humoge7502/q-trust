@@ -54,6 +54,17 @@ async function writeApp(): Promise<FastifyInstance> {
 }
 
 const asKey = (key: string) => ({ "x-api-key": key });
+
+/** The single user every D-13 JWT in this file belongs to. */
+function ensureD13User(): string {
+  const existing = tenantStore.getUserByEmail("owner@d13.example");
+  if (existing) return existing.id;
+  return tenantStore.createUser({
+    email: "owner@d13.example",
+    fullName: "D13 Owner",
+    passwordHash: "not-a-real-hash",
+  }).id;
+}
 const asJwt = (token: string) => ({ authorization: `Bearer ${token}` });
 
 describe("D-13 org-scoped relay/write access", () => {
@@ -78,8 +89,19 @@ describe("D-13 org-scoped relay/write access", () => {
   });
 
   function mintJwt(orgId: string): string {
+    // QT-52: the mixed gate revalidates membership on every request, so a
+    // token is only meaningful for a user the store actually knows about.
+    // Give `user-d13` a real organisation + membership instead of minting a
+    // token for a phantom user, which is what a real login would produce.
+    const userId = ensureD13User();
+    if (!tenantStore.getOrganization(orgId)) {
+      tenantStore.createOrganization(`D13 ${orgId}`, "free");
+    }
+    if (!tenantStore.getMembershipForUser(userId, orgId)) {
+      tenantStore.addMembership(orgId, userId, "owner");
+    }
     return signAccessToken({
-      userId: "user-d13",
+      userId,
       email: "owner@d13.example",
       orgId,
       role: "owner",
