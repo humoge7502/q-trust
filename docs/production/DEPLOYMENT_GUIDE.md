@@ -31,6 +31,8 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI (non-superuser role, SSL enabled) |
 | `QTRUST_REDIS_URL` | `api`, `planner` | Authenticated Redis 7 URI (`rediss://...`) |
 | `QTRUST_JWT_SECRET` | `api` | Random high-entropy secret (`>= 32` characters) |
+| `QTRUST_TENANT_KEY_PEPPER` / `QTRUST_SCAN_TARGET_PEPPER` | `api` | Independent purpose-scoped peppers (`>= 16` chars each), required in production |
+| `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` | `api` | Optional comma-separated retired tenant peppers accepted during rotation (lazy rehash) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |
 | `QTRUST_API_KEYS` | `api` | Comma-separated operator API keys (server-side only) |
 | `QTRUST_CORS_ORIGINS` | `api` | Exact allowed frontend origin(s), e.g. `https://app.qtrust.example` |
@@ -40,6 +42,8 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_BILLING_WEBHOOK_SECRET` | `api` | Stripe / billing provider webhook signing secret |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
+
+**QT-90 pepper cutover:** set `QTRUST_TENANT_KEY_PEPPER` and `QTRUST_SCAN_TARGET_PEPPER` to the previous effective pepper value (normally the existing `QTRUST_JWT_SECRET`) when first enabling them, so existing tenant-key digests keep resolving and scan-target labels stay continuous. Tenant peppers can then be rotated independently by setting `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` to the retired value while clients authenticate (successful legacy lookups are lazily rehashed). Scan-target labels are one-way and cannot be re-derived from history, so changing that pepper intentionally starts new labels for future scans; the old rows remain. Never put these secrets in `NEXT_PUBLIC_*` variables.
 
 ## 4. Database Migrations & Backup / Restore
 

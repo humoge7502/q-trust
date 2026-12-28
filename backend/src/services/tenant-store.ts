@@ -242,6 +242,30 @@ function tenantKeyPepper(): string {
   return "qtrust-tenant-key-pepper-dev-only";
 }
 
+/**
+ * QT-90 transition: accept digests made with the previously effective pepper
+ * while rolling out the dedicated one. `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` may
+ * carry one or more comma-separated retired peppers (>=16 chars); the JWT
+ * secret remains an implicit legacy candidate because it was the fallback
+ * pepper before QT-90. A successful legacy lookup is rehashed with the
+ * current pepper below, so credentials migrate without reissue.
+ */
+function legacyTenantKeyPeppers(): string[] {
+  const current = tenantKeyPepper();
+  const candidates: string[] = [];
+  const add = (value: string | undefined): void => {
+    const trimmed = value?.trim();
+    if (trimmed && trimmed.length >= 16 && trimmed !== current && !candidates.includes(trimmed)) {
+      candidates.push(trimmed);
+    }
+  };
+  for (const previous of (process.env.QTRUST_TENANT_KEY_PEPPER_PREVIOUS ?? "").split(",")) {
+    add(previous);
+  }
+  add(process.env.QTRUST_JWT_SECRET);
+  return candidates;
+}
+
 function hashAuditEntry(entry: {
   orgId: string;
   actorEmail: string;
@@ -757,13 +781,33 @@ export class TenantStore {
     // API keys are 256-bit random secrets, not user passwords; the keyed
     // digest here is the same lookup digest created in createTenantApiKey.
     // codeql[js/insufficient-password-hash]
-    const presented = createHmac("sha256", tenantKeyPepper()).update(plaintextKey).digest();
+    const currentPepper = tenantKeyPepper();
+    const presented = createHmac("sha256", currentPepper).update(plaintextKey).digest();
+    const legacyPresented = legacyTenantKeyPeppers().map((pepper) =>
+      createHmac("sha256", pepper).update(plaintextKey).digest(),
+    );
     let found: TenantApiKeyRecord | null = null;
+    let needsRehash = false;
     for (const record of this.apiKeys.values()) {
       const stored = Buffer.from(record.keyHash, "hex");
       if (stored.length === presented.length && timingSafeEqual(stored, presented)) {
         found = record;
+        needsRehash = false;
+      } else if (
+        found === null &&
+        legacyPresented.some(
+          (legacy) => stored.length === legacy.length && timingSafeEqual(stored, legacy),
+        )
+      ) {
+        found = record;
+        needsRehash = true;
       }
+    }
+    if (found && needsRehash) {
+      // Lazily upgrade the at-rest digest to the current dedicated pepper; the
+      // next snapshot flush persists it. Until then the legacy lookup remains
+      // valid, so a crash before persistence cannot lock the key out.
+      found.keyHash = presented.toString("hex");
     }
     return found;
   }
