@@ -1084,6 +1084,119 @@ export class TenantStore {
     return this.billingCheckoutIntentsByOrg.delete(orgId);
   }
 
+  /**
+   * Atomically claim the one durable checkout intent for an organisation.
+   * The normalized table has org_id as its primary key; the per-org advisory
+   * lock serializes readers/replacements across replicas. A fresh intent for
+   * the same plan/cycle wins and is returned to every replica.
+   */
+  async claimBillingCheckoutIntent(
+    intent: BillingCheckoutIntentRecord,
+    reuseAfter: string,
+  ): Promise<BillingCheckoutIntentRecord> {
+    const reuseAfterMs = Date.parse(reuseAfter);
+    const reusable = (candidate: BillingCheckoutIntentRecord): boolean => {
+      if (
+        candidate.targetPlan !== intent.targetPlan ||
+        candidate.billingCycle !== intent.billingCycle
+      ) {
+        return false;
+      }
+      const candidateMs = Date.parse(candidate.updatedAt);
+      return (
+        Number.isFinite(candidateMs) &&
+        Number.isFinite(reuseAfterMs) &&
+        candidateMs >= reuseAfterMs
+      );
+    };
+
+    const existingLocal = this.billingCheckoutIntentsByOrg.get(intent.orgId);
+    if (existingLocal && reusable(existingLocal)) return existingLocal;
+
+    const pool = this.persistencePool();
+    if (!pool) return this.saveBillingCheckoutIntent(intent);
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const table = await client.query("SELECT to_regclass($1) AS reg", [
+        "public.billing_checkout_intents",
+      ]);
+      if (!table.rows[0]?.reg) {
+        await client.query("COMMIT");
+        return this.saveBillingCheckoutIntent(intent);
+      }
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1), 0)", [
+        `billing_checkout:${intent.orgId}`,
+      ]);
+      await client.query("SELECT set_config('app.current_org_id', $1, true)", [
+        intent.orgId,
+      ]);
+      const existing = await client.query(
+        "SELECT org_id, checkout_session_id, target_plan, billing_cycle, amount_usd, provider, " +
+          "provider_session_id, checkout_url, created_at, updated_at " +
+          "FROM billing_checkout_intents WHERE org_id = $1 FOR UPDATE",
+        [intent.orgId],
+      );
+
+      let canonical = intent;
+      if (existing.rows.length > 0) {
+        const row = existing.rows[0];
+        const persisted: BillingCheckoutIntentRecord = {
+          checkoutSessionId: String(row.checkout_session_id),
+          orgId: String(row.org_id),
+          targetPlan: String(row.target_plan) as "free" | "pro" | "enterprise",
+          billingCycle: String(row.billing_cycle) as "monthly" | "annual",
+          amountUsd: Number(row.amount_usd),
+          provider: row.provider === "stripe" ? "stripe" : null,
+          providerSessionId: row.provider_session_id
+            ? String(row.provider_session_id)
+            : null,
+          checkoutUrl: row.checkout_url ? String(row.checkout_url) : null,
+          createdAt: new Date(String(row.created_at)).toISOString(),
+          updatedAt: new Date(String(row.updated_at)).toISOString(),
+        };
+        if (reusable(persisted)) canonical = persisted;
+      }
+
+      if (canonical === intent) {
+        await client.query(
+          "INSERT INTO billing_checkout_intents (org_id, checkout_session_id, target_plan, billing_cycle, " +
+            "amount_usd, provider, provider_session_id, checkout_url, created_at, updated_at) " +
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (org_id) DO UPDATE SET " +
+            "checkout_session_id = EXCLUDED.checkout_session_id, target_plan = EXCLUDED.target_plan, " +
+            "billing_cycle = EXCLUDED.billing_cycle, amount_usd = EXCLUDED.amount_usd, " +
+            "provider = EXCLUDED.provider, provider_session_id = EXCLUDED.provider_session_id, " +
+            "checkout_url = EXCLUDED.checkout_url, created_at = EXCLUDED.created_at, " +
+            "updated_at = EXCLUDED.updated_at",
+          [
+            intent.orgId,
+            intent.checkoutSessionId,
+            intent.targetPlan,
+            intent.billingCycle,
+            intent.amountUsd,
+            intent.provider,
+            intent.providerSessionId,
+            intent.checkoutUrl,
+            intent.createdAt,
+            intent.updatedAt,
+          ],
+        );
+      }
+      await client.query("COMMIT");
+      return this.saveBillingCheckoutIntent(canonical);
+    } catch (err) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // preserve the original persistence error
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   upsertSubscription(
     orgId: string,
     patch: Partial<

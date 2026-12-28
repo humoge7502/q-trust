@@ -132,6 +132,21 @@ function sampleState(): TenantStoreSnapshot {
         currentPeriodStart: now,
         currentPeriodEnd: now,
         updatedAt: now,
+        lastProviderEventAt: "2026-12-21T23:59:00.000Z",
+      },
+    },
+    billingCheckoutIntentsByOrg: {
+      [UUID_ORG]: {
+        checkoutSessionId: "cs_qt99_unit",
+        orgId: UUID_ORG,
+        targetPlan: "pro",
+        billingCycle: "monthly",
+        amountUsd: 299,
+        provider: "stripe",
+        providerSessionId: "cs_provider_unit",
+        checkoutUrl: "https://checkout.stripe.test/cs_provider_unit",
+        createdAt: now,
+        updatedAt: now,
       },
     },
     usageRecords: [
@@ -194,6 +209,9 @@ describe("F-06 normalized RLS persistence", () => {
     expect(byTable("crypto_assets")).toHaveLength(1);
     expect(byTable("enterprise_audit_logs")).toHaveLength(1);
     expect(byTable("subscriptions")).toHaveLength(1);
+    expect(byTable("subscriptions")[0].params).toContain("2026-12-21T23:59:00.000Z");
+    expect(byTable("billing_checkout_intents")).toHaveLength(1);
+    expect(byTable("billing_checkout_intents")[0].params).toContain("cs_qt99_unit");
     expect(byTable("usage_records")).toHaveLength(1);
     expect(byTable("enterprise_refresh_tokens")).toHaveLength(1);
 
@@ -308,6 +326,23 @@ describe("F-06 normalized RLS persistence", () => {
             current_period_start: now,
             current_period_end: now,
             updated_at: now,
+            last_provider_event_at: "2026-12-21T23:59:00.000Z",
+          },
+        ]);
+      }
+      if (/FROM billing_checkout_intents/.test(sql)) {
+        return result([
+          {
+            org_id: UUID_ORG,
+            checkout_session_id: "cs_qt99_unit",
+            target_plan: "pro",
+            billing_cycle: "monthly",
+            amount_usd: 299,
+            provider: "stripe",
+            provider_session_id: "cs_provider_unit",
+            checkout_url: "https://checkout.stripe.test/cs_provider_unit",
+            created_at: now,
+            updated_at: now,
           },
         ]);
       }
@@ -360,6 +395,14 @@ describe("F-06 normalized RLS persistence", () => {
     expect(state!.apiKeys[0].keyHash).toBe("hmac-digest");
     expect(state!.auditLogsByOrg[UUID_ORG]).toHaveLength(1);
     expect(state!.subscriptionsByOrg[UUID_ORG].planTier).toBe("free");
+    expect(state!.subscriptionsByOrg[UUID_ORG].lastProviderEventAt).toBe(
+      "2026-12-21T23:59:00.000Z",
+    );
+    expect(state!.billingCheckoutIntentsByOrg?.[UUID_ORG]).toMatchObject({
+      checkoutSessionId: "cs_qt99_unit",
+      targetPlan: "pro",
+      providerSessionId: "cs_provider_unit",
+    });
     expect(state!.usageRecords[0]).toMatchObject({ metric: "scans", quantity: 2 });
     expect(state!.refreshTokens?.[0].tokenHash).toBe("token-hash");
 

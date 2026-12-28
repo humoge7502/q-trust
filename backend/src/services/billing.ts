@@ -2,6 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   currentPeriodKey,
   tenantStore,
+  type BillingCheckoutIntentRecord,
   type PlanTier,
   type SubscriptionRecord,
   type UsageRecord,
@@ -414,15 +415,15 @@ export interface BillingCheckoutResult {
   reused?: boolean;
 }
 
-const BILLING_CHECKOUT_INTENT_TTL_MS = 24 * 60 * 60 * 1000;
+export const BILLING_CHECKOUT_INTENT_TTL_MS = 24 * 60 * 60 * 1000;
 
-export function createBillingCheckout(params: {
+export async function createBillingCheckout(params: {
   orgId: string;
   targetPlan: PlanTier;
   billingCycle: "monthly" | "annual";
   actorUserId: string;
   actorEmail: string;
-}): BillingCheckoutResult {
+}): Promise<BillingCheckoutResult> {
   const plan = PLAN_CATALOG[params.targetPlan];
   const now = new Date();
   const amountUsd = params.billingCycle === "annual" ? plan.annualPriceUsd : plan.monthlyPriceUsd;
@@ -496,6 +497,7 @@ export function createBillingCheckout(params: {
   }
 
   const sessionId = `cs_qtrust_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+  let claimedIntent: BillingCheckoutIntentRecord | null = null;
   if (shouldActivate) {
     const durationDays = params.billingCycle === "annual" ? 365 : 30;
     subscription = tenantStore.upsertSubscription(params.orgId, {
@@ -509,18 +511,21 @@ export function createBillingCheckout(params: {
     tenantStore.completeBillingCheckoutIntent(params.orgId);
   } else {
     const nowIso = now.toISOString();
-    tenantStore.saveBillingCheckoutIntent({
-      checkoutSessionId: sessionId,
-      orgId: params.orgId,
-      targetPlan: params.targetPlan,
-      billingCycle: params.billingCycle,
-      amountUsd,
-      provider: billingProviderName(),
-      providerSessionId: null,
-      checkoutUrl: null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
+    claimedIntent = await tenantStore.claimBillingCheckoutIntent(
+      {
+        checkoutSessionId: sessionId,
+        orgId: params.orgId,
+        targetPlan: params.targetPlan,
+        billingCycle: params.billingCycle,
+        amountUsd,
+        provider: billingProviderName(),
+        providerSessionId: null,
+        checkoutUrl: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      new Date(now.getTime() - BILLING_CHECKOUT_INTENT_TTL_MS).toISOString(),
+    );
   }
 
   tenantStore.appendAuditLog({
@@ -539,17 +544,24 @@ export function createBillingCheckout(params: {
   });
 
   return {
-    checkoutSessionId: sessionId,
+    checkoutSessionId: claimedIntent?.checkoutSessionId ?? sessionId,
     planTier: params.targetPlan,
     billingCycle: params.billingCycle,
-    amountUsd,
-    provider: billingProviderName(),
+    amountUsd: claimedIntent?.amountUsd ?? amountUsd,
+    provider: claimedIntent?.provider ?? billingProviderName(),
     providerConfigured,
     pricingApproved,
     purchasable,
     purchaseNote,
     status: shouldActivate ? "completed" : "pending_payment",
     subscription,
+    ...(claimedIntent?.providerSessionId
+      ? { providerSessionId: claimedIntent.providerSessionId }
+      : {}),
+    ...(claimedIntent?.checkoutUrl ? { checkoutUrl: claimedIntent.checkoutUrl } : {}),
+    ...(claimedIntent && claimedIntent.checkoutSessionId !== sessionId
+      ? { reused: true }
+      : {}),
   };
 }
 

@@ -54,6 +54,7 @@ describe("QT-99 idempotent checkout and provider reconciliation", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     process.env = originalEnv;
   });
@@ -276,5 +277,61 @@ describe("QT-99 idempotent checkout and provider reconciliation", () => {
     expect(tenantStore.getSubscription(organization.id)?.lastProviderEventAt).toBe(
       new Date((baseCreated + 100) * 1000).toISOString(),
     );
+  });
+
+  it("persists the provider session before returning success and reuses it after a flush failure", async () => {
+    process.env.QTRUST_BILLING_PROVIDER = "stripe";
+    process.env.QTRUST_BILLING_PROVIDER_KEY = ["sk", "test", "fixture"].join("_");
+    process.env.QTRUST_BILLING_PRICING_APPROVED = "1";
+
+    const providerCalls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        providerCalls.push(String(input));
+        return new Response(
+          JSON.stringify({
+            id: "cs_qt99_flush_retry",
+            url: "https://checkout.stripe.test/cs_qt99_flush_retry",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const { accessToken, organization } = await onboard("qt99-flush-retry@example.com");
+    const headers = { authorization: `Bearer ${accessToken}` };
+    const payload = { targetPlan: "pro", billingCycle: "monthly" };
+    const flushSpy = vi.spyOn(tenantStore, "flush");
+    flushSpy.mockResolvedValueOnce(undefined);
+    flushSpy.mockRejectedValueOnce(new Error("database unavailable"));
+    flushSpy.mockResolvedValue(undefined);
+
+    const first = await server.inject({
+      method: "POST",
+      url: "/v1/billing/checkout",
+      headers,
+      payload,
+    });
+    expect(first.statusCode).toBe(503);
+    expect(first.json()).toMatchObject({ code: "billing_state_unavailable" });
+    expect(providerCalls).toHaveLength(1);
+    expect(tenantStore.getBillingCheckoutIntent(organization.id)?.providerSessionId).toBe(
+      "cs_qt99_flush_retry",
+    );
+
+    const retry = await server.inject({
+      method: "POST",
+      url: "/v1/billing/checkout",
+      headers,
+      payload,
+    });
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json()).toMatchObject({
+      status: "pending_payment",
+      providerSessionId: "cs_qt99_flush_retry",
+      checkoutUrl: "https://checkout.stripe.test/cs_qt99_flush_retry",
+    });
+    expect(providerCalls).toHaveLength(1);
   });
 });

@@ -124,7 +124,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         targetPlan: PlanTier;
         billingCycle?: "monthly" | "annual";
       };
-      const checkout = createBillingCheckout({
+      const checkout = await createBillingCheckout({
         orgId: claims.orgId,
         targetPlan: body.targetPlan,
         billingCycle: body.billingCycle ?? "monthly",
@@ -177,6 +177,16 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
                 checkoutUrl: session.checkoutUrl,
               },
             );
+            try {
+              // Persist the provider session/URL before telling the caller the
+              // checkout is ready; a retry with the durable intent is safe.
+              await tenantStore.flush();
+            } catch {
+              return reply.code(503).send({
+                error: "Payment provider session was created but could not be persisted; retry safely",
+                code: "billing_state_unavailable",
+              });
+            }
             return reply.code(200).send({
               ...checkout,
               provider: session.provider,
