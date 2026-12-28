@@ -11,6 +11,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { withPythonSlot } from "./python-limiter.js";
+import { subprocessEnv } from "./subprocess-env.js";
 
 const BRIDGE_SCRIPT = fileURLToPath(new URL("../../scripts/run_assurance.py", import.meta.url));
 
@@ -38,24 +39,28 @@ function pythonBinary(): string {
 export async function runAssurance(
   payload: AssuranceRequest,
   script = BRIDGE_SCRIPT,
+  timeoutMs = TIMEOUT_MS,
 ): Promise<Record<string, unknown>> {
   // QT-21: share the global Python worker cap with scans/GPU bridge.
-  return withPythonSlot(() => spawnAssurance(payload, script));
+  return withPythonSlot(() => spawnAssurance(payload, script, timeoutMs));
 }
 
 function spawnAssurance(
   payload: AssuranceRequest,
   script: string,
+  timeoutMs: number,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const child = spawn(pythonBinary(), [script], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+      // QT-82: never hand the child the backend's secrets.
+      env: subprocessEnv({ forward: ["QTRUST_INSPECTOR_PATH"] }),
     });
 
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let terminationError: AssuranceUnavailableError | null = null;
 
     const finish = (fn: () => void) => {
       if (settled) return;
@@ -64,18 +69,30 @@ function spawnAssurance(
       fn();
     };
 
+    // QT-82: fail the child with SIGKILL and keep the worker slot until the
+    // 'close' event confirms the process is actually gone. Releasing the slot
+    // on the timer tick let a SIGTERM-ignoring child outlive its concurrency
+    // budget.
+    const terminate = (error: AssuranceUnavailableError) => {
+      if (terminationError || settled) return;
+      terminationError = error;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Already exited; 'close' will settle the promise.
+      }
+    };
+
     const timer = setTimeout(() => {
-      child.kill();
-      finish(() => reject(new AssuranceUnavailableError("assurance evaluation timed out")));
-    }, TIMEOUT_MS);
+      terminate(new AssuranceUnavailableError("assurance evaluation timed out"));
+    }, timeoutMs);
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       stdout += chunk;
       if (stdout.length > 32 * 1024 * 1024) {
-        child.kill();
-        finish(() => reject(new AssuranceUnavailableError("assurance output exceeded the size limit")));
+        terminate(new AssuranceUnavailableError("assurance output exceeded the size limit"));
       }
     });
     child.stderr.on("data", (chunk: string) => {
@@ -86,6 +103,11 @@ function spawnAssurance(
       finish(() => reject(new AssuranceUnavailableError("assurance bridge could not be started")));
     });
     child.on("close", (code) => {
+      const killed = terminationError;
+      if (killed) {
+        finish(() => reject(killed));
+        return;
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(stdout);

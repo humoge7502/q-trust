@@ -14,6 +14,7 @@ import {
 } from "../services/evidence-anchor.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import { PythonSaturatedError, withPythonSlot } from "../services/python-limiter.js";
+import { subprocessEnv } from "../services/subprocess-env.js";
 import { RepoScanError, scanGithubRepo } from "../services/repo-scan.js";
 import { MAX_SNIPPET_BYTES, scanCodeSnippet } from "../services/snippet-scan.js";
 import {
@@ -88,6 +89,10 @@ async function runInspector(args: string[]): Promise<InspectorResult> {
     const { stdout } = await execFileAsync(pythonBin, [script, ...args], {
       timeout: 60_000,
       maxBuffer: 16 * 1024 * 1024,
+      // QT-82: don't inherit backend secrets; SIGKILL guarantees a timed-out
+      // executor cannot linger past the callback/slot release.
+      killSignal: "SIGKILL",
+      env: subprocessEnv({ forward: ["QTRUST_INSPECTOR_PATH"] }),
     });
     return JSON.parse(stdout);
   });
