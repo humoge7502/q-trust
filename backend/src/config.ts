@@ -66,7 +66,6 @@ export const CHAIN: Chain = USE_MAINNET ? base : baseSepolia;
 /** Dynamic chainId from the configured chain. */
 export const CHAIN_ID: number = CHAIN.id;
 
-/** Read-only viem client — for view calls and event logs. */
 /**
  * Contract addresses, sourced from environment.
  *

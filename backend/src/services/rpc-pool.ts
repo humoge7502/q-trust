@@ -87,13 +87,14 @@ export interface RpcChainIdCheck {
 let lastVerificationAttempt = 0;
 let verificationInFlight: Promise<RpcChainIdCheck[]> | null = null;
 
-export async function verifyRpcChainIds(
+async function verifyRpcEndpoints(
+  targets: RpcEndpoint[],
   clientFor: (url: string) => ChainIdClient = publicClientFor,
   timeoutMs = 3_000,
 ): Promise<RpcChainIdCheck[]> {
   lastVerificationAttempt = Date.now();
   const checks = await Promise.all(
-    endpoints.map(async (endpoint): Promise<RpcChainIdCheck> => {
+    targets.map(async (endpoint): Promise<RpcChainIdCheck> => {
       const label = describeEndpoints([endpoint.url]);
       if (endpoint.chainMismatch) {
         return {
@@ -146,6 +147,13 @@ export async function verifyRpcChainIds(
   return checks;
 }
 
+export async function verifyRpcChainIds(
+  clientFor: (url: string) => ChainIdClient = publicClientFor,
+  timeoutMs = 3_000,
+): Promise<RpcChainIdCheck[]> {
+  return verifyRpcEndpoints(endpoints, clientFor, timeoutMs);
+}
+
 /**
  * Lazily chain-verify the pool before any RPC use. This is what makes the
  * check apply to serverless request processes (where no standalone startup
@@ -153,15 +161,16 @@ export async function verifyRpcChainIds(
  * rechecked after their cooldown; a wrong-chain endpoint can never recover.
  */
 async function ensureRpcVerified(): Promise<void> {
-  if (endpoints.some((e) => e.chainVerified && !e.chainMismatch && e.downUntil <= Date.now())) {
-    return;
-  }
-  const hasUnverified = endpoints.some(
-    (e) => !e.chainVerified && !e.chainMismatch && e.downUntil <= Date.now(),
+  // A healthy endpoint must not starve recovery of another endpoint: once a
+  // failed endpoint's cooldown has elapsed it is eligible for revalidation
+  // even while the rest of the pool keeps serving traffic.
+  const now = Date.now();
+  const staleUnverified = endpoints.filter(
+    (e) => !e.chainVerified && !e.chainMismatch && e.downUntil <= now,
   );
-  if (hasUnverified && Date.now() - lastVerificationAttempt >= COOLDOWN_MS) {
+  if (staleUnverified.length > 0 && now - lastVerificationAttempt >= COOLDOWN_MS) {
     if (!verificationInFlight) {
-      verificationInFlight = verifyRpcChainIds().finally(() => {
+      verificationInFlight = verifyRpcEndpoints(staleUnverified).finally(() => {
         verificationInFlight = null;
       });
     }

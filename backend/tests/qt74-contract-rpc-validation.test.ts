@@ -217,4 +217,155 @@ describe("QT-74 contract-address and RPC chain validation", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it("revalidates a recovered endpoint after cooldown while another endpoint stays healthy", async () => {
+    process.env.QTRUST_USE_MAINNET = "false";
+    process.env.QTRUST_RPC_URLS = "https://recover.example,https://steady.example";
+    process.env.QTRUST_BASE_SEPOLIA_RPC = "https://recover.example";
+    const { CHAIN_ID } = await import("../src/config.js");
+    const pool = await import("../src/services/rpc-pool.js");
+    const recoverUrl = "https://recover.example/";
+    const steadyUrl = "https://steady.example/";
+    let now = 10_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const chainIdCalls: string[] = [];
+    const blockCalls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const parsed =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as { id?: number; method?: string })
+          : {};
+      if (parsed.method === "eth_chainId") {
+        chainIdCalls.push(url);
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id ?? 1,
+            result: `0x${CHAIN_ID.toString(16)}`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (parsed.method === "eth_blockNumber") {
+        blockCalls.push(url);
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: parsed.id ?? 1, result: "0x2a" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected RPC method: ${parsed.method ?? "unknown"}`);
+    });
+    try {
+      const initial = await pool.verifyRpcChainIds(
+        (url) => ({
+          getChainId: async () => {
+            if (url.includes("recover")) throw new Error("network down");
+            return CHAIN_ID;
+          },
+        }),
+        50,
+      );
+      expect(initial.map((check) => check.ok)).toEqual([false, true]);
+      expect(await pool.getPublicClient().getBlockNumber()).toBe(42n);
+      expect(blockCalls).toEqual([steadyUrl]);
+
+      // The cooldown still applies: no chain-ID probe while it is active.
+      const chainChecksBeforeCooldown = chainIdCalls.length;
+      expect(await pool.getPublicClient().getBlockNumber()).toBe(42n);
+      expect(chainIdCalls).toHaveLength(chainChecksBeforeCooldown);
+
+      // The healthy endpoint must not starve the previously failed endpoint:
+      // once eligible, it is revalidated before it can re-enter the pool.
+      now += 60_001;
+      expect(await pool.getPublicClient().getBlockNumber()).toBe(42n);
+      expect(chainIdCalls).toContain(recoverUrl);
+
+      // Revalidated means eligible again: if the steady endpoint fails, the
+      // recovered endpoint is selected instead of being skipped forever.
+      await pool.verifyRpcChainIds(
+        (url) => ({
+          getChainId: async () => {
+            if (url.includes("steady")) throw new Error("network down");
+            return CHAIN_ID;
+          },
+        }),
+        50,
+      );
+      expect(await pool.getPublicClient().getBlockNumber()).toBe(42n);
+      expect(blockCalls[blockCalls.length - 1]).toBe(recoverUrl);
+    } finally {
+      fetchSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("permanently excludes a recovered endpoint that now reports the wrong chain", async () => {
+    process.env.QTRUST_USE_MAINNET = "false";
+    process.env.QTRUST_RPC_URLS = "https://recover.example,https://steady.example";
+    process.env.QTRUST_BASE_SEPOLIA_RPC = "https://recover.example";
+    const { CHAIN_ID } = await import("../src/config.js");
+    const pool = await import("../src/services/rpc-pool.js");
+    const recoverUrl = "https://recover.example/";
+    let now = 20_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const recoverChainIdCalls: string[] = [];
+    const blockCalls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const parsed =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as { id?: number; method?: string })
+          : {};
+      if (parsed.method === "eth_chainId") {
+        if (url.includes("recover")) recoverChainIdCalls.push(url);
+        const chainId = url.includes("recover") ? CHAIN_ID + 1 : CHAIN_ID;
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id ?? 1,
+            result: `0x${chainId.toString(16)}`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (parsed.method === "eth_blockNumber") {
+        blockCalls.push(url);
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: parsed.id ?? 1, result: "0x2a" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected RPC method: ${parsed.method ?? "unknown"}`);
+    });
+    try {
+      await pool.verifyRpcChainIds(
+        (url) => ({
+          getChainId: async () => {
+            if (url.includes("recover")) throw new Error("network down");
+            return CHAIN_ID;
+          },
+        }),
+        50,
+      );
+      expect(await pool.getPublicClient().getBlockNumber()).toBe(42n);
+
+      now += 60_001;
+      expect(await pool.getPublicClient().getBlockNumber()).toBe(42n);
+      expect(recoverChainIdCalls).toEqual([recoverUrl]);
+      expect(blockCalls).not.toContain(recoverUrl);
+
+      // A wrong-chain endpoint is permanently excluded: later calls neither
+      // revalidate it nor route reads through it while the healthy one serves.
+      now += 60_001;
+      expect(await pool.getPublicClient().getBlockNumber()).toBe(42n);
+      expect(recoverChainIdCalls).toEqual([recoverUrl]);
+      expect(blockCalls).not.toContain(recoverUrl);
+    } finally {
+      fetchSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
 });
