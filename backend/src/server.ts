@@ -227,15 +227,19 @@ export async function buildServer(): Promise<FastifyInstance> {
     }
     return payload;
   });
-  // False positive: global rate limiting is registered below; onClose is a
-  // lifecycle hook, not a route handler.
-  // codeql[js/missing-rate-limiting]
+  // Stop worker threads independently so the persistence hook below keeps its
+  // CodeQL suppression scoped to the tenant-store database access.
   server.addHook("onClose", async () => {
     try {
       await stopPqcWorkerPool();
     } catch {
       // Worker termination is best-effort during shutdown.
     }
+  });
+  // False positive: global rate limiting is registered below; onClose is a
+  // lifecycle hook, not a route handler.
+  // codeql[js/missing-rate-limiting]
+  server.addHook("onClose", async () => {
     try {
       await tenantStore.flush();
     } catch {
