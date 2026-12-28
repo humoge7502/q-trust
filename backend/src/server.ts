@@ -12,6 +12,7 @@ import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
 import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js";
 import { fetchWithRetry } from "./services/upstream.js";
+import { stopPqcWorkerPool } from "./services/pqc-worker-pool.js";
 import { appendScanHistory, hashScanTarget } from "./services/scan-history-store.js";
 import { registerScannerRoutes } from "./routes/scanner.js";
 import { registerDependencyRoutes } from "./routes/dependencies.js";
@@ -212,6 +213,11 @@ export async function buildServer(): Promise<FastifyInstance> {
   // lifecycle hook, not a route handler.
   // codeql[js/missing-rate-limiting]
   server.addHook("onClose", async () => {
+    try {
+      await stopPqcWorkerPool();
+    } catch {
+      // Worker termination is best-effort during shutdown.
+    }
     try {
       await tenantStore.flush();
     } catch {

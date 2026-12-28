@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
-  hashPassword,
+  hashPasswordAsync,
   revokeAccessTokenShared,
   signAccessToken,
   signEmailVerificationToken,
   verifyEmailVerificationToken,
-  verifyPassword,
+  verifyPasswordAsync,
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
 import {
@@ -85,7 +85,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       if (tenantStore.getUserByEmail(body.email)) {
         return reply.code(409).send({ error: "Email is already registered" });
       }
-      const result = onboardEnterpriseCustomer({
+      const result = await onboardEnterpriseCustomer({
         organizationName: body.organizationName,
         ownerEmail: body.email,
         ownerName: body.fullName,
@@ -115,7 +115,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     async (request, reply) => {
       const body = request.body as { email: string; password: string };
       const user = tenantStore.getUserByEmail(body.email);
-      if (!user || !verifyPassword(body.password, user.passwordHash)) {
+      if (!user || !(await verifyPasswordAsync(body.password, user.passwordHash))) {
         trackAnalytics(request.log, "login_failed", { reason: "invalid_credentials" });
         return reply.code(401).send({ error: "Invalid email or password" });
       }
@@ -415,7 +415,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         user = tenantStore.createUser({
           email: body.email,
           fullName: body.fullName,
-          passwordHash: hashPassword(body.password),
+          passwordHash: await hashPasswordAsync(body.password),
         });
       }
       // QT-49: addMembership *overwrites* the role of an existing membership

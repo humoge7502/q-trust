@@ -1,4 +1,12 @@
-import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import {
+  createHmac,
+  randomBytes,
+  randomUUID,
+  scrypt,
+  scryptSync,
+  timingSafeEqual,
+} from "node:crypto";
+import { promisify } from "node:util";
 import {
   configuredSharedRedisUrl,
   getSharedRedis,
@@ -146,6 +154,28 @@ export function verifyPassword(password: string, stored: string): boolean {
   const [, salt, hashHex] = parts;
   const expected = Buffer.from(hashHex, "hex");
   const actual = scryptSync(password, salt, expected.length);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+const scryptAsync = promisify(scrypt);
+
+/** Non-blocking password hashing for async request handlers (QT-61). */
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const salt = randomBytes(16).toString("hex");
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
+  return `scrypt$${salt}$${derived.toString("hex")}`;
+}
+
+/** Non-blocking constant-time password verification (QT-61). */
+export async function verifyPasswordAsync(
+  password: string,
+  stored: string,
+): Promise<boolean> {
+  const parts = stored.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, hashHex] = parts;
+  const expected = Buffer.from(hashHex, "hex");
+  const actual = (await scryptAsync(password, salt, expected.length)) as Buffer;
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
