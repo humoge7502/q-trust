@@ -827,7 +827,7 @@ export function EnterpriseDashboard() {
           method: "POST",
           body: JSON.stringify({
             name: newKeyName.trim(),
-            scopes: ["scan:write", "projects:read", "assets:read"],
+            scopes: ["scan:write", "projects:read"],
           }),
         },
       );

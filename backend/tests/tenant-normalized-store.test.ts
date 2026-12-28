@@ -70,7 +70,7 @@ function sampleState(): TenantStoreSnapshot {
         name: "ci",
         keyPrefix: "qt_ent_abc",
         keyHash: "hmac-digest",
-        scopes: ["scan:read"],
+        scopes: ["projects:read"],
         createdBy: UUID_USER,
         revokedAt: null,
         expiresAt: "2027-01-01T00:00:00.000Z",
@@ -283,7 +283,7 @@ describe("F-06 normalized RLS persistence", () => {
             name: "ci",
             key_prefix: "qt_ent_abc",
             key_hash: "hmac-digest",
-            scopes: ["scan:read"],
+            scopes: ["projects:read"],
             created_by: UUID_USER,
             expires_at: "2027-01-01T00:00:00.000Z",
             revoked_at: null,
@@ -427,7 +427,7 @@ describe("F-06 normalized RLS persistence", () => {
     expect(state?.apiKeys[0]).toMatchObject({
       id: "k1",
       orgId: UUID_ORG,
-      scopes: ["scan:read"],
+      scopes: ["projects:read"],
       expiresAt: "2027-01-01T00:00:00.000Z",
       lastUsedAt: "2026-12-23T00:00:00.000Z",
       revokedAt: null,
@@ -485,7 +485,7 @@ describe.skipIf(!PG_TEST_URL)("tenant API-key lifecycle (real Postgres round-tri
     let restored = await hydrateNormalizedState(pool!);
     expect(restored?.apiKeys[0]).toMatchObject({
       id: "k1",
-      scopes: ["scan:read"],
+      scopes: ["projects:read"],
       expiresAt: "2027-01-01T00:00:00.000Z",
       lastUsedAt: "2026-12-23T00:00:00.000Z",
       revokedAt: null,
