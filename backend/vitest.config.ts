@@ -5,6 +5,7 @@ export default defineConfig({
     globals: true,
     environment: "node",
     include: ["tests/**/*.test.ts"],
+    setupFiles: ["./tests/setup-kms-state.ts"],
     // The API tests start real HTTP listeners and sometimes wait on mocked
     // chain timers. A loaded developer machine (or a parallel test run) can
     // exceed Vitest's default 5 s even though the code is correct; a model
