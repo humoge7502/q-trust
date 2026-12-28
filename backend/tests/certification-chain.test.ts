@@ -108,6 +108,7 @@ describe("verifier chain re-anchor", () => {
     const result = await verifyCertificationBundle(bundle, { now: NOW, check_chain: true });
     expect(result.chain_anchor).toBe("verified");
     expect(result.valid).toBe(true);
+    expect(result.lifecycle_state).toBe("ACTIVE");
     expect(result.reasons).toEqual([]);
     // The anchor is a block *number*, so a re-anchor must pin that exact block
     // rather than whatever the node considers latest.
@@ -130,6 +131,7 @@ describe("verifier chain re-anchor", () => {
     expect(result.reasons).toContain("anchored block hash does not match the chain");
     // A reworded chain check is still a failed check: reorgs must not pass.
     expect(result.valid).toBe(false);
+    expect(result.lifecycle_state).toBe("ANCHOR_MISMATCH");
     expect(result.checked.signature).toBe(true);
   });
 
@@ -149,6 +151,7 @@ describe("verifier chain re-anchor", () => {
     expect(result.reasons).toContain("could not fetch the anchored block");
     // Requesting a chain check and not performing one is not a pass.
     expect(result.valid).toBe(false);
+    expect(result.lifecycle_state).toBe("ANCHOR_UNAVAILABLE");
   });
 
   it("reports a bundle with no anchor without reaching for the RPC", async () => {
@@ -169,6 +172,7 @@ describe("verifier chain re-anchor", () => {
     expect(result.chain_anchor).toBe("unavailable");
     expect(result.reasons).toContain("bundle carries no chain anchor");
     expect(result.valid).toBe(false);
+    expect(result.lifecycle_state).toBe("ANCHOR_UNAVAILABLE");
     expect(rpc.getBlock).not.toHaveBeenCalled();
   });
 
