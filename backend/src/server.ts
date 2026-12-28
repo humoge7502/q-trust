@@ -14,6 +14,7 @@ import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js
 import { fetchWithRetry } from "./services/upstream.js";
 import { appendScanHistory, hashScanTarget } from "./services/scan-history-store.js";
 import { registerScannerRoutes } from "./routes/scanner.js";
+import { startEvidenceAnchorScheduler } from "./services/evidence-anchor.js";
 import { registerDependencyRoutes } from "./routes/dependencies.js";
 import { registerEngineRoutes } from "./routes/engine.js";
 import { registerAiMigrationRoutes } from "./routes/ai-migration.js";
@@ -211,7 +212,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   // False positive: global rate limiting is registered below; onClose is a
   // lifecycle hook, not a route handler.
   // codeql[js/missing-rate-limiting]
+  let stopEvidenceAnchorScheduler: (() => void) | null = null;
   server.addHook("onClose", async () => {
+    stopEvidenceAnchorScheduler?.();
     try {
       await tenantStore.flush();
     } catch {
@@ -448,6 +451,10 @@ export async function buildServer(): Promise<FastifyInstance> {
   await server.register(registerGPURoutes);
   await registerWebhookRoutes(server, redis);
   await registerAuthRoutes(server);
+
+  stopEvidenceAnchorScheduler = startEvidenceAnchorScheduler({
+    onError: (err) => server.log.warn({ err }, "scheduled evidence anchor failed"),
+  });
 
   return server;
 }

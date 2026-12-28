@@ -144,3 +144,57 @@ export async function readLatestAnchor(): Promise<AnchorHead | null> {
     integrityHash: record.evidenceRoot.slice(2),
   };
 }
+
+export const DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS = 5 * 60 * 1000;
+
+/** Interval for the periodic anchor job; 0 or a non-positive value disables it. */
+export function evidenceAnchorIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS?.trim();
+  if (!raw) return DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export interface EvidenceAnchorSchedulerOptions {
+  intervalMs?: number;
+  store?: EvidenceStore;
+  run?: () => Promise<AnchorRecord | null>;
+  onError?: (err: unknown) => void;
+}
+
+/**
+ * Periodically publish the current evidence-chain head. The relayer write is
+ * already serialized by `withRelayerContractWrite`, so overlapping ticks are
+ * skipped here and the caller gets a stop function for server shutdown.
+ */
+export function startEvidenceAnchorScheduler(
+  options: EvidenceAnchorSchedulerOptions = {},
+): () => void {
+  if (!anchorConfigured()) return () => {};
+  const intervalMs = options.intervalMs ?? evidenceAnchorIntervalMs();
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return () => {};
+
+  const run = options.run ?? (() => anchorEvidenceHead(options.store));
+  let stopped = false;
+  let inFlight = false;
+  const tick = async () => {
+    if (stopped || inFlight) return;
+    inFlight = true;
+    try {
+      await run();
+    } catch (err) {
+      options.onError?.(err);
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  const timer = setInterval(() => {
+    void tick();
+  }, intervalMs);
+  timer.unref?.();
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+}

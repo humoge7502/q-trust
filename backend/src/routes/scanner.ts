@@ -602,12 +602,15 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       };
     }
 
-    // QT-20: compare the local head against the newest anchor published to
-    // EvidenceRegistry. Only enforced when the registry is configured — the
-    // default deployment has the zero address and no anchor to compare — but
-    // once configured, a missing or mismatched anchor fails closed: a DB-level
-    // principal can rewrite the tail and recompute the chain, and only an
-    // externally witnessed head can tell that apart from an intact one.
+    // QT-20/QT-59: verify the newest anchor published to EvidenceRegistry
+    // against the local chain. The chain may have advanced since that anchor
+    // was written, so require the anchored index to be at or below the local
+    // head and its hash to match the retained entry at that index — not exact
+    // equality with the current head. Only enforced when the registry is
+    // configured, but once configured a missing, ahead-of-local, unretained or
+    // mismatched anchor fails closed: a DB-level principal can rewrite the tail
+    // and recompute the chain, and only an externally witnessed head can tell
+    // that apart from an intact one.
     if (anchorConfigured()) {
       let anchor: AnchorHead | null = null;
       try {
@@ -624,15 +627,26 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
         };
       }
       const localHead = entries[entries.length - 1];
+      const anchoredEntry = localHead
+        ? entries.find((entry) => entry.chainIndex === anchor.chainIndex)
+        : undefined;
       if (
         !localHead ||
-        anchor.chainIndex !== localHead.chainIndex ||
-        anchor.integrityHash !== localHead.integrityHash
+        !Number.isSafeInteger(anchor.chainIndex) ||
+        anchor.chainIndex < 0 ||
+        anchor.chainIndex > localHead.chainIndex ||
+        !anchoredEntry ||
+        anchor.integrityHash !== anchoredEntry.integrityHash
       ) {
         return {
           valid: false,
           reason: "chain_head_mismatch",
-          detail: "The published anchor does not match the local chain head",
+          detail:
+            anchor.chainIndex > localHead.chainIndex
+              ? "The published anchor is ahead of the local chain"
+              : anchoredEntry
+                ? "The published anchor does not match the local chain at its index"
+                : "The published anchor index is not retained by the local chain",
         };
       }
     }
