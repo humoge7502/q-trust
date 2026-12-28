@@ -91,9 +91,9 @@ describe("QT-73 verified bearer rate-limit identity", () => {
     const bob = tokenFor("user-bob", "org-a");
     const aliceOtherOrg = tokenFor("user-alice", "org-b");
 
-    const aliceKey = rateLimitKey(request({ authorization: `Bearer ${alice}` }));
-    const bobKey = rateLimitKey(request({ authorization: `Bearer ${bob}` }));
-    const otherOrgKey = rateLimitKey(request({ authorization: `Bearer ${aliceOtherOrg}` }));
+    const aliceKey = await rateLimitKey(request({ authorization: `Bearer ${alice}` }));
+    const bobKey = await rateLimitKey(request({ authorization: `Bearer ${bob}` }));
+    const otherOrgKey = await rateLimitKey(request({ authorization: `Bearer ${aliceOtherOrg}` }));
 
     expect(aliceKey).toBe("203.0.113.7:/v1/enterprise/projects:jwt:org-a:user-alice");
     expect(bobKey).toBe("203.0.113.7:/v1/enterprise/projects:jwt:org-a:user-bob");
@@ -106,16 +106,18 @@ describe("QT-73 verified bearer rate-limit identity", () => {
     const { rateLimitKey } = await import("../src/server.js");
     const anonymous = "203.0.113.7:/v1/enterprise/projects:anon";
 
-    expect(rateLimitKey(request({ authorization: "Bearer not-a-jwt" }))).toBe(anonymous);
-    expect(rateLimitKey(request({ authorization: "Bearer " }))).toBe(anonymous);
-    expect(rateLimitKey(request({}))).toBe(anonymous);
-    expect(rateLimitKey(request({ authorization: "Bearer visible-but-invalid" }, "198.51.100.8"))).toBe(
-      "198.51.100.8:/v1/enterprise/projects:anon",
-    );
+    expect(await rateLimitKey(request({ authorization: "Bearer not-a-jwt" }))).toBe(anonymous);
+    expect(await rateLimitKey(request({ authorization: "Bearer " }))).toBe(anonymous);
+    expect(await rateLimitKey(request({}))).toBe(anonymous);
+    expect(
+      await rateLimitKey(
+        request({ authorization: "Bearer visible-but-invalid" }, "198.51.100.8"),
+      ),
+    ).toBe("198.51.100.8:/v1/enterprise/projects:anon");
 
     const oldToken = tokenFor("user-retired", "org-a");
     process.env.QTRUST_JWT_SECRET = "a-different-qt73-test-secret-0123456789abcdef";
-    expect(rateLimitKey(request({ authorization: `Bearer ${oldToken}` }))).toBe(anonymous);
+    expect(await rateLimitKey(request({ authorization: `Bearer ${oldToken}` }))).toBe(anonymous);
   });
 
   it("keeps a valid API-key bucket when both a key and a verified JWT are present", async () => {
@@ -124,7 +126,7 @@ describe("QT-73 verified bearer rate-limit identity", () => {
     const jwt = tokenFor("user-with-key", "org-a");
 
     expect(
-      rateLimitKey(
+      await rateLimitKey(
         request({
           "x-api-key": "qt73-operator-key",
           authorization: `Bearer ${jwt}`,
@@ -136,15 +138,54 @@ describe("QT-73 verified bearer rate-limit identity", () => {
   it("does not let an invalid x-api-key header split a verified JWT bucket", async () => {
     const { rateLimitKey } = await import("../src/server.js");
     const jwt = tokenFor("user-alice", "org-a");
-    const validKey = rateLimitKey(request({ authorization: `Bearer ${jwt}` }));
+    const validKey = await rateLimitKey(request({ authorization: `Bearer ${jwt}` }));
     expect(
-      rateLimitKey(
+      await rateLimitKey(
         request({
           "x-api-key": "not-a-configured-key",
           authorization: `Bearer ${jwt}`,
         }),
       ),
     ).toBe(validKey);
+  });
+
+  it("keeps a valid operator-session bucket when a verified JWT is also present", async () => {
+    process.env.QTRUST_API_KEYS = "qt73-operator-key";
+    delete process.env.QTRUST_REDIS_URL;
+    delete process.env.REDIS_URL;
+    const [{ createSession }, { rateLimitKey }] = await Promise.all([
+      import("../src/services/operator-sessions.js"),
+      import("../src/server.js"),
+    ]);
+    const session = await createSession("qt73-operator-key");
+    expect(session).not.toBeNull();
+    const jwt = tokenFor("user-with-session", "org-a");
+
+    const key = await rateLimitKey(
+      request({
+        "x-api-key": session!.token,
+        authorization: `Bearer ${jwt}`,
+      }),
+    );
+    expect(key).toBe("203.0.113.7:/v1/enterprise/projects:k0");
+    expect(key).not.toContain(session!.token);
+  });
+
+  it("falls back to a verified bearer bucket when session validation fails", async () => {
+    process.env.QTRUST_API_KEYS = "qt73-operator-key";
+    delete process.env.QTRUST_REDIS_URL;
+    delete process.env.REDIS_URL;
+    const { rateLimitKey } = await import("../src/server.js");
+    const jwt = tokenFor("user-with-invalid-session", "org-a");
+
+    expect(
+      await rateLimitKey(
+        request({
+          "x-api-key": "D".repeat(43),
+          authorization: `Bearer ${jwt}`,
+        }),
+      ),
+    ).toBe("203.0.113.7:/v1/enterprise/projects:jwt:org-a:user-with-invalid-session");
   });
 
   it("gives two authenticated users behind one IP independent live limiters", async () => {
@@ -177,6 +218,65 @@ describe("QT-73 verified bearer rate-limit identity", () => {
         headers: { authorization: `Bearer ${bob}` },
       });
       expect(bobFirst.statusCode).toBe(400);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("limits operator sessions under their issuing key bucket, independently from other callers", async () => {
+    process.env.QTRUST_API_KEYS = "qt73-live-key-one,qt73-live-key-two";
+    delete process.env.QTRUST_REDIS_URL;
+    delete process.env.REDIS_URL;
+    const [{ createSession }, { buildServer }] = await Promise.all([
+      import("../src/services/operator-sessions.js"),
+      import("../src/server.js"),
+    ]);
+    const firstSession = await createSession("qt73-live-key-one");
+    const secondSession = await createSession("qt73-live-key-two");
+    expect(firstSession && secondSession).toBeTruthy();
+
+    const server = await buildServer();
+    await server.ready();
+    try {
+      const remoteAddress = "198.51.100.42";
+      const urlFor = (i: number) => `/v1/tx/0x${i.toString(16).padStart(62, "0")}zy`;
+      const sessionCodes: number[] = [];
+      for (let i = 0; i < 61; i++) {
+        const res = await server.inject({
+          method: "GET",
+          url: urlFor(i),
+          remoteAddress,
+          headers: { "x-api-key": firstSession!.token },
+        });
+        sessionCodes.push(res.statusCode);
+      }
+      expect(sessionCodes.slice(0, 60).every((code) => code === 400)).toBe(true);
+      expect(sessionCodes[60]).toBe(429);
+
+      // The session and its issuing static key share one bucket; a session
+      // from another key and anonymous traffic remain independent.
+      const issuerKey = await server.inject({
+        method: "GET",
+        url: urlFor(0),
+        remoteAddress,
+        headers: { "x-api-key": "qt73-live-key-one" },
+      });
+      expect(issuerKey.statusCode).toBe(429);
+
+      const otherKey = await server.inject({
+        method: "GET",
+        url: urlFor(0),
+        remoteAddress,
+        headers: { "x-api-key": secondSession!.token },
+      });
+      expect(otherKey.statusCode).toBe(400);
+
+      const anonymous = await server.inject({
+        method: "GET",
+        url: urlFor(0),
+        remoteAddress,
+      });
+      expect(anonymous.statusCode).toBe(400);
     } finally {
       await server.close();
     }

@@ -102,7 +102,7 @@ Rate limits are documented in [`PERFORMANCE.md`](PERFORMANCE.md) — 147.8 req/s
 | `GET` | `/docs` | Swagger UI | — | `@fastify/swagger-ui` |
 | `GET` | `/docs/json` | Raw OpenAPI JSON | — | Proxied from `backend/openapi.yaml` |
 | `GET` | `/metrics` | Prometheus metrics (host process and internal route labels) | Operator `X-Api-Key` | `prom-client` histogram + gauges |
-| `GET` | `/v1/stats` | Host scan counters, history and `historyPersistent` (Postgres-backed when `QTRUST_PG_URL` is set) | Operator `X-Api-Key` | `routes/scanner.ts` |
+| `GET` | `/v1/stats` | Retained-window scan counters: `retainedScans`/`retainedFindings` plus `totalScans`/`totalFindings` compatibility aliases, `retention` bound, history and `historyPersistent` (Postgres-backed when `QTRUST_PG_URL` is set); **operator API key only** — org-bound tenant keys get 403 | Operator `X-Api-Key` | `routes/scanner.ts` |
 
 ### Scan
 
@@ -201,7 +201,7 @@ Planner proxy requires `QTRUST_PLANNER_API_KEY` (audit HIGH-1); returns `503` wh
 | `GET` | `/v1/trust-anchors/{issuer}` | Accreditation from `TrustAnchorRegistry` | — |
 | `GET` | `/v1/revocation/{issuer}` | Revocation Merkle root from `RevocationAnchor` | — |
 | `POST` | `/v1/evaluate` | Policy-based PQC readiness (`confidence` 0–1) | — |
-| `POST` | `/v1/credentials/issue` | Issue W3C VC signed with Ed25519Signature2020 (`did:key` issuer) | `X-Api-Key` |
+| `POST` | `/v1/credentials/issue` | Issue W3C VC (v1.1 context) signed with QTrustEd25519Signature (`did:key` issuer) | `X-Api-Key` |
 | `POST` | `/v1/credentials/verify` | Verify VC cryptographically (fail-closed: structure + expiry + Ed25519 sig vs issuer DID) | — |
 | `GET` | `/v1/revocation/{issuer}` | Revocation root (duplicate listing for discoverability) | — |
 | `POST` | `/v1/webhooks/subscribe` | Subscribe to events (Redis, encrypted secrets) | `X-Api-Key` |
