@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { requireApiKeyOrEnterprise, requireOptionalOrgScope } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import { CHAIN } from "../config.js";
 import {
   relaySignedAttestation,
@@ -37,7 +38,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
     // (per-IP limits are trivially bypassed with a botnet). The recovered
     // signer's on-chain role remains the authorisation; a declared body
     // orgDid must match an org-scoped credential's organisation.
-    preHandler: [requireApiKeyOrEnterprise, requireOptionalOrgScope],
+    preHandler: [requireApiKeyOrEnterprise, requireOptionalOrgScope, requireScope("assets:write")],
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: RelayAttestationBodySchema,
@@ -79,7 +80,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/relay/cbom", {
-    preHandler: [requireApiKeyOrEnterprise, requireOptionalOrgScope], // Audit H-3 + D-13
+    preHandler: [requireApiKeyOrEnterprise, requireOptionalOrgScope, requireScope("assets:write")], // Audit H-3 + D-13
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: RelayCBOMBodySchema,
@@ -107,7 +108,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/relay/migration", {
-    preHandler: [requireApiKeyOrEnterprise, requireOptionalOrgScope], // Audit H-3 + D-13
+    preHandler: [requireApiKeyOrEnterprise, requireOptionalOrgScope, requireScope("assets:write")], // Audit H-3 + D-13
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: RelayMigrationBodySchema,
@@ -148,7 +149,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/relay/audit", {
     // No org-scope guard here (D-13): body.orgDid is the *audited* org, not
     // the caller's; the signer's AUDITOR_ROLE is the authorisation.
-    preHandler: requireApiKeyOrEnterprise, // Audit H-3 + D-13
+    preHandler: [requireApiKeyOrEnterprise, requireScope("projects:write")], // Audit H-3 + D-13
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: RelayAuditBodySchema,

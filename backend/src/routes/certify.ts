@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { isValidAddress } from "../config.js";
 import { orgScopeViolation, requireApiKey } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import {
   CertificationPolicyError,
   CertificationRefusedError,
@@ -41,7 +42,7 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/certify", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, requireScope("evidence:read")],
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
   }, async (request, reply) => {
     const body = request.body as {

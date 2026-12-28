@@ -732,6 +732,15 @@ export class TenantStore {
     createdBy: string;
     expiresAt?: string | null;
   }): { record: TenantApiKeyRecord; plaintextKey: string } {
+    const scopes = [...new Set(params.scopes)];
+    if (scopes.length === 0) {
+      throw new Error("At least one API key scope is required");
+    }
+    const allowedScopes = new Set<string>(TENANT_API_KEY_SCOPES);
+    const invalidScopes = scopes.filter((scope) => !allowedScopes.has(scope));
+    if (invalidScopes.length > 0) {
+      throw new Error(`Unsupported API key scope(s): ${invalidScopes.join(", ")}`);
+    }
     const rawSecret = randomBytes(24).toString("base64url");
     const plaintextKey = `qt_ent_${rawSecret}`;
     const keyPrefix = plaintextKey.slice(0, 14);
@@ -746,7 +755,7 @@ export class TenantStore {
       name: params.name.trim(),
       keyPrefix,
       keyHash,
-      scopes: params.scopes.length > 0 ? params.scopes : [...DEFAULT_TENANT_API_KEY_SCOPES],
+      scopes,
       createdBy: params.createdBy,
       revokedAt: null,
       expiresAt: params.expiresAt ?? null,

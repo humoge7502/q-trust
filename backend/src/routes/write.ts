@@ -1,6 +1,7 @@
 
 import type { FastifyInstance } from "fastify";
 import { orgScopeViolation, requireApiKey, requireApiKeyOrEnterprise, requireOrgScopedWrite } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import { registerCBOM, attestProduct, recordMigration, relayerAddress } from "../services/attestation.js";
 import { evaluate } from "../services/evaluate.js";
 import { issueCredential, verifyCredential } from "../services/vc.js";
@@ -23,7 +24,7 @@ const operatorWrite = [requireApiKeyOrEnterprise, requireOrgScopedWrite];
 
 export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/write/assets", {
-    preHandler: operatorWrite,
+    preHandler: [...operatorWrite, requireScope("assets:write")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: WriteCBOMSchema },
   }, async (request, reply) => {
@@ -41,7 +42,7 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/write/attestations", {
-    preHandler: operatorWrite,
+    preHandler: [...operatorWrite, requireScope("assets:write")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: WriteAttestationSchema },
   }, async (request, reply) => {
@@ -59,7 +60,7 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/write/migrations", {
-    preHandler: operatorWrite,
+    preHandler: [...operatorWrite, requireScope("assets:write")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: WriteMigrationSchema },
   }, async (request, reply) => {
@@ -80,7 +81,7 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
     // QT-14: policy evaluation is compute over caller evidence — it was
     // unauthenticated (30/min/IP only). Now key-gated like other compute
     // routes; the frontend proxy class is `operator` to match.
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, requireScope("evidence:read")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: EvaluateSchema },
   }, async (request, reply) => {

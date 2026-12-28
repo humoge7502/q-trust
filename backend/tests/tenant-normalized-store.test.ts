@@ -1,4 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   hydrateNormalizedState,
   syncNormalizedState,
@@ -38,6 +41,8 @@ class RecordingClient implements TenantPersistenceClient {
 const UUID_ORG = "11111111-1111-4111-8111-111111111111";
 const UUID_USER = "22222222-2222-4222-8222-222222222222";
 const UUID_PROJECT = "33333333-3333-4333-8333-333333333333";
+const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
+const MIGRATION_DIR = fileURLToPath(new URL("../src/db/migrations/", import.meta.url));
 
 function sampleState(): TenantStoreSnapshot {
   const now = "2026-12-22T00:00:00.000Z";
@@ -68,6 +73,8 @@ function sampleState(): TenantStoreSnapshot {
         scopes: ["scan:read"],
         createdBy: UUID_USER,
         revokedAt: null,
+        expiresAt: "2027-01-01T00:00:00.000Z",
+        lastUsedAt: "2026-12-23T00:00:00.000Z",
         createdAt: now,
       },
     ],
@@ -189,7 +196,11 @@ describe("F-06 normalized RLS persistence", () => {
     expect(byTable("users")[0].params[4]).toBe(true); // email_verified
     expect(byTable("memberships")).toHaveLength(1);
     expect(byTable("tenant_api_keys")).toHaveLength(1);
-    expect(byTable("tenant_api_keys")[0].params).toContain("hmac-digest");
+    const keyParams = byTable("tenant_api_keys")[0].params;
+    expect(keyParams).toContain("hmac-digest");
+    expect(keyParams[7]).toBe("2027-01-01T00:00:00.000Z"); // expires_at
+    expect(keyParams[8]).toBeNull(); // revoked_at
+    expect(keyParams[9]).toBe("2026-12-23T00:00:00.000Z"); // last_used_at
     expect(byTable("projects")).toHaveLength(1);
     expect(byTable("crypto_assets")).toHaveLength(1);
     expect(byTable("enterprise_audit_logs")).toHaveLength(1);
@@ -274,7 +285,9 @@ describe("F-06 normalized RLS persistence", () => {
             key_hash: "hmac-digest",
             scopes: ["scan:read"],
             created_by: UUID_USER,
+            expires_at: "2027-01-01T00:00:00.000Z",
             revoked_at: null,
+            last_used_at: "2026-12-23T00:00:00.000Z",
             created_at: now,
           },
         ]);
@@ -358,6 +371,8 @@ describe("F-06 normalized RLS persistence", () => {
     expect(state!.projects[0]).toMatchObject({ id: UUID_PROJECT, repositoryRef: "repo" });
     expect(state!.assets[0]).toMatchObject({ id: "a1", keySize: 2048 });
     expect(state!.apiKeys[0].keyHash).toBe("hmac-digest");
+    expect(state!.apiKeys[0].expiresAt).toBe("2027-01-01T00:00:00.000Z");
+    expect(state!.apiKeys[0].lastUsedAt).toBe("2026-12-23T00:00:00.000Z");
     expect(state!.auditLogsByOrg[UUID_ORG]).toHaveLength(1);
     expect(state!.subscriptionsByOrg[UUID_ORG].planTier).toBe("free");
     expect(state!.usageRecords[0]).toMatchObject({ metric: "scans", quantity: 2 });
@@ -370,6 +385,55 @@ describe("F-06 normalized RLS persistence", () => {
     expect(client.calls.some((c) => c.sql === "COMMIT")).toBe(true);
   });
 
+  it("round-trips tenant API-key expiry and last-used timestamps through normalized sync and hydrate", async () => {
+    const now = "2026-12-22T00:00:00.000Z";
+    const keyRows = new Map<string, Record<string, unknown>>();
+    const respond = (sql: string, params: unknown[]): TenantPersistenceResult | undefined => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (sql.includes("information_schema.columns")) return result([{ ok: 1 }]);
+      if (sql.toLowerCase().startsWith("insert into tenant_api_keys")) {
+        const [id, orgId, name, keyPrefix, keyHash, scopes, createdBy, expiresAt, revokedAt, lastUsedAt, createdAt] =
+          params;
+        keyRows.set(String(id), {
+          id,
+          org_id: orgId,
+          name,
+          key_prefix: keyPrefix,
+          key_hash: keyHash,
+          scopes,
+          created_by: createdBy,
+          expires_at: expiresAt,
+          revoked_at: revokedAt,
+          last_used_at: lastUsedAt,
+          created_at: createdAt,
+        });
+        return result([]);
+      }
+      if (/FROM tenant_api_keys/.test(sql)) return result([...keyRows.values()]);
+      if (/FROM organizations/.test(sql)) {
+        return result([{ id: UUID_ORG, slug: "alpha", name: "Alpha", plan_tier: "free", created_at: now }]);
+      }
+      return result([]);
+    };
+    const client = new RecordingClient(respond);
+    await syncNormalizedState(client, sampleState());
+    expect(keyRows.size).toBe(1);
+
+    const pool: TenantPersistencePool = {
+      query: (sql, params) => client.query(sql, params),
+      connect: async () => client,
+    };
+    const state = await hydrateNormalizedState(pool);
+    expect(state?.apiKeys[0]).toMatchObject({
+      id: "k1",
+      orgId: UUID_ORG,
+      scopes: ["scan:read"],
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      lastUsedAt: "2026-12-23T00:00:00.000Z",
+      revokedAt: null,
+    });
+  });
+
   it("returns null when normalized tables have no organizations", async () => {
     const client = new RecordingClient((sql) => {
       if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
@@ -380,5 +444,61 @@ describe("F-06 normalized RLS persistence", () => {
       connect: async () => client,
     };
     expect(await hydrateNormalizedState(pool)).toBeNull();
+  });
+});
+
+describe.skipIf(!PG_TEST_URL)("tenant API-key lifecycle (real Postgres round-trip)", () => {
+  const schema = `qt72_lifecycle_${process.pid}_${Date.now()}`;
+  let pool: import("pg").Pool | null = null;
+
+  beforeAll(async () => {
+    const pg = await import("pg");
+    const admin = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    await admin.end();
+    pool = new pg.default.Pool({
+      connectionString: PG_TEST_URL,
+      options: `-c search_path=${schema}`,
+    });
+    for (const file of [
+      "002_enterprise_saas.sql",
+      "003_enterprise_auth.sql",
+      "004_enterprise_roles_expansion.sql",
+      "005_tenant_api_key_lifecycle.sql",
+    ]) {
+      await pool.query(readFileSync(path.join(MIGRATION_DIR, file), "utf8"));
+    }
+  });
+
+  afterAll(async () => {
+    if (pool) await pool.end();
+    const pg = await import("pg");
+    const admin = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+
+  it("persists and updates expiresAt/lastUsedAt through migrations, upsert and hydrate", async () => {
+    expect(pool).not.toBeNull();
+    const state = sampleState();
+    await syncNormalizedState(pool!, state);
+    let restored = await hydrateNormalizedState(pool!);
+    expect(restored?.apiKeys[0]).toMatchObject({
+      id: "k1",
+      scopes: ["scan:read"],
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      lastUsedAt: "2026-12-23T00:00:00.000Z",
+      revokedAt: null,
+    });
+
+    const updated = sampleState();
+    updated.apiKeys[0].expiresAt = null;
+    updated.apiKeys[0].lastUsedAt = "2026-12-24T12:00:00.000Z";
+    await syncNormalizedState(pool!, updated);
+    restored = await hydrateNormalizedState(pool!);
+    expect(restored?.apiKeys[0]).toMatchObject({
+      expiresAt: null,
+      lastUsedAt: "2026-12-24T12:00:00.000Z",
+    });
   });
 });

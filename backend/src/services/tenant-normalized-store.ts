@@ -30,14 +30,14 @@ async function columnExists(
   column: string,
 ): Promise<boolean> {
   const res = await client.query(
-    "SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2",
+    "SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2",
     [table, column],
   );
   return Boolean(res.rowCount && res.rowCount > 0);
 }
 
 async function tableExists(client: Queryable, table: string): Promise<boolean> {
-  const res = await client.query("SELECT to_regclass($1) AS reg", [`public.${table}`]);
+  const res = await client.query("SELECT to_regclass($1) AS reg", [table]);
   return Boolean(res.rows[0] && res.rows[0].reg);
 }
 
@@ -226,11 +226,12 @@ export async function syncNormalizedState(
     }
     for (const key of apiKeys) {
       await client.query(
-        "INSERT INTO tenant_api_keys (id, org_id, name, key_prefix, key_hash, scopes, created_by, revoked_at, created_at) " +
-          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) " +
+        "INSERT INTO tenant_api_keys (id, org_id, name, key_prefix, key_hash, scopes, created_by, expires_at, revoked_at, last_used_at, created_at) " +
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) " +
           "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, key_prefix = EXCLUDED.key_prefix, " +
           "key_hash = EXCLUDED.key_hash, scopes = EXCLUDED.scopes, created_by = EXCLUDED.created_by, " +
-          "revoked_at = EXCLUDED.revoked_at",
+          "expires_at = EXCLUDED.expires_at, revoked_at = EXCLUDED.revoked_at, " +
+          "last_used_at = EXCLUDED.last_used_at",
         [
           key.id,
           key.orgId,
@@ -239,7 +240,9 @@ export async function syncNormalizedState(
           key.keyHash,
           key.scopes,
           key.createdBy,
+          key.expiresAt ?? null,
           key.revokedAt,
+          key.lastUsedAt ?? null,
           key.createdAt,
         ],
       );
@@ -347,7 +350,7 @@ export async function syncNormalizedState(
 export async function hydrateNormalizedState(
   pool: TenantPersistencePool,
 ): Promise<TenantStoreSnapshot | null> {
-  const probe = await pool.query("SELECT to_regclass($1) AS reg", ["public.organizations"]);
+  const probe = await pool.query("SELECT to_regclass($1) AS reg", ["organizations"]);
   if (!probe.rows[0]?.reg) return null;
   const orgsRes = await pool.query(
     "SELECT id, slug, name, plan_tier, created_at FROM organizations ORDER BY created_at",
@@ -457,7 +460,7 @@ export async function hydrateNormalizedState(
         });
       }
       const k = await client.query(
-        "SELECT id, org_id, name, key_prefix, key_hash, scopes, created_by, revoked_at, created_at FROM tenant_api_keys",
+        "SELECT id, org_id, name, key_prefix, key_hash, scopes, created_by, expires_at, revoked_at, last_used_at, created_at FROM tenant_api_keys",
       );
       for (const r of k.rows) {
         apiKeys.push({
@@ -468,7 +471,9 @@ export async function hydrateNormalizedState(
           keyHash: String(r.key_hash),
           scopes: Array.isArray(r.scopes) ? (r.scopes as string[]) : [],
           createdBy: String(r.created_by ?? ""),
+          expiresAt: r.expires_at ? new Date(String(r.expires_at)).toISOString() : null,
           revokedAt: r.revoked_at ? new Date(String(r.revoked_at)).toISOString() : null,
+          lastUsedAt: r.last_used_at ? new Date(String(r.last_used_at)).toISOString() : null,
           createdAt: new Date(String(r.created_at)).toISOString(),
         });
       }

@@ -100,6 +100,21 @@ describe("QT-72 tenant API-key scopes, expiry and quotas", () => {
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json()).toMatchObject({ code: "invalid_scope" });
 
+    const emptyScopes = await createKey(owner.accessToken, {
+      name: "empty scopes",
+      scopes: [],
+    });
+    expect(emptyScopes.statusCode).toBe(400);
+    expect(emptyScopes.json()).toMatchObject({ code: "invalid_scope" });
+    expect(() =>
+      tenantStore.createTenantApiKey({
+        orgId: owner.organization.id,
+        name: "empty scopes direct",
+        scopes: [],
+        createdBy: "qt72-test",
+      }),
+    ).toThrow("At least one API key scope is required");
+
     const past = await createKey(owner.accessToken, {
       name: "past expiry",
       scopes: ["scan:write"],
@@ -140,6 +155,107 @@ describe("QT-72 tenant API-key scopes, expiry and quotas", () => {
     const allowed = await scanSnippet(writeKey.json().plaintextKey as string);
     expect(allowed.statusCode).toBe(200);
     expect(tenantStore.getMonthlyUsage(owner.organization.id).scans).toBe(1);
+  });
+
+  it("enforces project, asset and evidence scopes on their routes", async () => {
+    const owner = await onboard();
+    const mint = async (scopes: string[]): Promise<string> => {
+      const created = await createKey(owner.accessToken, { name: scopes.join("-"), scopes });
+      expect(created.statusCode).toBe(201);
+      return created.json().plaintextKey as string;
+    };
+    const projectsRead = await mint(["projects:read"]);
+    const projectsWrite = await mint(["projects:write"]);
+    const assetsWrite = await mint(["assets:write"]);
+    const evidenceRead = await mint(["evidence:read"]);
+
+    const planLookup = await server.inject({
+      method: "GET",
+      url: "/v1/plans/did:example:1",
+      headers: { "x-api-key": projectsRead },
+    });
+    expect(planLookup.statusCode).toBe(410);
+    const planLookupDenied = await server.inject({
+      method: "GET",
+      url: "/v1/plans/did:example:1",
+      headers: { "x-api-key": projectsWrite },
+    });
+    expect(planLookupDenied.statusCode).toBe(403);
+    expect(planLookupDenied.json()).toMatchObject({
+      code: "insufficient_scope",
+      required_scope: "projects:read",
+    });
+
+    const subscribers = await server.inject({
+      method: "GET",
+      url: "/v1/webhooks/subscribers",
+      headers: { "x-api-key": projectsRead },
+    });
+    expect(subscribers.statusCode).toBe(200);
+    const subscribersDenied = await server.inject({
+      method: "GET",
+      url: "/v1/webhooks/subscribers",
+      headers: { "x-api-key": projectsWrite },
+    });
+    expect(subscribersDenied.statusCode).toBe(403);
+    expect(subscribersDenied.json()).toMatchObject({ required_scope: "projects:read" });
+
+    const subscribeDenied = await server.inject({
+      method: "POST",
+      url: "/v1/webhooks/subscribe",
+      headers: { "x-api-key": assetsWrite },
+      payload: { address: `0x${"a".repeat(40)}`, url: "https://example.com/hook" },
+    });
+    expect(subscribeDenied.statusCode).toBe(403);
+    expect(subscribeDenied.json()).toMatchObject({ required_scope: "projects:write" });
+
+    const planWriteDenied = await server.inject({
+      method: "POST",
+      url: "/v1/plans",
+      headers: { "x-api-key": projectsRead },
+      payload: {},
+    });
+    expect(planWriteDenied.statusCode).toBe(403);
+    expect(planWriteDenied.json()).toMatchObject({ required_scope: "projects:write" });
+
+    const certifyDenied = await server.inject({
+      method: "POST",
+      url: "/v1/certify",
+      headers: { "x-api-key": projectsRead },
+      payload: {},
+    });
+    expect(certifyDenied.statusCode).toBe(403);
+    expect(certifyDenied.json()).toMatchObject({ required_scope: "evidence:read" });
+
+    const evaluateDenied = await server.inject({
+      method: "POST",
+      url: "/v1/evaluate",
+      headers: { "x-api-key": projectsRead },
+      payload: { subject_did: "did:example:1", policy_id: "policy", policy_version: "1" },
+    });
+    expect(evaluateDenied.statusCode).toBe(403);
+    expect(evaluateDenied.json()).toMatchObject({ required_scope: "evidence:read" });
+
+    const assetWriteDenied = await server.inject({
+      method: "POST",
+      url: "/v1/write/assets",
+      headers: { "x-api-key": projectsRead },
+      payload: {
+        cbomHash: `0x${"b".repeat(64)}`,
+        orgDid: `did:qtrust:org:${owner.organization.id}`,
+      },
+    });
+    expect(assetWriteDenied.statusCode).toBe(403);
+    expect(assetWriteDenied.json()).toMatchObject({ required_scope: "assets:write" });
+
+    const certifyAllowed = await server.inject({
+      method: "POST",
+      url: "/v1/certify",
+      headers: { "x-api-key": evidenceRead },
+      payload: {},
+    });
+    expect(certifyAllowed.statusCode).toBe(400);
+    expect(certifyAllowed.json()).toMatchObject({ code: "invalid_org" });
   });
 
   it("rejects expired keys and records lastUsedAt on successful use", async () => {
@@ -211,12 +327,12 @@ describe("QT-72 tenant API-key scopes, expiry and quotas", () => {
     expect(otherKey.statusCode).toBe(201);
   });
 
-  it("keeps legacy keys with default scopes and no expiry/lastUsedAt working", async () => {
+  it("keeps legacy records with explicit scopes and no expiry/lastUsedAt working", async () => {
     const owner = await onboard();
     const { record, plaintextKey } = tenantStore.createTenantApiKey({
       orgId: owner.organization.id,
       name: "legacy",
-      scopes: [],
+      scopes: ["scan:write", "projects:read"],
       createdBy: "legacy",
     });
     expect(record.scopes).toEqual(["scan:write", "projects:read"]);

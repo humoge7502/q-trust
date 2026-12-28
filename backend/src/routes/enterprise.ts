@@ -582,6 +582,12 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const body = request.body as { name: string; scopes?: string[]; expiresAt?: string };
       const allowedScopes = new Set<string>(TENANT_API_KEY_SCOPES);
       const requestedScopes = body.scopes ?? [...DEFAULT_TENANT_API_KEY_SCOPES];
+      if (requestedScopes.length === 0) {
+        return reply.code(400).send({
+          error: "At least one API key scope is required",
+          code: "invalid_scope",
+        });
+      }
       const invalidScopes = requestedScopes.filter((scope) => !allowedScopes.has(scope));
       if (invalidScopes.length > 0) {
         return reply.code(400).send({
