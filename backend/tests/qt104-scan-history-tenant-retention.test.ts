@@ -1,5 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import Fastify, { type FastifyInstance } from "fastify";
+import Ajv from "ajv";
+import { parse } from "yaml";
 import { createScanHistoryStore, scanHistoryStore } from "../src/services/scan-history-store.js";
 import { registerScannerRoutes } from "../src/routes/scanner.js";
 import { tenantStore } from "../src/services/tenant-store.js";
@@ -9,6 +12,17 @@ import { tenantStore } from "../src/services/tenant-store.js";
 // only names the QTRUST_API_KEYS entry in this file.
 const OPERATOR_KEY = ["qt104", "operator", "key"].join("-");
 process.env.QTRUST_API_KEYS = OPERATOR_KEY;
+
+const openapi = parse(
+  readFileSync(new URL("../openapi.yaml", import.meta.url), "utf8"),
+) as { components: { schemas: { StatsResponse: object } } };
+const validateStats = new Ajv({ allErrors: true, strict: false }).compile(
+  openapi.components.schemas.StatsResponse,
+);
+
+function expectStatsContract(body: unknown): void {
+  expect(validateStats(body), JSON.stringify(validateStats.errors ?? [])).toBe(true);
+}
 
 const entry = (hash: string, timestamp: string, count: number) => ({
   targetHash: hash,
@@ -58,7 +72,10 @@ describe("QT-104 scan-history tenant isolation and retention", () => {
     const body = res.json();
     expect(body.scope).toBe("deployment");
     expect(body.retainedScans).toBeGreaterThanOrEqual(1);
+    expect(body.totalScans).toBe(body.retainedScans);
+    expect(body.totalFindings).toBe(body.retainedFindings);
     expect(body.scanHistory.map((e: { targetHash: string }) => e.targetHash)).toContain("op-a");
+    expectStatsContract(body);
   });
 
   it("refuses an org-bound tenant key with 403 operator_only", async () => {
@@ -77,7 +94,7 @@ describe("QT-104 scan-history tenant isolation and retention", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it("labels the counters as a bounded rolling window, not lifetime totals", async () => {
+  it("keeps legacy total aliases while labelling the counters as a bounded rolling window", async () => {
     await scanHistoryStore.append(entry("win-a", "2026-10-04T10:00:00.000Z", 2));
     const res = await app.inject({
       method: "GET",
@@ -86,10 +103,11 @@ describe("QT-104 scan-history tenant isolation and retention", () => {
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body.totalScans).toBeUndefined();
-    expect(body.totalFindings).toBeUndefined();
+    expect(body.totalScans).toBe(body.retainedScans);
+    expect(body.totalFindings).toBe(body.retainedFindings);
     expect(body.retention).toMatchObject({ maxEntries: 10_000, rollingWindow: true });
     expect(typeof body.retention.oldestEntryAt).toBe("string");
+    expectStatsContract(body);
   });
 
   it("reports retention for the in-memory store, including the empty case", async () => {

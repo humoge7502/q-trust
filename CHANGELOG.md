@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Fixed — webhook blockchain event payloads (2026-12-27)
+
+- **QT-54:** decoded EVM webhook payloads now normalize nested `bigint` values
+  to exact base-10 strings at the indexer boundary, so `uint256` event fields
+  serialize without precision loss and reach subscribers. Webhook dispatch
+  failures are logged with the event type, id and block instead of being
+  swallowed (backend).
+
 ### Changed — frontend transformation, "Lattice" direction (2026-11-03)
 
 - **Design system v2:** night/quantum/display-role tokens in `globals.css`, page headers unified (mono eyebrow + display title + lede) across routes, GSAP/ScrollTrigger + Lenis motion system (story routes only, reduced-motion/automation guarded), WebGL1 lattice hero with CSS fallback, raw-palette token ratchet 752 → 102 (`scripts/lint_tokens.mjs`).
