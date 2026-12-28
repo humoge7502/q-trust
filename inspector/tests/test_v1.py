@@ -328,13 +328,16 @@ class TestCycloneDX:
         assert "version" in cdx
 
     def test_quantum_safe_field(self):
+        # ``quantumSafe`` is not a CycloneDX 1.7 field; the verdict ships as a
+        # namespaced property. See test_cyclonedx_conformance.py.
         result = self._make_scan_result()
         cdx = generate_cyclonedx(result)
         components = cdx.get("components", [])
         assert len(components) == 1
         comp = components[0]
-        assert "quantumSafe" in comp
-        assert isinstance(comp["quantumSafe"], bool)
+        props = {p["name"]: p["value"] for p in comp["properties"]}
+        assert "quantumSafe" not in comp
+        assert props["qtrust:quantumSafe"] in {"true", "false"}
 
     def test_pqc_component_is_quantum_safe(self):
         result = ScanResult(
@@ -347,18 +350,22 @@ class TestCycloneDX:
             ],
         )
         cdx = generate_cyclonedx(result)
-        assert cdx["components"][0]["quantumSafe"] is True
+        props = {p["name"]: p["value"] for p in cdx["components"][0]["properties"]}
+        assert props["qtrust:quantumSafe"] == "true"
 
     def test_rsa_component_not_quantum_safe(self):
         result = self._make_scan_result()
         cdx = generate_cyclonedx(result)
-        assert cdx["components"][0]["quantumSafe"] is False
+        props = {p["name"]: p["value"] for p in cdx["components"][0]["properties"]}
+        assert props["qtrust:quantumSafe"] == "false"
 
     def test_empty_findings(self):
         result = ScanResult(target="empty.com")
         cdx = generate_cyclonedx(result)
         assert cdx["components"] == []
-        assert cdx["metadata"]["componentCount"] == 0
+        # ``componentCount`` is not a CycloneDX metadata field.
+        assert "componentCount" not in cdx["metadata"]
+        assert cdx["metadata"]["component"]["name"] == "empty.com"
 
     def test_cyclonedx_json_serializable(self):
         result = self._make_scan_result()

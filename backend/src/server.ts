@@ -28,7 +28,7 @@ import { registerCertifyRoutes } from "./routes/certify.js";
 import { registerAssuranceRoutes } from "./routes/assurance.js";
 import { registerWebhookRoutes } from "./routes/webhooks.js";
 import { registerAuthRoutes } from "./routes/auth.js";
-import { gracefulShutdown, presentedKeyBucket, requireApiKey } from "./middleware/auth.js";
+import { gracefulShutdown, presentedKeyBucketForRateLimit, requireApiKey } from "./middleware/auth.js";
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerJsonBodyParser } from "./plugins/json-body-parser.js";
 import { registerMetrics } from "./plugins/metrics.js";
@@ -101,13 +101,13 @@ export function resolveTrustProxy(): boolean | number | string {
  * probe of random URLs is still counted somewhere rather than sharing one
  * global bucket with legitimate traffic.
  */
-export function rateLimitKey(request: FastifyRequest): string {
+export async function rateLimitKey(request: FastifyRequest): Promise<string> {
   const pattern = request.routeOptions?.url;
   const route =
     typeof pattern === "string" && pattern.length > 0
       ? pattern
       : (request.url.split("?")[0] ?? request.url);
-  return `${request.ip}:${route}:${presentedKeyBucket(request)}`;
+  return `${request.ip}:${route}:${await presentedKeyBucketForRateLimit(request)}`;
 }
 
 /**
