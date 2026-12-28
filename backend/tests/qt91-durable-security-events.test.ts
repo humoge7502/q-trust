@@ -1,6 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { createSecurityEventStore, securityEventFromAudit } from "../src/services/security-events.js";
+import {
+  createSecurityEventSink,
+  createSecurityEventStore,
+  securityEventFromAudit,
+  type SecurityEventStore,
+} from "../src/services/security-events.js";
 
 process.env.QTRUST_STANDALONE = "0";
 process.env.QTRUST_API_KEYS = "qt91-operator-key";
@@ -96,6 +101,87 @@ describe("QT-91 durable security event store (memory backend)", () => {
   });
 });
 
+describe("QT-91 bounded security event sink", () => {
+  it("bounds pending work, drops with telemetry when full, and drains accepted events", async () => {
+    const warnings: string[] = [];
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const appended: string[] = [];
+    let closed = false;
+    const fakeStore: SecurityEventStore = {
+      mode: "memory",
+      async append(record) {
+        appended.push(record.id);
+        await gate;
+      },
+      async list() {
+        return [];
+      },
+      async count() {
+        return 0;
+      },
+      async close() {
+        closed = true;
+      },
+    };
+    const sink = createSecurityEventSink(fakeStore, {
+      maxPending: 2,
+      closeTimeoutMs: 100,
+    });
+    try {
+      const record = (id: string) => ({ ...securityEventFromAudit(event())!, id });
+      expect(sink.submit(record("evt-1"))).toBe(true);
+      expect(sink.submit(record("evt-2"))).toBe(true);
+      expect(sink.submit(record("evt-3"))).toBe(true);
+      // One event is in flight and two are queued; the fourth is dropped.
+      expect(sink.submit(record("evt-4"))).toBe(false);
+      expect(sink.stats()).toMatchObject({ dropped: 1, pending: 3, written: 0 });
+      expect(warnings.join("\n")).toContain("dropped");
+
+      release();
+      await sink.close();
+      expect(sink.stats()).toMatchObject({ dropped: 1, pending: 0, written: 3, failed: 0 });
+      expect(appended).toEqual(["evt-1", "evt-2", "evt-3"]);
+      expect(closed).toBe(true);
+    } finally {
+      release();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("closes the store after draining accepted events", async () => {
+    const appended: string[] = [];
+    let closed = false;
+    const fakeStore: SecurityEventStore = {
+      mode: "memory",
+      async append(record) {
+        appended.push(record.id);
+      },
+      async list() {
+        return [];
+      },
+      async count() {
+        return 0;
+      },
+      async close() {
+        closed = true;
+      },
+    };
+    const sink = createSecurityEventSink(fakeStore);
+    sink.submit({ ...securityEventFromAudit(event())!, id: "evt-a" });
+    sink.submit({ ...securityEventFromAudit(event())!, id: "evt-b" });
+    await sink.close();
+    expect(appended).toEqual(["evt-a", "evt-b"]);
+    expect(closed).toBe(true);
+    expect(sink.stats().pending).toBe(0);
+  });
+});
+
 describe("QT-91 audit hook persists refusals end to end", () => {
   let app: FastifyInstance;
 
@@ -110,7 +196,9 @@ describe("QT-91 audit hook persists refusals end to end", () => {
   });
 
   it("stores a durable record when a credential is refused", async () => {
-    const { securityEventStore } = await import("../src/services/security-events.js");
+    const { securityEventStore, securityEventSink } = await import(
+      "../src/services/security-events.js"
+    );
     const before = await securityEventStore.count();
 
     // /v1/evaluate is API-key gated; a wrong credential is classified as
@@ -123,6 +211,9 @@ describe("QT-91 audit hook persists refusals end to end", () => {
     });
     expect([401, 403]).toContain(res.statusCode);
 
+    // The audit hook only enqueues; wait for the bounded sink to finish the
+    // asynchronous durable write before inspecting the store.
+    await securityEventSink.flush();
     const after = await securityEventStore.count();
     expect(after).toBeGreaterThan(before);
     const recent = await securityEventStore.list(1);

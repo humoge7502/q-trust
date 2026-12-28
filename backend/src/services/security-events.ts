@@ -11,6 +11,12 @@
  * database is configured (shared by every instance), otherwise a bounded
  * in-memory ring so local runs and tests still work.
  *
+ * Audit-hook writes go through a bounded asynchronous sink (submit() never
+ * awaits a database round trip), so a refusal flood or database outage cannot
+ * accumulate unbounded waiting work on the request path. The sink drops and
+ * reports events over its queue budget and drains/closes the Postgres pool
+ * during Fastify shutdown.
+ *
  * Invariant: only the fields on SecurityEventRecord are persisted. Credential
  * material and request bodies never reach this API.
  */
@@ -40,34 +46,81 @@ export interface SecurityEventRecord {
 
 export type SecurityEventStoreMode = "postgres" | "memory";
 
+export interface SecurityEventStoreOptions {
+  /** Durable row retention cap. Default: 10,000. */
+  maxEvents?: number;
+  /** Run deterministic retention after this many appends. Default: 100. */
+  pruneEvery?: number;
+}
+
 export interface SecurityEventStore {
   readonly mode: SecurityEventStoreMode;
   append(event: SecurityEventRecord): Promise<void>;
   /** Most recent events, newest last. */
   list(limit?: number): Promise<SecurityEventRecord[]>;
   count(): Promise<number>;
+  /** Drain outstanding work and release the store's database pool. */
+  close(): Promise<void>;
+}
+
+export interface SecurityEventSinkStats {
+  pending: number;
+  dropped: number;
+  written: number;
+  failed: number;
+}
+
+export interface SecurityEventSinkOptions {
+  /** Maximum queued (not yet in-flight) events. Default: 1,000. */
+  maxPending?: number;
+  /** Maximum shutdown wait while draining pending events. Default: 5,000 ms. */
+  closeTimeoutMs?: number;
+}
+
+export interface SecurityEventSink {
+  /** Enqueue an event without awaiting durable I/O. Returns false if dropped. */
+  submit(event: SecurityEventRecord): boolean;
+  stats(): SecurityEventSinkStats;
+  /** Wait until every accepted event has been processed. */
+  flush(): Promise<void>;
+  /** Drain within the close budget, then close the underlying store. */
+  close(): Promise<void>;
 }
 
 /** Keep in line with the tenant-store security-event cap. */
 const MAX_EVENTS = 10_000;
+const PRUNE_EVERY = 100;
 const TABLE = "security_events";
 /** Distinct advisory-lock key from the evidence/scan-history registries. */
 const SCHEMA_LOCK_KEY = 7_326_004;
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+const MAX_PENDING = 1_000;
+const CLOSE_TIMEOUT_MS = 5_000;
 
-function createMemoryStore(): SecurityEventStore {
+function positiveInteger(value: number | undefined, fallback: number, name: string): number {
+  const resolved = value ?? fallback;
+  if (!Number.isSafeInteger(resolved) || resolved <= 0) {
+    throw new Error(`invalid security event ${name}: must be a positive integer`);
+  }
+  return resolved;
+}
+
+function createMemoryStore(maxEvents = MAX_EVENTS): SecurityEventStore {
   const events: SecurityEventRecord[] = [];
   return {
     mode: "memory",
     async append(event) {
       events.push(event);
-      if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
+      if (events.length > maxEvents) events.splice(0, events.length - maxEvents);
     },
-    async list(limit = MAX_EVENTS) {
+    async list(limit = maxEvents) {
       return events.slice(-limit);
     },
     async count() {
       return events.length;
+    },
+    async close() {
+      // Process-local ring has no external resources.
     },
   };
 }
@@ -104,27 +157,47 @@ function rowToRecord(row: SecurityEventRow): SecurityEventRecord {
   };
 }
 
-function createPostgresStore(connectionString: string, table = TABLE): SecurityEventStore {
+function createPostgresStore(
+  connectionString: string,
+  table = TABLE,
+  options: SecurityEventStoreOptions = {},
+): SecurityEventStore {
   if (!IDENTIFIER.test(table)) {
     throw new Error(`invalid security event table name: ${table}`);
   }
-  const pool = new Pool({
-    connectionString,
-    max: 2,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 10_000,
-    keepAlive: true,
-  });
-  pool.on("error", (err) => {
-    console.error(`[pg] security event pool recycled an idle client: ${err.message}`);
-  });
+  const maxEvents = positiveInteger(options.maxEvents, MAX_EVENTS, "maxEvents");
+  const pruneEvery = positiveInteger(options.pruneEvery, PRUNE_EVERY, "pruneEvery");
+
+  function openPool() {
+    const created = new Pool({
+      connectionString,
+      max: 2,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+      query_timeout: 5_000,
+      keepAlive: true,
+    });
+    created.on("error", (err) => {
+      console.error(`[pg] security event pool recycled an idle client: ${err.message}`);
+    });
+    return created;
+  }
+
+  // The pool is created lazily and can be closed/reopened: Fastify shutdown
+  // closes it, while a subsequent process-lifetime use (tests, serverless warm
+  // reuse) gets a fresh pool rather than an already-ended one.
+  let pool: ReturnType<typeof openPool> | null = null;
+  function getPool(): ReturnType<typeof openPool> {
+    if (!pool) pool = openPool();
+    return pool;
+  }
 
   let schemaReady: Promise<void> | null = null;
   function ensureSchema(): Promise<void> {
     if (!schemaReady) {
       schemaReady = (async () => {
         // Concurrent cold starts would otherwise race the catalog insert.
-        const client = await pool.connect();
+        const client = await getPool().connect();
         try {
           await client.query("SELECT pg_advisory_lock($1)", [SCHEMA_LOCK_KEY]);
           await client.query(
@@ -162,10 +235,15 @@ function createPostgresStore(connectionString: string, table = TABLE): SecurityE
 
   let appendsSincePrune = 0;
   async function prune(): Promise<void> {
-    await pool.query(
+    // Deterministic row order: created_at with id as the tie-breaker. Keep the
+    // newest maxEvents rows and remove strictly older (created_at, id) tuples.
+    await getPool().query(
       `DELETE FROM ${table}
-       WHERE created_at <= (SELECT created_at FROM ${table} ORDER BY created_at DESC OFFSET $1 LIMIT 1)`,
-      [MAX_EVENTS],
+       WHERE (created_at, id) <= (
+         SELECT created_at, id FROM ${table}
+         ORDER BY created_at DESC, id DESC OFFSET $1 LIMIT 1
+       )`,
+      [maxEvents],
     );
   }
 
@@ -174,7 +252,7 @@ function createPostgresStore(connectionString: string, table = TABLE): SecurityE
     async append(event) {
       await ensureSchema();
       const createdAt = new Date(event.timestamp);
-      await pool.query(
+      await getPool().query(
         `INSERT INTO ${table} (id, category, severity, method, route, status, auth, key_fingerprint, org, ip, request_id, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
          ON CONFLICT (id) DO NOTHING`,
@@ -194,7 +272,7 @@ function createPostgresStore(connectionString: string, table = TABLE): SecurityE
         ],
       );
       appendsSincePrune += 1;
-      if (appendsSincePrune >= 100) {
+      if (appendsSincePrune >= pruneEvery) {
         appendsSincePrune = 0;
         await prune().catch((err) => {
           console.error(`[pg] security event prune failed: ${err.message}`);
@@ -203,7 +281,7 @@ function createPostgresStore(connectionString: string, table = TABLE): SecurityE
     },
     async list(limit = 200) {
       await ensureSchema();
-      const { rows } = await pool.query<SecurityEventRow>(
+      const { rows } = await getPool().query<SecurityEventRow>(
         `SELECT id, category, severity, method, route, status, auth, key_fingerprint, org, ip, request_id, created_at
          FROM ${table} ORDER BY created_at DESC, id DESC LIMIT $1`,
         [limit],
@@ -212,10 +290,16 @@ function createPostgresStore(connectionString: string, table = TABLE): SecurityE
     },
     async count() {
       await ensureSchema();
-      const { rows } = await pool.query<{ total: string }>(
+      const { rows } = await getPool().query<{ total: string }>(
         `SELECT COUNT(*)::text AS total FROM ${table}`,
       );
       return Number(rows[0]?.total ?? 0);
+    },
+    async close() {
+      const current = pool;
+      pool = null;
+      schemaReady = null;
+      if (current) await current.end();
     },
   };
 }
@@ -223,12 +307,142 @@ function createPostgresStore(connectionString: string, table = TABLE): SecurityE
 export function createSecurityEventStore(
   connectionString = PG_URL,
   table = TABLE,
+  options: SecurityEventStoreOptions = {},
 ): SecurityEventStore {
-  return connectionString ? createPostgresStore(connectionString, table) : createMemoryStore();
+  return connectionString
+    ? createPostgresStore(connectionString, table, options)
+    : createMemoryStore(positiveInteger(options.maxEvents, MAX_EVENTS, "maxEvents"));
 }
 
 /** Process-wide store used by the audit hook; Postgres when configured. */
 export const securityEventStore = createSecurityEventStore();
+
+function reportDropped(totalDropped: number, reason: string): void {
+  // First drop and every 100th thereafter: visible telemetry without turning a
+  // refusal flood into an unbounded log flood of its own.
+  if (totalDropped === 1 || totalDropped % 100 === 0) {
+    console.warn(`[security-events] ${reason}; total dropped=${totalDropped}`);
+  }
+}
+
+/**
+ * Bounded single-worker sink for audit-hook writes. The request path only
+ * enqueues; durable Postgres work happens asynchronously at most one event at
+ * a time with a fixed pending capacity.
+ */
+export function createSecurityEventSink(
+  store: SecurityEventStore,
+  options: SecurityEventSinkOptions = {},
+): SecurityEventSink {
+  const maxPending = positiveInteger(options.maxPending, MAX_PENDING, "maxPending");
+  const closeTimeoutMs = positiveInteger(options.closeTimeoutMs, CLOSE_TIMEOUT_MS, "closeTimeoutMs");
+  const queue: SecurityEventRecord[] = [];
+  let active = false;
+  let closing = false;
+  let dropped = 0;
+  let written = 0;
+  let failed = 0;
+  const idleWaiters: Array<() => void> = [];
+
+  function isIdle(): boolean {
+    return !active && queue.length === 0;
+  }
+
+  function settleIdle(): void {
+    while (idleWaiters.length > 0) idleWaiters.shift()?.();
+  }
+
+  function startWorker(): void {
+    if (active || closing) return;
+    active = true;
+    void (async () => {
+      try {
+        while (queue.length > 0) {
+          const next = queue.shift();
+          if (!next) break;
+          try {
+            await store.append(next);
+            written += 1;
+          } catch (err) {
+            failed += 1;
+            console.error(
+              `[security-events] durable write failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      } finally {
+        active = false;
+        if (queue.length > 0 && !closing) startWorker();
+        else if (isIdle()) settleIdle();
+      }
+    })();
+  }
+
+  function submit(event: SecurityEventRecord): boolean {
+    if (closing) {
+      dropped += 1;
+      reportDropped(dropped, "sink is shutting down");
+      return false;
+    }
+    if (queue.length >= maxPending) {
+      dropped += 1;
+      reportDropped(dropped, "pending queue full");
+      return false;
+    }
+    queue.push(event);
+    startWorker();
+    return true;
+  }
+
+  function waitForIdle(): Promise<void> {
+    if (isIdle()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      idleWaiters.push(resolve);
+    });
+  }
+
+  return {
+    submit,
+    stats() {
+      return { pending: queue.length + (active ? 1 : 0), dropped, written, failed };
+    },
+    async flush() {
+      await waitForIdle();
+    },
+    async close() {
+      if (closing) return;
+      closing = true;
+      let timer: NodeJS.Timeout | undefined;
+      let drained = false;
+      try {
+        drained = await Promise.race([
+          waitForIdle().then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), closeTimeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (!drained && queue.length > 0) {
+        const remaining = queue.length;
+        queue.splice(0, remaining);
+        dropped += remaining;
+        reportDropped(dropped, `shutdown drain timed out with ${remaining} pending event(s) dropped`);
+      }
+      try {
+        await store.close();
+      } finally {
+        closing = false;
+      }
+      if (isIdle()) settleIdle();
+      else if (!active && queue.length > 0) startWorker();
+    },
+  };
+}
+
+/** Process-wide bounded sink used by the audit hook. */
+export const securityEventSink = createSecurityEventSink(securityEventStore);
 
 /**
  * QT-91: build a durable record from an already-redacted audit event. Returns

@@ -32,6 +32,7 @@ import { gracefulShutdown, presentedKeyBucket, requireApiKey } from "./middlewar
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
+import { securityEventSink } from "./services/security-events.js";
 import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
 import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
@@ -228,6 +229,11 @@ export async function buildServer(): Promise<FastifyInstance> {
   server.addHook("onClose", async () => {
     try {
       await tenantStore.flush();
+    } catch {
+      // best-effort on shutdown
+    }
+    try {
+      await securityEventSink.close();
     } catch {
       // best-effort on shutdown
     }

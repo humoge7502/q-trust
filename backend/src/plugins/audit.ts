@@ -17,7 +17,7 @@
  * QTRUST_AUDIT_LOG=0 to turn it off.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { securityEventFromAudit, securityEventStore } from "../services/security-events.js";
+import { securityEventFromAudit, securityEventSink } from "../services/security-events.js";
 
 export interface AuditEvent {
   audit: true;
@@ -80,12 +80,9 @@ export function registerAuditLog(app: FastifyInstance): void {
     // QT-91: a refused credential or a denied request also gets a durable
     // record, so the signal survives log rotation. Routine traffic stays in
     // the log stream only. The write is best-effort: a storage failure must
-    // never fail or delay the response that has already been sent.
+    // never fail or delay the response that has already been sent. The sink
+    // enqueues into a bounded queue and drops with telemetry when it is full.
     const durable = securityEventFromAudit(event);
-    if (durable) {
-      await securityEventStore.append(durable).catch((err: unknown) => {
-        request.log.warn({ err, requestId: event.requestId }, "security event persist failed");
-      });
-    }
+    if (durable) securityEventSink.submit(durable);
   });
 }
