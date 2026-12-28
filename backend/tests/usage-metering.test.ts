@@ -19,6 +19,8 @@ let registerScannerRoutes: typeof import("../src/routes/scanner.js").registerSca
 let registerDependencyRoutes: typeof import("../src/routes/dependencies.js").registerDependencyRoutes;
 let registerAiMigrationRoutes: typeof import("../src/routes/ai-migration.js").registerAiMigrationRoutes;
 let registerBillingRoutes: typeof import("../src/routes/billing.js").registerBillingRoutes;
+let registerAssuranceRoutes: typeof import("../src/routes/assurance.js").registerAssuranceRoutes;
+let registerGPURoutes: typeof import("../src/services/gpu-service.js").registerGPURoutes;
 let onboardEnterpriseCustomer: typeof import("../src/services/billing.js").onboardEnterpriseCustomer;
 let tenantStore: typeof import("../src/services/tenant-store.js").tenantStore;
 
@@ -28,6 +30,8 @@ beforeAll(async () => {
   ({ registerDependencyRoutes } = await import("../src/routes/dependencies.js"));
   ({ registerAiMigrationRoutes } = await import("../src/routes/ai-migration.js"));
   ({ registerBillingRoutes } = await import("../src/routes/billing.js"));
+  ({ registerAssuranceRoutes } = await import("../src/routes/assurance.js"));
+  ({ registerGPURoutes } = await import("../src/services/gpu-service.js"));
   ({ onboardEnterpriseCustomer } = await import("../src/services/billing.js"));
   ({ tenantStore } = await import("../src/services/tenant-store.js"));
 });
@@ -54,6 +58,8 @@ describe("D-05 usage metering", () => {
     await app.register(registerDependencyRoutes);
     await app.register(registerAiMigrationRoutes);
     await app.register(registerBillingRoutes);
+    await app.register(registerAssuranceRoutes);
+    await app.register(registerGPURoutes);
     await app.ready();
   });
 
@@ -137,6 +143,39 @@ describe("D-05 usage metering", () => {
     expect(dependencies.statusCode).toBe(402);
     expect(dependencies.json()).toMatchObject({ code: "quota_exceeded" });
     expect(tenantStore.getMonthlyUsage(org.id).ai_queries).toBe(50);
+  });
+
+  it("meters GPU compute and assurance report routes for tenant keys", async () => {
+    const org = tenantStore.createOrganization("Metered Compute");
+    const key = mintKey(org.id);
+    tenantStore.recordUsage(org.id, "scans", 25);
+    tenantStore.recordUsage(org.id, "reports", 5);
+
+    const gpu = await app.inject({
+      method: "POST",
+      url: "/v1/gpu/anomaly/score",
+      headers: { "x-api-key": key },
+      payload: { cbom: { assets: [] } },
+    });
+    expect(gpu.statusCode).toBe(402);
+    expect(gpu.json()).toMatchObject({
+      code: "quota_exceeded",
+      quota: { resource: "scans", used: 25, limit: 25 },
+    });
+
+    const assurance = await app.inject({
+      method: "POST",
+      url: "/v1/assurance/report",
+      headers: { "x-api-key": key },
+      payload: { findings: [] },
+    });
+    expect(assurance.statusCode).toBe(402);
+    expect(assurance.json()).toMatchObject({
+      code: "quota_exceeded",
+      quota: { resource: "reports", used: 5, limit: 5 },
+    });
+    expect(tenantStore.getMonthlyUsage(org.id).scans).toBe(25);
+    expect(tenantStore.getMonthlyUsage(org.id).reports).toBe(5);
   });
 
   it("meters enterprise reports for JWT callers exactly once per request", async () => {
