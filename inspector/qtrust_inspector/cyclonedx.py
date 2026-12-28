@@ -108,13 +108,14 @@ class _AlgorithmSpec:
 #: Only literals from the schema's ``primitive`` enum appear here.
 _SPECS: dict[str, _AlgorithmSpec] = {
     # Asymmetric — broken by Shor, hence NIST level 0. CycloneDX has no bare
-    # "RSA"/"DH" family; it splits them by primitive and scheme, so the family
-    # literal must name the scheme that the primitive actually implies.
-    "rsa": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, padding="pkcs1v15"),
-    "rsa-1024": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, 80, padding="pkcs1v15"),
-    "rsa-2048": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, 112, padding="pkcs1v15"),
-    "rsa-3072": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, 128, padding="pkcs1v15"),
-    "rsa-4096": _AlgorithmSpec("pke", "RSAES-PKCS1", NIST_LEVEL_BROKEN, 152, padding="pkcs1v15"),
+    # "RSA" family. A finding that says only "RSA" (or "RSA-2048") does not
+    # establish whether the key is used for signing or encryption, nor its
+    # padding scheme. Leave both unstated rather than inventing RSAES-PKCS1.
+    "rsa": _AlgorithmSpec("unknown", None, NIST_LEVEL_BROKEN),
+    "rsa-1024": _AlgorithmSpec("unknown", None, NIST_LEVEL_BROKEN, 80),
+    "rsa-2048": _AlgorithmSpec("unknown", None, NIST_LEVEL_BROKEN, 112),
+    "rsa-3072": _AlgorithmSpec("unknown", None, NIST_LEVEL_BROKEN, 128),
+    "rsa-4096": _AlgorithmSpec("unknown", None, NIST_LEVEL_BROKEN, 152),
     "ecdsa": _AlgorithmSpec("signature", "ECDSA", NIST_LEVEL_BROKEN),
     "ecdsa-p256": _AlgorithmSpec("signature", "ECDSA", NIST_LEVEL_BROKEN, 128),
     "ecdsa-p384": _AlgorithmSpec("signature", "ECDSA", NIST_LEVEL_BROKEN, 192),
@@ -142,18 +143,23 @@ _SPECS: dict[str, _AlgorithmSpec] = {
     "sphincs+": _AlgorithmSpec("signature", "SLH-DSA", 1),
     # Symmetric — classically strong, Grover-reduced.
     "aes": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES128),
-    "aes-128": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES128, 128, mode="gcm"),
-    "aes-192": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES192, 192, mode="gcm"),
-    "aes-256": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES256, 256, mode="gcm"),
+    # A key length does not imply a mode of operation. A concrete mode is added
+    # by _lookup_spec only when the observed identifier names one (for example
+    # "AES-256-CBC" or "AES-256-GCM").
+    "aes-128": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES128, 128),
+    "aes-192": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES192, 192),
+    "aes-256": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES256, 256),
     "aes-gcm": _AlgorithmSpec("ae", "AES", NIST_LEVEL_AES128, 128, mode="gcm"),
     "aes-cbc": _AlgorithmSpec("block-cipher", "AES", NIST_LEVEL_AES128, 128, mode="cbc"),
     "chacha20": _AlgorithmSpec("stream-cipher", "ChaCha20", NIST_LEVEL_AES256, 256),
-    "chacha20-poly1305": _AlgorithmSpec("ae", "ChaCha20", NIST_LEVEL_AES256, 256, mode="gcm"),
-    "3des": _AlgorithmSpec("block-cipher", "3DES", 0, 112, mode="cbc"),
-    "des": _AlgorithmSpec("block-cipher", "DES", 0, 56, mode="cbc"),
+    # ChaCha20-Poly1305 is an AEAD construction, not AES-GCM; CycloneDX's
+    # block-cipher mode enum has no equivalent mode literal, so omit it.
+    "chacha20-poly1305": _AlgorithmSpec("ae", "ChaCha20", NIST_LEVEL_AES256, 256),
+    "3des": _AlgorithmSpec("block-cipher", "3DES", 0, 112),
+    "des": _AlgorithmSpec("block-cipher", "DES", 0, 56),
     "rc4": _AlgorithmSpec("stream-cipher", "RC4", 0, 40),
-    "blowfish": _AlgorithmSpec("block-cipher", "Blowfish", 0, 64, mode="cbc"),
-    "idea": _AlgorithmSpec("block-cipher", "IDEA", 0, 128, mode="cbc"),
+    "blowfish": _AlgorithmSpec("block-cipher", "Blowfish", 0, 64),
+    "idea": _AlgorithmSpec("block-cipher", "IDEA", 0, 128),
     "sha-1": _AlgorithmSpec("hash", "SHA-1", 0, 63),
     "sha1": _AlgorithmSpec("hash", "SHA-1", 0, 63),
     "sha-256": _AlgorithmSpec("hash", "SHA-2", NIST_LEVEL_SHA256, 128),
@@ -174,6 +180,10 @@ _SPECS: dict[str, _AlgorithmSpec] = {
 
 _DEFAULT_SPEC = _AlgorithmSpec("unknown", None, 0)
 
+#: CycloneDX 1.7 ``algorithmProperties.mode`` literals that can be observed in
+#: an algorithm identifier such as ``AES-256-CBC`` or ``AES-128-GCM``.
+_MODE_TOKENS = frozenset({"cbc", "ecb", "ccm", "gcm", "cfb", "ofb", "ctr"})
+
 
 def _normalize(algorithm: str | None) -> str:
     """Lower-case and strip separators so lookups are tolerant of spelling."""
@@ -192,14 +202,38 @@ def _lookup_spec(algorithm: str | None) -> _AlgorithmSpec:
     name = _normalize(algorithm)
     if not name:
         return _DEFAULT_SPEC
-    if name in _SPECS:
-        return _SPECS[name]
     parts = name.split("-")
-    for end in range(len(parts), 0, -1):
-        candidate = "-".join(parts[:end])
-        if candidate in _SPECS:
-            return _SPECS[candidate]
-    return _DEFAULT_SPEC
+    if name in _SPECS:
+        spec = _SPECS[name]
+    else:
+        spec = None
+        for end in range(len(parts), 0, -1):
+            candidate = "-".join(parts[:end])
+            if candidate in _SPECS:
+                spec = _SPECS[candidate]
+                break
+        if spec is None:
+            return _DEFAULT_SPEC
+
+    # A mode is reported only when the observed identifier itself names one.
+    # This keeps bare "AES-256" a block cipher while "AES-256-CBC" and
+    # "AES-256-GCM" carry the mode the finding actually established.
+    observed_mode = next((part for part in parts if part in _MODE_TOKENS), None)
+    if observed_mode and spec.mode is None:
+        primitive = (
+            "ae"
+            if observed_mode in {"gcm", "ccm"} and spec.primitive == "block-cipher"
+            else spec.primitive
+        )
+        spec = _AlgorithmSpec(
+            primitive,
+            spec.family,
+            spec.nist_level,
+            spec.classical_bits,
+            mode=observed_mode,
+            padding=spec.padding,
+        )
+    return spec
 
 
 def _is_quantum_safe(algorithm: str | None) -> bool:
@@ -227,6 +261,10 @@ def _finding_to_component(
         component["properties"].append(
             {"name": "qtrust:criticality", "value": finding.criticality}
         )
+        if finding.algorithm:
+            component["properties"].append(
+                {"name": "qtrust:algorithm", "value": finding.algorithm}
+            )
         return component
 
     algorithm_properties: dict[str, Any] = {
@@ -299,6 +337,14 @@ def _finding_to_component(
     component["properties"].append(
         {"name": "qtrust:criticality", "value": finding.criticality}
     )
+    # The schema's closed algorithmFamily enum cannot represent every observed
+    # identifier (generic "RSA", vendor names, unknown ciphers). Preserve the
+    # exact identifier as a namespaced property so consumers and the passport
+    # importer do not have to guess a family from parameter metadata.
+    if finding.algorithm:
+        component["properties"].append(
+            {"name": "qtrust:algorithm", "value": finding.algorithm}
+        )
     # The quantum verdict and expiry state are Q-Trust extensions. They live
     # in namespaced properties because the schema has no slot for them.
     component["properties"].append(

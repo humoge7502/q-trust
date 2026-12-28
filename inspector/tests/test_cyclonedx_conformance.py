@@ -27,6 +27,7 @@ from referencing.jsonschema import DRAFT7
 
 from qtrust_inspector.cyclonedx import generate_cyclonedx, save_cyclonedx
 from qtrust_inspector.models import AssetFinding, ScanResult
+from qtrust_inspector.passport import findings_from_cbom
 
 SCHEMA_DIR = Path(__file__).parent / "schemas"
 BOM_SCHEMA_PATH = SCHEMA_DIR / "bom-1.7.schema.json"
@@ -214,6 +215,118 @@ class TestNoLegacyVocabulary:
         crypto = bom["components"][0]["cryptoProperties"]
         assert "certificates" not in crypto
         assert "certificateProperties" in crypto
+
+
+class TestObservedAlgorithmProperties:
+    """The emitter must not turn an observation into a stronger claim."""
+
+    @staticmethod
+    def _component(algorithm: str, key_size: int | None = None) -> dict:
+        finding = AssetFinding(
+            asset_type="algorithm",
+            host="h",
+            algorithm=algorithm,
+            key_size=key_size,
+        )
+        return generate_cyclonedx(
+            ScanResult(target="example.com", findings=[finding])
+        )["components"][0]
+
+    @staticmethod
+    def _properties(component: dict) -> dict[str, str]:
+        return {p["name"]: p["value"] for p in component["properties"]}
+
+    @pytest.mark.parametrize("algorithm", ["RSA", "RSA-2048", "RSA-4096"])
+    def test_rsa_without_a_scheme_does_not_claim_scheme_or_padding(self, algorithm):
+        component = self._component(algorithm, 2048 if algorithm != "RSA" else None)
+        algo = component["cryptoProperties"]["algorithmProperties"]
+        assert algo["primitive"] == "unknown"
+        assert "algorithmFamily" not in algo
+        assert "padding" not in algo
+        assert self._properties(component)["qtrust:algorithm"] == algorithm
+
+    @pytest.mark.parametrize("algorithm", ["AES", "AES-128", "AES-192", "AES-256"])
+    def test_bare_aes_does_not_claim_a_mode(self, algorithm):
+        component = self._component(algorithm)
+        algo = component["cryptoProperties"]["algorithmProperties"]
+        assert algo["algorithmFamily"] == "AES"
+        assert "mode" not in algo
+        assert self._properties(component)["qtrust:algorithm"] == algorithm
+
+    @pytest.mark.parametrize(
+        ("algorithm", "primitive", "mode"),
+        [
+            ("AES-128-CBC", "block-cipher", "cbc"),
+            ("AES-256-CBC", "block-cipher", "cbc"),
+            ("AES-256-GCM", "ae", "gcm"),
+            ("AES-128-GCM", "ae", "gcm"),
+            ("AES-256-CTR", "block-cipher", "ctr"),
+        ],
+    )
+    def test_explicit_aes_mode_is_reported(self, algorithm, primitive, mode):
+        component = self._component(algorithm, 256)
+        algo = component["cryptoProperties"]["algorithmProperties"]
+        assert algo["primitive"] == primitive
+        assert algo["mode"] == mode
+        assert self._properties(component)["qtrust:algorithm"] == algorithm
+
+    def test_chacha20_poly1305_is_ae_not_gcm(self):
+        component = self._component("ChaCha20-Poly1305", 256)
+        algo = component["cryptoProperties"]["algorithmProperties"]
+        assert algo["primitive"] == "ae"
+        assert algo["algorithmFamily"] == "ChaCha20"
+        assert "mode" not in algo
+        assert self._properties(component)["qtrust:algorithm"] == "ChaCha20-Poly1305"
+
+    def test_unknown_algorithm_identifier_is_preserved(self):
+        algorithm = "Totally-Unknown-Cipher"
+        component = self._component(algorithm)
+        algo = component["cryptoProperties"]["algorithmProperties"]
+        assert algo["primitive"] == "unknown"
+        assert "algorithmFamily" not in algo
+        assert self._properties(component)["qtrust:algorithm"] == algorithm
+
+
+class TestPassportSemanticRoundTrip:
+    """Schema-valid emission must also survive re-import without corruption."""
+
+    @pytest.mark.parametrize(
+        ("algorithm", "key_size", "expected_mode", "expected_classical"),
+        [
+            ("RSA", None, None, None),
+            ("RSA-2048", 2048, None, 112),
+            ("AES-256", 256, None, 256),
+            ("AES-256-CBC", 256, "cbc", 256),
+            ("AES-256-GCM", 256, "gcm", 256),
+            ("AES-128-GCM", 128, "gcm", 128),
+            ("ChaCha20-Poly1305", 256, None, 256),
+            ("Totally-Unknown-Cipher", None, None, None),
+        ],
+    )
+    def test_roundtrip_preserves_identifier_and_key_size(
+        self, validator, algorithm, key_size, expected_mode, expected_classical
+    ):
+        finding = AssetFinding(
+            asset_type="algorithm",
+            host="h",
+            algorithm=algorithm,
+            key_size=key_size,
+        )
+        bom = generate_cyclonedx(
+            ScanResult(target="example.com", findings=[finding])
+        )
+        assert _errors(validator, bom) == []
+
+        algorithm_properties = bom["components"][0]["cryptoProperties"][
+            "algorithmProperties"
+        ]
+        assert algorithm_properties.get("mode") == expected_mode
+
+        restored = findings_from_cbom(json.loads(json.dumps(bom)))
+        assert len(restored) == 1
+        assert restored[0].algorithm == algorithm
+        assert restored[0].key_size == key_size
+        assert restored[0].classical_security_level == expected_classical
 
 
 class TestSemantics:

@@ -556,13 +556,20 @@ def _from_cyclonedx(component: dict[str, Any]) -> AssetFinding:
     not_after = cert_props.get("notValidAfter") or cert_props.get("notAfter")
     host = subject or material.get("id") or str(component.get("name") or "unknown")
 
-    # Algorithm name: the spec identifies an algorithm by ``algorithmFamily``
-    # plus ``parameterSetIdentifier``; the legacy shape used ``name``.
-    family = algo.get("algorithmFamily") or algo.get("name") or algo.get("scheme")
     parameter_set = algo.get("parameterSetIdentifier")
-    algorithm = family
-    if family and parameter_set:
-        algorithm = f"{family}-{parameter_set}"
+    # The exact identifier observed by the scanner is carried in a namespaced
+    # property because the schema's closed algorithmFamily enum cannot express
+    # generic ("RSA") or unknown names. Prefer it so a CBOM round-trip cannot
+    # rewrite the finding into a different family. Fall back to the family and
+    # parameter set for CBOMs produced by other tools or older Q-Trust builds.
+    declared_algorithm = props.get("qtrust:algorithm")
+    if declared_algorithm:
+        algorithm = declared_algorithm
+    else:
+        family = algo.get("algorithmFamily") or algo.get("name") or algo.get("scheme")
+        algorithm = family
+        if family and parameter_set:
+            algorithm = f"{family}-{parameter_set}"
 
     # ``quantumSafe`` is not a spec field; the verdict lives in the namespaced
     # property. Fall back to the legacy location for older CBOMs.
