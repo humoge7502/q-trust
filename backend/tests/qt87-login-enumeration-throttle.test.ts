@@ -6,6 +6,7 @@ import {
   loginThrottleEntryCount,
   loginThrottleState,
   MAX_IN_FLIGHT_LOGIN_ATTEMPTS,
+  MAX_TRACKED_LOGIN_ACCOUNTS,
   recordLoginFailure,
   resetLoginThrottleForTests,
 } from "../src/services/login-throttle.js";
@@ -181,6 +182,39 @@ describe("QT-87 login enumeration and per-account throttling", () => {
     for (let i = 0; i < 10_050; i++) {
       recordLoginFailure(`user-${i}@bound.example`, 1_000_000);
     }
-    expect(loginThrottleEntryCount()).toBeLessThanOrEqual(10_000);
+    expect(loginThrottleEntryCount()).toBeLessThanOrEqual(MAX_TRACKED_LOGIN_ACCOUNTS);
+  });
+
+  it("rejects new accounts when every tracked entry has an in-flight verification", () => {
+    resetLoginThrottleForTests();
+    const now = 1_000_000;
+    const tokens: Array<{ email: string; token: number }> = [];
+    for (let i = 0; i < MAX_TRACKED_LOGIN_ACCOUNTS; i++) {
+      const email = `active-${i}@capacity.example`;
+      const attempt = beginLoginAttempt(email, now);
+      expect(attempt.admitted).toBe(true);
+      tokens.push({ email, token: attempt.token });
+    }
+    expect(loginThrottleEntryCount()).toBe(MAX_TRACKED_LOGIN_ACCOUNTS);
+
+    const overflow = beginLoginAttempt("overflow@capacity.example", now);
+    expect(overflow.admitted).toBe(false);
+    expect(overflow.token).toBe(0);
+    expect(overflow.retryAfterSeconds).toBeGreaterThan(0);
+    expect(loginThrottleEntryCount()).toBe(MAX_TRACKED_LOGIN_ACCOUNTS);
+
+    // Existing accounts stay bounded by the per-account in-flight limit and
+    // never grow the map while the global capacity is full.
+    const existing = beginLoginAttempt(tokens[0].email, now);
+    expect(existing.admitted).toBe(true);
+    expect(loginThrottleEntryCount()).toBe(MAX_TRACKED_LOGIN_ACCOUNTS);
+    finishLoginAttempt(tokens[0].email, existing.token);
+    finishLoginAttempt(tokens[0].email, tokens[0].token);
+    expect(loginThrottleEntryCount()).toBe(MAX_TRACKED_LOGIN_ACCOUNTS - 1);
+
+    const admittedAfterRelease = beginLoginAttempt("overflow@capacity.example", now);
+    expect(admittedAfterRelease.admitted).toBe(true);
+    expect(loginThrottleEntryCount()).toBe(MAX_TRACKED_LOGIN_ACCOUNTS);
+    finishLoginAttempt("overflow@capacity.example", admittedAfterRelease.token);
   });
 });

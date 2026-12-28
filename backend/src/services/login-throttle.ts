@@ -19,7 +19,10 @@
  * front of it. Multi-replica deployments do not share this map: each replica
  * enforces its own per-account counter, so a cluster-wide account lockout would
  * require a shared store such as Redis or Postgres. The map is bounded so a
- * flood of distinct emails cannot grow process memory without limit.
+ * flood of distinct emails cannot grow process memory without limit. At map
+ * saturation, if every tracked account has an in-flight verification, new
+ * accounts are rejected until an entry is released; existing accounts may
+ * continue while their own in-flight slots remain below the per-account cap.
  */
 
 interface FailureEntry {
@@ -37,7 +40,8 @@ const BASE_LOCKOUT_MS = 60_000;
 const MAX_LOCKOUT_MS = 15 * 60_000;
 /** Upper bound on concurrent password verifications for one account. */
 export const MAX_IN_FLIGHT_LOGIN_ATTEMPTS = 4;
-const MAX_ENTRIES = 10_000;
+/** Upper bound on the number of tracked accounts (including in-flight ones). */
+export const MAX_TRACKED_LOGIN_ACCOUNTS = 10_000;
 
 const failuresByEmail = new Map<string, FailureEntry>();
 let nextToken = 1;
@@ -65,16 +69,21 @@ function removeIfIdle(key: string, entry: FailureEntry): void {
   }
 }
 
-function evictOldest(): void {
-  if (failuresByEmail.size < MAX_ENTRIES) return;
+function makeRoomForEntry(): boolean {
+  if (failuresByEmail.size < MAX_TRACKED_LOGIN_ACCOUNTS) return true;
   for (const [key, entry] of failuresByEmail) {
     // Never evict an entry while an async verification may still account for
     // its outcome; those entries are transient and bounded by live requests.
     if (entry.inFlightTokens.size === 0) {
       failuresByEmail.delete(key);
-      return;
+      return true;
     }
   }
+  return false;
+}
+
+function newEntry(): FailureEntry {
+  return { failures: 0, firstFailureAt: 0, lockedUntil: 0, inFlightTokens: new Set() };
 }
 
 /** QT-87: check whether this account (known or unknown) is locked out. */
@@ -110,8 +119,12 @@ export function beginLoginAttempt(email: string, now = Date.now()): LoginAttempt
 
   let entry = failuresByEmail.get(key);
   if (!entry) {
-    evictOldest();
-    entry = { failures: 0, firstFailureAt: 0, lockedUntil: 0, inFlightTokens: new Set() };
+    // At capacity with every entry in-flight, do not allocate another map
+    // entry or start another KDF: reject until a slot is released.
+    if (!makeRoomForEntry()) {
+      return { admitted: false, token: 0, retryAfterSeconds: 1 };
+    }
+    entry = newEntry();
   }
   if (entry.inFlightTokens.size >= MAX_IN_FLIGHT_LOGIN_ATTEMPTS) {
     return { admitted: false, token: 0, retryAfterSeconds: 1 };
@@ -144,8 +157,12 @@ export function recordLoginFailure(email: string, now = Date.now()): LoginThrott
   const key = loginKey(email);
   let entry = failuresByEmail.get(key);
   if (!entry) {
-    evictOldest();
-    entry = { failures: 0, firstFailureAt: 0, lockedUntil: 0, inFlightTokens: new Set() };
+    if (!makeRoomForEntry()) {
+      // The route only records failures for an admitted attempt, which owns a
+      // map entry. Keep this direct-call path bounded as well.
+      return { throttled: true, retryAfterSeconds: 1 };
+    }
+    entry = newEntry();
   }
   if (entry.failures > 0 && now - entry.firstFailureAt > WINDOW_MS) {
     entry.failures = 0;
