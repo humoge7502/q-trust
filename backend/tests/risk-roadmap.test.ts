@@ -83,6 +83,45 @@ describe("POST /v1/roadmap/generate", () => {
     expect(phased).toBe(body.summary.totalFindings);
     await app.close();
   });
+
+  it("awards empty phases zero days and zero cost (QT-109)", async () => {
+    const app = await scannerApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/roadmap/generate",
+      payload: { findings: [] },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.phases).toHaveLength(4);
+    for (const phase of body.phases) {
+      expect(phase.estimatedDays).toBe(0);
+      expect(phase.findings).toHaveLength(0);
+    }
+    expect(body.summary.totalDays).toBe(0);
+    expect(body.summary.totalCost).toBe(0);
+    await app.close();
+  });
+
+  it("charges only non-empty phases toward days and cost (QT-109)", async () => {
+    const app = await scannerApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/roadmap/generate",
+      payload: { findings: [{ algorithm: "ML-KEM-768" }] },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    for (const phase of body.phases) {
+      if (phase.priority === "LOW") {
+        expect(phase.estimatedDays).toBeGreaterThan(0);
+      } else {
+        expect(phase.estimatedDays).toBe(0);
+      }
+    }
+    expect(body.summary.totalDays).toBeGreaterThan(0);
+    await app.close();
+  });
 });
 
 describe("GET /v1/plans/:did (R1 retired route)", () => {
