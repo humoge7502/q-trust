@@ -205,25 +205,23 @@ export async function buildServer(): Promise<FastifyInstance> {
       } else {
         server.log.warn({ err }, "TenantStore flush failed (state not yet durable)");
       }
-      // QT-47: a rejected flush means the write this request just acknowledged
-      // is NOT durable. Returning the handler's 2xx would tell the client that
-      // a signup, key creation or role change succeeded while it exists only in
-      // this process's memory, and a restart or a second replica would lose it.
-      // Fail the request instead, but only when the handler was reporting
-      // success: a 4xx/5xx already tells the client nothing was accepted, and
-      // replacing it would mask the real error.
+      // QT-47: a rejected flush means the resulting state could not be
+      // confirmed durable. The handler already changed in-memory state and a
+      // later request can flush it, so this outcome is ambiguous: do not tell
+      // the client to retry blindly, since that can duplicate the effect. Only
+      // replace a successful mutation response; preserve reads and
+      // pre-existing errors.
       const status = reply.statusCode;
       const acknowledgedWrite =
         request.method !== "GET" && request.method !== "HEAD" && status >= 200 && status < 300;
       if (acknowledgedWrite) {
-        return reply
-          .code(503)
-          .type("application/json; charset=utf-8")
-          .send({
-            error: "state_not_durable",
-            message:
-              "The change could not be persisted and was not acknowledged. Retry the request.",
-          });
+        const body = JSON.stringify({
+          error: "state_not_durable",
+          message:
+            "The request was processed, but the outcome is ambiguous: the resulting state could not be confirmed durable. Verify the resource before retrying; do not retry automatically.",
+        });
+        reply.code(503).type("application/json; charset=utf-8");
+        return body;
       }
     }
     return payload;
