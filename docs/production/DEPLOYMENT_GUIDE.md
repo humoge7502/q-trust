@@ -41,6 +41,14 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
 
+When chain contracts are configured, `GET /ready` also requires at least one
+replica to hold a live indexer leader lease. Followers retry automatically and
+take over after `QTRUST_INDEXER_LEASE_TTL_MS` (default 15000 ms); tune with
+`QTRUST_INDEXER_HEARTBEAT_MS` (default 5000 ms) and
+`QTRUST_INDEXER_FOLLOWER_RETRY_MS` (default 2000 ms). Write transactions are
+fenced to the current lease epoch, so a disconnected or paused former leader
+cannot race the new leader.
+
 ## 4. Database Migrations & Backup / Restore
 
 ### Applying Migrations (Idempotent Order)
