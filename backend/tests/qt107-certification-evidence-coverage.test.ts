@@ -140,4 +140,74 @@ describe("QT-107 certification evidence coverage", () => {
     expect(result.checked.merkle).toBe(false);
     expect(result.reasons.join(" ")).toContain("evidence coverage metadata is inconsistent for asset");
   });
+
+  it.each([
+    ["NaN", Number.NaN],
+    ["fractional", 1.5],
+    ["underreported", 0],
+    ["negative", -1],
+    ["unsafe", Number.MAX_SAFE_INTEGER + 1],
+  ])("refuses to sign an evidence source with a %s total", async (_label, total) => {
+    const deps = makeDeps({
+      assets: async () => ({ items: [ASSET], total, offset: 0, limit: 200 }),
+    });
+    await expect(issueCertification({ org: ORG, now: NOW }, deps)).rejects.toThrow(
+      /inconsistent asset counts/,
+    );
+  });
+
+  it("validates every evidence stream's page total", async () => {
+    for (const field of ["assets", "migrations", "attestations"] as const) {
+      const deps = makeDeps({
+        [field]: async () => ({
+          items: field === "assets" ? [ASSET] : field === "migrations" ? [MIGRATION] : [ATTESTATION],
+          total: 0.5,
+          offset: 0,
+          limit: 200,
+        }),
+      });
+      await expect(issueCertification({ org: ORG, now: NOW }, deps)).rejects.toThrow(
+        /inconsistent .* counts/,
+      );
+    }
+  });
+
+  it.each([
+    ["fractional", 1.5],
+    ["underreported", 0],
+    ["negative", -1],
+    ["unsafe", Number.MAX_SAFE_INTEGER + 1],
+    ["NaN", Number.NaN],
+  ])("rejects a verified bundle with a %s coverage total", async (_label, total) => {
+    const bundle = await issueCertification({ org: ORG, now: NOW }, makeDeps());
+    const tampered = JSON.parse(JSON.stringify(bundle)) as typeof bundle;
+    tampered.claims.evidence_coverage!.assets.total = total;
+    const result = await verifyCertificationBundle(tampered, { now: NOW });
+    expect(result.valid).toBe(false);
+    expect(result.checked.merkle).toBe(false);
+    expect(result.reasons).toContain("evidence coverage metadata is inconsistent for asset");
+  });
+
+  it("requires complete to be true only for exact equality of counts", async () => {
+    const deps = makeDeps({
+      assets: async () => ({ items: [ASSET], total: 2, offset: 0, limit: 1 }),
+    });
+    const bundle = await issueCertification({ org: ORG, now: NOW, evidence_limit: 1 }, deps);
+    const revokedClaim = JSON.parse(JSON.stringify(bundle)) as typeof bundle;
+    revokedClaim.claims.evidence_coverage!.assets.complete = true;
+    const tamperedComplete = await verifyCertificationBundle(revokedClaim, { now: NOW });
+    expect(tamperedComplete.checked.merkle).toBe(false);
+    expect(tamperedComplete.reasons).toContain(
+      "evidence coverage metadata is inconsistent for asset",
+    );
+
+    const full = await issueCertification({ org: ORG, now: NOW }, makeDeps());
+    const markedIncomplete = JSON.parse(JSON.stringify(full)) as typeof full;
+    markedIncomplete.claims.evidence_coverage!.assets.complete = false;
+    const tamperedIncomplete = await verifyCertificationBundle(markedIncomplete, { now: NOW });
+    expect(tamperedIncomplete.checked.merkle).toBe(false);
+    expect(tamperedIncomplete.reasons).toContain(
+      "evidence coverage metadata is inconsistent for asset",
+    );
+  });
 });

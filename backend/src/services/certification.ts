@@ -245,14 +245,28 @@ export async function issueCertification(
   ]);
   const revocation = await deps.revocation(org);
   const anchor = await deps.anchor();
-  const coverageFor = (included: number, total: number): EvidenceCoverage["assets"] => {
-    const safeTotal = Number.isFinite(total) && total >= included ? Math.floor(total) : included;
-    return { included, total: safeTotal, complete: included >= safeTotal };
+  const coverageFor = (
+    kind: "asset" | "migration" | "attestation",
+    included: number,
+    total: number,
+  ): EvidenceCoverage["assets"] => {
+    if (
+      !Number.isSafeInteger(included) ||
+      included < 0 ||
+      !Number.isSafeInteger(total) ||
+      total < 0 ||
+      total < included
+    ) {
+      throw new Error(
+        `evidence source returned inconsistent ${kind} counts: included=${String(included)}, total=${String(total)}`,
+      );
+    }
+    return { included, total, complete: included === total };
   };
   const evidenceCoverage: EvidenceCoverage = {
-    assets: coverageFor(assetPage.items.length, assetPage.total),
-    migrations: coverageFor(migrationPage.items.length, migrationPage.total),
-    attestations: coverageFor(attestationPage.items.length, attestationPage.total),
+    assets: coverageFor("asset", assetPage.items.length, assetPage.total),
+    migrations: coverageFor("migration", migrationPage.items.length, migrationPage.total),
+    attestations: coverageFor("attestation", attestationPage.items.length, attestationPage.total),
   };
 
   // ------------------------------------------------------------------
@@ -619,14 +633,21 @@ export async function verifyCertificationBundle(
           ];
           for (const [field, kind] of fields) {
             const bucket = coverage[field];
+            const included = isRecord(bucket) ? bucket.included : undefined;
+            const total = isRecord(bucket) ? bucket.total : undefined;
+            const complete = isRecord(bucket) ? bucket.complete : undefined;
             if (
               !isRecord(bucket) ||
-              typeof bucket.included !== "number" ||
-              typeof bucket.total !== "number" ||
-              typeof bucket.complete !== "boolean" ||
-              bucket.included !== leafCounts[kind] ||
-              bucket.total < bucket.included ||
-              bucket.complete !== (bucket.included >= bucket.total)
+              typeof included !== "number" ||
+              typeof total !== "number" ||
+              typeof complete !== "boolean" ||
+              !Number.isSafeInteger(included) ||
+              included < 0 ||
+              !Number.isSafeInteger(total) ||
+              total < 0 ||
+              total < included ||
+              included !== leafCounts[kind] ||
+              complete !== (included === total)
             ) {
               merkleOk = false;
               result.reasons.push(`evidence coverage metadata is inconsistent for ${kind}`);
