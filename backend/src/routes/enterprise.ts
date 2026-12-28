@@ -4,6 +4,7 @@ import { Type } from "@sinclair/typebox";
 import {
   hashPassword,
   revokeAccessTokenShared,
+  revokeRefreshFamilyShared,
   signAccessToken,
   signEmailVerificationToken,
   verifyEmailVerificationToken,
@@ -12,7 +13,8 @@ import {
 } from "../services/enterprise-auth.js";
 import {
   issueRefreshToken,
-  revokeRefreshToken,
+  revokeRefreshTokenShared,
+  revokeRefreshTokensForUserInOrgShared,
   rotateRefreshToken,
 } from "../services/refresh-tokens.js";
 import {
@@ -133,6 +135,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         orgId: membership.orgId,
         role: membership.role,
         familyId: refresh.familyId,
+        familyExpiresAt: refresh.refreshTokenExpiresAt,
       });
       tenantStore.appendAuditLog({
         orgId: membership.orgId,
@@ -169,6 +172,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const body = request.body as { refreshToken: string };
       const rotated = rotateRefreshToken(body.refreshToken);
       if (!rotated.ok) {
+        if (rotated.familyId) await revokeRefreshFamilyShared(rotated.familyId);
         return reply.code(401).send({
           error: "Invalid, expired, or revoked refresh token",
           code: `refresh_${rotated.reason}`,
@@ -185,6 +189,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         orgId: membership.orgId,
         role: membership.role,
         familyId: rotated.refresh.familyId,
+        familyExpiresAt: rotated.refresh.refreshTokenExpiresAt,
       });
       tenantStore.appendAuditLog({
         orgId: membership.orgId,
@@ -218,14 +223,26 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         });
       }
       const body = (request.body ?? {}) as { refreshToken?: string };
-      const refreshRevoked =
-        typeof body.refreshToken === "string" ? revokeRefreshToken(body.refreshToken) : false;
+      const refreshResult =
+        typeof body.refreshToken === "string"
+          ? await revokeRefreshTokenShared(body.refreshToken)
+          : { revoked: false, sharedOk: true };
       // QT-108: revoke the whole family bound to this access token even when
       // the client does not send its refresh token.
       const familyRevoked =
         typeof claims.familyId === "string"
           ? tenantStore.revokeRefreshTokenFamily(claims.familyId)
           : 0;
+      const familySharedOk =
+        typeof claims.familyId === "string"
+          ? await revokeRefreshFamilyShared(claims.familyId)
+          : true;
+      if (!refreshResult.sharedOk || !familySharedOk) {
+        return reply.code(503).send({
+          error: "Session revocation store unavailable",
+          code: "session_revocation_unavailable",
+        });
+      }
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
         actorUserId: claims.sub,
@@ -234,7 +251,10 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         resourceType: "session",
         resourceId: claims.jti,
       });
-      return reply.code(200).send({ revoked: true, refreshRevoked: refreshRevoked || familyRevoked > 0 });
+      return reply.code(200).send({
+        revoked: true,
+        refreshRevoked: refreshResult.revoked || familyRevoked > 0,
+      });
     },
   );
 
@@ -537,7 +557,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       }
       // QT-108: removing a member ends their sessions for this organisation —
       // every access token carries a familyId checked at verification time.
-      const revokedSessions = tenantStore.revokeRefreshTokensForUserInOrg(
+      const revokedSessions = await revokeRefreshTokensForUserInOrgShared(
         removed.userId,
         claims.orgId,
       );
@@ -548,7 +568,11 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         action: "org.member_removed",
         resourceType: "membership",
         resourceId: removed.id,
-        metadata: { targetUserId: removed.userId, removedRole: removed.role, revokedSessions },
+        metadata: {
+          targetUserId: removed.userId,
+          removedRole: removed.role,
+          revokedSessions: revokedSessions.count,
+        },
       });
       return reply.code(200).send({ removed: true, membershipId });
     },

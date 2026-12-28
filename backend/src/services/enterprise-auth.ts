@@ -33,6 +33,8 @@ export interface AccessTokenClaims {
   jti: string;
   /** Rotation family binding — family revocation invalidates every access token. */
   familyId?: string;
+  /** Expiry of the bound refresh family (seconds since epoch). */
+  familyExp?: number;
   iat: number;
   exp: number;
 }
@@ -45,6 +47,9 @@ const TOKEN_TTL_SECONDS = 8 * 3600; // 8 hours
 // enforced across API replicas.
 const revokedJtis = new Map<string, number>();
 const REVOKED_JTI_PREFIX = "qtrust:enterprise:revoked-jti:";
+const revokedFamilies = new Map<string, number>();
+const REVOKED_FAMILY_PREFIX = "qtrust:enterprise:revoked-family:";
+const REVOKED_FAMILY_TTL_SECONDS = TOKEN_TTL_SECONDS + 3600;
 
 function revocationTtlSeconds(expSeconds?: number): number {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -120,8 +125,70 @@ export function isAccessTokenRevoked(jti: string): boolean {
   return true;
 }
 
+/**
+ * Revoke a refresh-token family locally and in the shared revocation store.
+ * Access tokens live at most TOKEN_TTL_SECONDS, so the shared marker only needs
+ * to outlive the longest-lived token in that family.
+ */
+export async function revokeRefreshFamilyShared(familyId: string): Promise<boolean> {
+  if (!familyId) return true;
+  const nowSec = Math.floor(Date.now() / 1000);
+  revokedFamilies.set(familyId, nowSec + REVOKED_FAMILY_TTL_SECONDS);
+  for (const [id, exp] of revokedFamilies) {
+    if (exp <= nowSec) revokedFamilies.delete(id);
+  }
+  const redis = getSharedRedis();
+  if (isSharedRedisReady(redis)) {
+    try {
+      await redis.set(
+        REVOKED_FAMILY_PREFIX + familyId,
+        "1",
+        "EX",
+        REVOKED_FAMILY_TTL_SECONDS,
+      );
+      return true;
+    } catch {
+      return !isProduction();
+    }
+  }
+  if (configuredSharedRedisUrl() !== null) {
+    return !isProduction();
+  }
+  warnProcessLocalFallback("Refresh-token family revocation");
+  return true;
+}
+
+/**
+ * Authoritative family revocation check. Redis is authoritative when ready;
+ * production fails closed when a configured store is unavailable. Without a
+ * shared store the local map and TenantStore are the documented single-instance
+ * fallback. Family expiry itself is carried in signed `familyExp` claims.
+ */
+export async function isRefreshTokenFamilyRevokedShared(familyId: string): Promise<boolean> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const local = revokedFamilies.get(familyId);
+  if (local !== undefined) {
+    if (local > nowSec) return true;
+    revokedFamilies.delete(familyId);
+  }
+  const redis = getSharedRedis();
+  if (isSharedRedisReady(redis)) {
+    try {
+      return (await redis.exists(REVOKED_FAMILY_PREFIX + familyId)) === 1;
+    } catch {
+      return isProduction();
+    }
+  }
+  if (configuredSharedRedisUrl() !== null && isProduction()) {
+    return true;
+  }
+  warnProcessLocalFallback("Refresh-token family revocation");
+  return tenantStore.isRefreshTokenFamilyRevoked(familyId);
+}
+
 export function resetRevokedAccessTokens(): void {
   revokedJtis.clear();
+  revokedFamilies.clear();
 }
 
 function jwtSecret(): Buffer {
@@ -163,8 +230,10 @@ export function signAccessToken(params: {
   orgId: string;
   role: EnterpriseRole;
   familyId?: string;
+  familyExpiresAt?: string;
 }): { token: string; expiresAt: string } {
   const now = Math.floor(Date.now() / 1000);
+  const familyExpiresAtMs = params.familyExpiresAt ? Date.parse(params.familyExpiresAt) : NaN;
   const claims: AccessTokenClaims = {
     iss: "qtrust-enterprise",
     sub: params.userId,
@@ -173,6 +242,9 @@ export function signAccessToken(params: {
     role: params.role,
     jti: randomUUID(),
     familyId: params.familyId,
+    ...(Number.isFinite(familyExpiresAtMs)
+      ? { familyExp: Math.floor(familyExpiresAtMs / 1000) }
+      : {}),
     iat: now,
     exp: now + TOKEN_TTL_SECONDS,
   };
@@ -206,17 +278,20 @@ export function verifyAccessToken(token: string): AccessTokenClaims | null {
     const claims = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as AccessTokenClaims;
     if (claims.iss !== "qtrust-enterprise") return null;
     if (typeof claims.exp !== "number" || claims.exp <= Math.floor(Date.now() / 1000)) return null;
-      if (typeof claims.jti !== "string" || claims.jti.length === 0) return null;
-      if (isAccessTokenRevoked(claims.jti)) return null;
-      if (claims.familyId !== undefined) {
-        if (
-          typeof claims.familyId !== "string" ||
-          tenantStore.isRefreshTokenFamilyRevoked(claims.familyId)
-        ) {
-          return null;
-        }
+    if (typeof claims.jti !== "string" || claims.jti.length === 0) return null;
+    if (isAccessTokenRevoked(claims.jti)) return null;
+    if (claims.familyId !== undefined) {
+      if (typeof claims.familyId !== "string" || claims.familyId.length === 0) return null;
+      if (
+        claims.familyExp !== undefined &&
+        (typeof claims.familyExp !== "number" ||
+          claims.familyExp <= Math.floor(Date.now() / 1000))
+      ) {
+        return null;
       }
-      return claims;
+      if (tenantStore.isRefreshTokenFamilyRevoked(claims.familyId)) return null;
+    }
+    return claims;
   } catch {
     return null;
   }
@@ -292,5 +367,11 @@ export async function verifyAccessTokenShared(token: string): Promise<AccessToke
   const claims = verifyAccessToken(token);
   if (!claims) return null;
   if (await isAccessTokenRevokedShared(claims.jti)) return null;
+  if (
+    claims.familyId !== undefined &&
+    (await isRefreshTokenFamilyRevokedShared(claims.familyId))
+  ) {
+    return null;
+  }
   return claims;
 }

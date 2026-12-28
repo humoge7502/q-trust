@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { Redis } from "ioredis";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 
 const PASS = ["Strong", "Passw0rd", "!"].join("");
@@ -21,12 +22,50 @@ delete process.env.REDIS_URL;
 
 const { buildServer } = await import("../src/server.js");
 const { tenantStore } = await import("../src/services/tenant-store.js");
+const {
+  resetRevokedAccessTokens,
+  signAccessToken,
+  verifyAccessToken,
+  verifyAccessTokenShared,
+} = await import("../src/services/enterprise-auth.js");
+const { setSharedRedisForTests } = await import("../src/services/shared-redis.js");
 
-function claimsOf(token: string): { familyId?: string; jti?: string } {
+class FakeRedis {
+  status = "ready";
+  readonly store = new Map<string, { value: string; expiresAt: number }>();
+
+  private sweep(key: string): void {
+    const entry = this.store.get(key);
+    if (entry && entry.expiresAt <= Date.now()) this.store.delete(key);
+  }
+
+  async set(key: string, value: string, ...args: unknown[]): Promise<"OK"> {
+    let ttlMs: number | null = null;
+    for (let i = 0; i < args.length; i += 1) {
+      if (String(args[i]).toUpperCase() === "EX") {
+        ttlMs = Number(args[++i]) * 1000;
+      }
+    }
+    this.sweep(key);
+    this.store.set(key, {
+      value,
+      expiresAt: ttlMs === null ? Number.POSITIVE_INFINITY : Date.now() + ttlMs,
+    });
+    return "OK";
+  }
+
+  async exists(key: string): Promise<number> {
+    this.sweep(key);
+    return this.store.has(key) ? 1 : 0;
+  }
+}
+
+function claimsOf(token: string): { familyId?: string; jti?: string; familyExp?: number } {
   const part = token.split(".")[1] ?? "";
   return JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as {
     familyId?: string;
     jti?: string;
+    familyExp?: number;
   };
 }
 
@@ -47,6 +86,11 @@ describe("QT-108 session family revocation", () => {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  });
+
+  afterEach(() => {
+    setSharedRedisForTests(undefined);
+    resetRevokedAccessTokens();
   });
 
   beforeEach(() => {
@@ -216,5 +260,96 @@ describe("QT-108 session family revocation", () => {
     const fresh = await login(email);
     expect(claimsOf(fresh.accessToken).familyId).not.toBe(claimsOf(second.accessToken).familyId);
     expect((await me(fresh.accessToken)).statusCode).toBe(200);
+  });
+
+  it("rejects expired refresh families and expired family-bound claims", () => {
+    const now = Date.now();
+    const expiredFamily = "qt108-expired-family";
+    tenantStore.createRefreshToken({
+      userId: "u-expired",
+      orgId: "o-expired",
+      tokenHash: "qt108-expired-token-hash",
+      familyId: expiredFamily,
+      expiresAt: new Date(now - 1000).toISOString(),
+    });
+    const expiredFamilyToken = signAccessToken({
+      userId: "u-expired",
+      email: "expired@family.example",
+      orgId: "o-expired",
+      role: "analyst",
+      familyId: expiredFamily,
+    });
+    expect(verifyAccessToken(expiredFamilyToken.token)).toBeNull();
+
+    const liveFamily = "qt108-live-family";
+    tenantStore.createRefreshToken({
+      userId: "u-live",
+      orgId: "o-live",
+      tokenHash: "qt108-live-token-hash",
+      familyId: liveFamily,
+      expiresAt: new Date(now + 60_000).toISOString(),
+    });
+    const liveFamilyToken = signAccessToken({
+      userId: "u-live",
+      email: "live@family.example",
+      orgId: "o-live",
+      role: "analyst",
+      familyId: liveFamily,
+    });
+    expect(verifyAccessToken(liveFamilyToken.token)).not.toBeNull();
+
+    const expiredClaimToken = signAccessToken({
+      userId: "u-live",
+      email: "live@family.example",
+      orgId: "o-live",
+      role: "analyst",
+      familyId: liveFamily,
+      familyExpiresAt: new Date(now - 1000).toISOString(),
+    });
+    expect(verifyAccessToken(expiredClaimToken.token)).toBeNull();
+  });
+
+  it("allows a live family from shared state when another instance has no local snapshot", async () => {
+    const fake = new FakeRedis();
+    setSharedRedisForTests(fake as unknown as Redis);
+    const first = await onboard();
+    expect(claimsOf(first.accessToken).familyExp).toBeGreaterThan(Math.floor(Date.now() / 1000));
+
+    // Simulate a restarted/other instance: empty local revocation map and no
+    // hydrated refresh-token rows. No shared revocation marker exists.
+    resetRevokedAccessTokens();
+    tenantStore.reset();
+    const claims = await verifyAccessTokenShared(first.accessToken);
+    expect(claims).not.toBeNull();
+    expect(claims?.orgId).toBe(first.organization.id);
+  });
+
+  it("enforces logout family revocation from Redis in another instance with an empty local snapshot", async () => {
+    const fake = new FakeRedis();
+    setSharedRedisForTests(fake as unknown as Redis);
+    const first = await onboard();
+    const refreshed = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/refresh",
+      payload: { refreshToken: first.refreshToken },
+    });
+    expect(refreshed.statusCode).toBe(200);
+    const second = refreshed.json() as { accessToken: string };
+    const familyId = claimsOf(second.accessToken).familyId;
+    expect(familyId).toBe(claimsOf(first.accessToken).familyId);
+
+    const logout = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/logout",
+      headers: { authorization: `Bearer ${first.accessToken}` },
+    });
+    expect(logout.statusCode).toBe(200);
+    expect(fake.store.has(`qtrust:enterprise:revoked-family:${familyId}`)).toBe(true);
+
+    // The second token has a different, unrevoked jti; only the shared family
+    // marker can reject it after the local snapshot is cleared.
+    resetRevokedAccessTokens();
+    tenantStore.reset();
+    expect(await verifyAccessTokenShared(second.accessToken)).toBeNull();
   });
 });

@@ -1151,12 +1151,33 @@ export class TenantStore {
     return count;
   }
 
-  /** True when no unrevoked token remains in the rotation family. */
-  isRefreshTokenFamilyRevoked(familyId: string): boolean {
+  /**
+   * True when a known refresh family has no unrevoked, unexpired token left.
+   * An unknown family is not treated as locally revoked; callers resolve that
+   * state through the authoritative shared store (or fail closed there).
+   */
+  isRefreshTokenFamilyRevoked(familyId: string, now: number = Date.now()): boolean {
+    let found = false;
     for (const rec of this.refreshTokens.values()) {
-      if (rec.familyId === familyId && !rec.revokedAt) return false;
+      if (rec.familyId !== familyId) continue;
+      found = true;
+      if (!rec.revokedAt) {
+        const expiresAt = Date.parse(rec.expiresAt);
+        if (Number.isFinite(expiresAt) && expiresAt > now) return false;
+      }
     }
-    return true;
+    return found;
+  }
+
+  /** Active refresh-token families for a user within one organisation. */
+  getActiveRefreshTokenFamiliesForUserInOrg(userId: string, orgId: string): string[] {
+    const families = new Set<string>();
+    for (const rec of this.refreshTokens.values()) {
+      if (rec.userId === userId && rec.orgId === orgId && !rec.revokedAt) {
+        families.add(rec.familyId);
+      }
+    }
+    return [...families];
   }
 
   /** Revoke one user's active refresh tokens for a single organisation. */

@@ -276,6 +276,7 @@ export function onboardEnterpriseCustomer(params: {
     orgId: org.id,
     role: "owner",
     familyId: refresh.familyId,
+    familyExpiresAt: refresh.refreshTokenExpiresAt,
   });
 
   return {
