@@ -12,7 +12,7 @@
  * Privacy (Audit M-7): only the keyed target hash, the scan type, the finding
  * count and the timestamp are stored — never the scanned path or repo name.
  */
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import pg from "pg";
 import { PG_URL } from "../config.js";
 
@@ -61,6 +61,32 @@ export interface ScanHistoryEntry {
  */
 export interface ScanHistoryAppendOptions {
   operationId?: string;
+}
+
+/** Stable, non-secret identifier for an authenticated API-key/session principal. */
+export function scanOperationPrincipal(
+  auth: { type: string; keyFingerprint: string } | undefined,
+): string {
+  return auth ? `${auth.type}:${auth.keyFingerprint}` : "anonymous";
+}
+
+/**
+ * QT-105: operation ids are scoped to the verified principal, HTTP method and
+ * route path before they reach the deployment-wide history store. Two callers
+ * presenting the same caller-chosen id can therefore never coalesce each
+ * other's rows, and the stored value is an opaque digest rather than the raw
+ * header or an identifier derived only from a caller-controlled value.
+ */
+export function bindScanOperationId(
+  principal: string,
+  method: string,
+  path: string,
+  operationId: string,
+): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify(["qtrust-scan-history-operation-v1", principal, method.toUpperCase(), path, operationId]))
+    .digest("hex");
+  return `v1:${digest}`;
 }
 
 export interface ScanHistoryStats {

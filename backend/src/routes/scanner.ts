@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Type } from "@sinclair/typebox";
-import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from "fastify";
 import { PACKAGE_VERSION } from "../config.js";
 import { isUnboundOperatorKey, requireApiKey, requireOperatorKey } from "../middleware/auth.js";
 import {
@@ -29,7 +29,9 @@ import {
 } from "../services/evidence-store.js";
 import {
   appendScanHistory,
+  bindScanOperationId,
   hashScanTarget,
+  scanOperationPrincipal,
   scanHistoryStore,
   type ScanHistoryEntry,
 } from "../services/scan-history-store.js";
@@ -192,13 +194,21 @@ async function recordScan(
 }
 
 /**
- * QT-105: the hosted proxy forwards the id of the inbound request it is
- * serving. Reusing it here means the proxy's own row and this instance's row
- * are the same operation, and the store keeps exactly one of them.
+ * QT-105: namespace a forwarded operation id by the verified principal,
+ * method and path. The proxy generates the raw id and forwards it to this
+ * same backend. A caller-supplied id is never allowed to collide with another
+ * principal's history or across different operations.
  */
-function forwardedOperationId(request: { headers: Record<string, unknown> }): string | undefined {
+function forwardedOperationId(request: FastifyRequest): string | undefined {
   const raw = request.headers["x-qtrust-operation-id"];
-  return typeof raw === "string" && raw.length > 0 && raw.length <= 200 ? raw : undefined;
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 200) return undefined;
+  const path = request.url.split("?")[0] ?? request.url;
+  return bindScanOperationId(
+    scanOperationPrincipal(request.operatorAuth),
+    request.method,
+    path,
+    raw,
+  );
 }
 
 /** Return a stable label without disclosing the host filesystem layout. */
