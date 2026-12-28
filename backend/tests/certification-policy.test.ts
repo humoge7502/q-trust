@@ -7,6 +7,7 @@ import {
   getCertificationPolicy,
   issueCertification,
   listCertificationPolicies,
+  verifyCertificationBundle,
   type BundleAnchor,
   type CertificationDeps,
   type RevocationState,
@@ -268,6 +269,36 @@ describe("evidence limits", () => {
       }),
     );
     expect(seen).toEqual([500, 500, 500]);
+  });
+
+  it("signs evidence coverage and marks truncated pages conditional", async () => {
+    const bundle = await issueCertification(
+      { org: ORG, now: NOW, evidence_limit: 1 },
+      makeDeps({
+        assets: async (_org, _offset, limit) => ({ items: [ASSET], total: 3, offset: 0, limit }),
+        migrations: async (_org, _offset, limit) => ({ items: [], total: 2, offset: 0, limit }),
+        attestations: async (_org, _offset, limit) => ({ items: [], total: 4, offset: 0, limit }),
+      }),
+    );
+    expect(bundle.verdict).toBe("CONDITIONAL");
+    expect(bundle.claims.evidence_coverage).toEqual({
+      assets: { included: 1, total: 3, complete: false },
+      migrations: { included: 0, total: 2, complete: false },
+      attestations: { included: 0, total: 4, complete: false },
+    });
+    expect(bundle.caveats).toEqual(
+      expect.arrayContaining([expect.stringContaining("assets evidence truncated: 1 of 3")]),
+    );
+    expect(await verifyCertificationBundle(bundle, { now: NOW })).toMatchObject({
+      valid: true,
+      lifecycle_state: "ACTIVE",
+    });
+
+    const tampered = structuredClone(bundle);
+    tampered.claims.evidence_coverage!.assets.total = 999;
+    const rejected = await verifyCertificationBundle(tampered, { now: NOW });
+    expect(rejected.valid).toBe(false);
+    expect(rejected.checked.digest).toBe(false);
   });
 });
 

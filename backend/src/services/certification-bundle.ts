@@ -69,6 +69,14 @@ export interface BundleClaims {
   } | null;
   attestation_count: number;
   revocation: RevocationState;
+  /** QT-107: signed disclosure of included vs total evidence pages. */
+  evidence_coverage?: EvidenceCoverage;
+}
+
+export interface EvidenceCoverage {
+  assets: { included: number; total: number; complete: boolean };
+  migrations: { included: number; total: number; complete: boolean };
+  attestations: { included: number; total: number; complete: boolean };
 }
 
 export interface BundleProof {

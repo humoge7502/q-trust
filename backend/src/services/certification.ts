@@ -36,10 +36,10 @@ import {
   type LatestAuditInfo,
 } from "./verify.js";
 import { canonicalJson, issuerKeyPair, resolveIssuerKey } from "./vc.js";
-import type { CertificationPolicy, CertificationBundle, EvidenceKind, EvidenceLeaf, BundleAnchor, RevocationState, BundleClaims, BundleProof } from "./certification-bundle.js";
+import type { CertificationPolicy, CertificationBundle, EvidenceKind, EvidenceLeaf, BundleAnchor, RevocationState, BundleClaims, BundleProof, EvidenceCoverage } from "./certification-bundle.js";
 import { BUNDLE_SCHEMA, evidenceLeafHash, merkleRoot, bundleDigest, bundleId, auditTimestamp, sha256Hex } from "./certification-bundle.js";
 export { BUNDLE_SCHEMA, evidenceLeafHash, merkleRoot, bundleDigest } from "./certification-bundle.js";
-export type { CertificationPolicy, CertificationBundle, EvidenceKind, EvidenceLeaf, MerkleEvidence, BundleAnchor, RevocationState, BundleClaims, BundleProof } from "./certification-bundle.js";
+export type { CertificationPolicy, CertificationBundle, EvidenceKind, EvidenceLeaf, MerkleEvidence, BundleAnchor, RevocationState, BundleClaims, BundleProof, EvidenceCoverage } from "./certification-bundle.js";
 
 // ------------------------------------------------------------------
 // Policy registry
@@ -245,12 +245,36 @@ export async function issueCertification(
   ]);
   const revocation = await deps.revocation(org);
   const anchor = await deps.anchor();
+  const evidenceCoverage: EvidenceCoverage = {
+    assets: {
+      included: assetPage.items.length,
+      total: assetPage.total,
+      complete: assetPage.total <= evidenceLimit,
+    },
+    migrations: {
+      included: migrationPage.items.length,
+      total: migrationPage.total,
+      complete: migrationPage.total <= evidenceLimit,
+    },
+    attestations: {
+      included: attestationPage.items.length,
+      total: attestationPage.total,
+      complete: attestationPage.total <= evidenceLimit,
+    },
+  };
 
   // ------------------------------------------------------------------
   // Validity gate — refuse before signing anything unsupportable.
   // ------------------------------------------------------------------
   const refusals: string[] = [];
   const caveats: string[] = [];
+  for (const [kind, coverage] of Object.entries(evidenceCoverage)) {
+    if (!coverage.complete) {
+      caveats.push(
+        `${kind} evidence truncated: ${coverage.included} of ${coverage.total} included; signed coverage metadata discloses the limit`,
+      );
+    }
+  }
 
   if (policy.require_asset_evidence && assetPage.total === 0) {
     refusals.push("no registered assets — nothing to certify");
@@ -380,6 +404,7 @@ export async function issueCertification(
       : null,
     attestation_count: attestationPage.total,
     revocation,
+    evidence_coverage: evidenceCoverage,
   };
 
   const issuedAt = now.toISOString();
