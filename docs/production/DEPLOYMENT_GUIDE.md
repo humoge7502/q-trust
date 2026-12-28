@@ -61,9 +61,17 @@ container with the owner connection before the API starts, so the API runtime ne
 administrative credential. Each file is applied under a PostgreSQL advisory lock, recorded in
 `schema_migrations` with its SHA-256 checksum, and rolled back atomically on failure; a changed
 previously-applied file fails with a checksum mismatch. Existing pre-versioned databases (for
-example old Compose volumes initialized by `schema.sql` + `001`–`004`) are baselined by inserting
-the five historical version/checksum rows without replaying DDL; a partially initialized
-unversioned database is refused.
+example old Compose volumes initialized by `schema.sql` + `001`–`004`) are compared object-for-object
+against the immutable baseline and historical migrations built in a rolled-back scratch schema. Only
+a complete match is adopted, with all five historical version/checksum rows inserted in one
+transaction. A partial schema, missing table/column/index/constraint/RLS policy, or interrupted
+adoption is refused or rolled back and can be re-run cleanly after repair or restore.
+
+The `migrate` container receives only `QTRUST_MIGRATION_DB_URL`; it does not inherit the API
+runtime's `.env` file. The API container explicitly clears both `POSTGRES_PASSWORD` and
+`QTRUST_MIGRATION_DB_URL`, and its `QTRUST_PG_URL` must use the least-privilege application role
+provisioned outside the runtime (see the QT-98 role-provisioning rollout). Never give the runtime
+container the bootstrap-admin credential.
 
 ```bash
 # Development/source checkout
