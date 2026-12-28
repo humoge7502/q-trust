@@ -47,6 +47,7 @@ import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
 import { assertRuntimeConfig } from "./services/runtime-config.js";
 import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
+import { installErrorHandler } from "./services/error-handler.js";
 
 dotenv.config({ quiet: true });
 initSentry();
@@ -192,6 +193,8 @@ export async function buildServer(): Promise<FastifyInstance> {
     // register*Routes() call below.
     trustProxy: resolveTrustProxy() as boolean | string | string[],
   }).withTypeProvider<TypeBoxTypeProvider>();
+
+  installErrorHandler(server);
 
   // QT-79: keep Fastify's secure JSON parsing (__proto__ / constructor
   // poisoning rejected) and retain exact raw bytes only for the billing
