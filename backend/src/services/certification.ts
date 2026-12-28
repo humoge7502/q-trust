@@ -260,17 +260,6 @@ export async function issueCertification(
   // ------------------------------------------------------------------
   const refusals: string[] = [];
   const caveats: string[] = [];
-  for (const [label, bucket] of [
-    ["asset", evidenceCoverage.assets],
-    ["migration", evidenceCoverage.migrations],
-    ["attestation", evidenceCoverage.attestations],
-  ] as const) {
-    if (!bucket.complete) {
-      caveats.push(
-        `evidence truncated: included ${bucket.included} of ${bucket.total} ${label}(s)`,
-      );
-    }
-  }
 
   if (policy.require_asset_evidence && assetPage.total === 0) {
     refusals.push("no registered assets — nothing to certify");

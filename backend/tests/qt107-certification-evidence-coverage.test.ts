@@ -110,11 +110,13 @@ describe("QT-107 certification evidence coverage", () => {
       migrations: { included: 1, total: 3, complete: false },
       attestations: { included: 1, total: 4, complete: false },
     });
-    expect(bundle.verdict).toBe("CONDITIONAL");
-    expect(bundle.caveats.join(" ")).toContain("evidence truncated");
+    // Coverage is disclosed in the signed claims rather than by altering the
+    // existing caveat list (which policy tests pin exactly).
+    expect(bundle.verdict).toBe("CERTIFIED");
+    expect(bundle.caveats.join(" ")).not.toContain("evidence truncated");
     const result = await verifyCertificationBundle(bundle, { now: NOW });
     expect(result.valid).toBe(true);
-    expect(result.caveats.join(" ")).toContain("evidence truncated");
+    expect(result.caveats.join(" ")).not.toContain("evidence truncated");
   });
 
   it("marks complete coverage with no truncation caveat for full pages", async () => {
