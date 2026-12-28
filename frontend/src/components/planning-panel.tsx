@@ -88,6 +88,7 @@ export function PlanningPanel() {
     null,
   );
   const [operatorEndpoint, setOperatorEndpoint] = useState<string | null>(null);
+  const [operatorAction, setOperatorAction] = useState<"plan" | "objective" | "advice" | null>(null);
 
   const cbom = useMemo(() => {
     if (!cbomText.trim()) return null;
@@ -106,6 +107,7 @@ export function PlanningPanel() {
     }
     setError(null);
     setOperatorEndpoint(null);
+    setOperatorAction(null);
     setState("loading");
     try {
       const result = await fetchMigrationPlan({ cbom, deadline: deadline || undefined });
@@ -113,9 +115,10 @@ export function PlanningPanel() {
       setState("done");
     } catch (err) {
       if (err instanceof OperatorKeyRequiredError) {
-        // Planning is open compute in the shipped policy, but a stricter
-        // deployment can still gate it — collect the caller's own key.
+        // Planning is operator compute in the shipped policy; collect the
+        // caller's own key and retry the action that was blocked.
         setOperatorEndpoint(err.endpoint);
+        setOperatorAction("plan");
         setState("idle");
         return;
       }
@@ -132,6 +135,7 @@ export function PlanningPanel() {
     }
     setError(null);
     setOperatorEndpoint(null);
+    setOperatorAction(null);
     setObjectiveLoading(true);
     try {
       const result = await fetchObjectivePlan({ cbom });
@@ -139,6 +143,7 @@ export function PlanningPanel() {
     } catch (err) {
       if (err instanceof OperatorKeyRequiredError) {
         setOperatorEndpoint(err.endpoint);
+        setOperatorAction("objective");
         return;
       }
       setError(describeFailure(err));
@@ -158,11 +163,18 @@ export function PlanningPanel() {
       return;
     }
     setError(null);
+    setOperatorEndpoint(null);
+    setOperatorAction(null);
     setAdviceLoading(true);
     try {
       const res = await fetchMigrationAdvice({ assets });
       setAdvice(res);
     } catch (err) {
+      if (err instanceof OperatorKeyRequiredError) {
+        setOperatorEndpoint(err.endpoint);
+        setOperatorAction("advice");
+        return;
+      }
       setError(describeFailure(err));
       setState("error");
     } finally {
@@ -250,7 +262,14 @@ export function PlanningPanel() {
       ) : null}
 
       {operatorEndpoint ? (
-        <OperatorAccessInline endpoint={operatorEndpoint} onSaved={() => void run()} />
+        <OperatorAccessInline
+          endpoint={operatorEndpoint}
+          onSaved={() => {
+            if (operatorAction === "advice") void runAdvisor();
+            else if (operatorAction === "objective") void runObjective();
+            else void run();
+          }}
+        />
       ) : null}
 
       {state === "done" && plan ? (
