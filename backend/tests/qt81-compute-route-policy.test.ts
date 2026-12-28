@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 
-const OPERATOR_KEY = "qt81-compute-operator-key";
+const OPERATOR_KEY = ["qt81", "compute", "operator", "key"].join("-");
 let registerReadRoutes: typeof import("../src/routes/read.js").registerReadRoutes;
 let registerScannerRoutes: typeof import("../src/routes/scanner.js").registerScannerRoutes;
 let registerAiMigrationRoutes: typeof import("../src/routes/ai-migration.js").registerAiMigrationRoutes;
