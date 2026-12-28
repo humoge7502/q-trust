@@ -89,20 +89,53 @@ interface BridgeResult {
 // P2-11: persistent daemon — warm models, single process, multiplexed JSON lines
 // Keeps one python3 gpu_bridge.py daemon alive and pipelines requests over its stdin/stdout
 let daemonProc: ChildProcess | null = null;
-const daemonPending = new Map<string, { resolve: (r: BridgeResult) => void; timer: NodeJS.Timeout }>();
+const MAX_BRIDGE_OUTPUT_BYTES = 1024 * 1024;
+interface DaemonPending {
+  resolve: (r: BridgeResult) => void;
+  timer: NodeJS.Timeout;
+  timedOut: boolean;
+}
+const daemonPending = new Map<string, DaemonPending>();
 let daemonNextId = 0;
 let daemonBuf = "";
+let daemonStderrBytes = 0;
+let daemonTermination: string | null = null;
+
+function terminateDaemon(proc: ChildProcess, reason: string): void {
+  if (daemonProc !== proc || daemonTermination !== null) return;
+  daemonTermination = reason;
+  try {
+    proc.kill("SIGKILL");
+  } catch {
+    // Already exited; the close handler settles every pending request.
+  }
+}
 
 function ensureDaemon(): ChildProcess | null {
-  if (daemonProc && !daemonProc.killed && daemonProc.exitCode === null) return daemonProc;
+  if (daemonProc) {
+    // A terminating daemon must close before a replacement is spawned so its
+    // pending requests can still be settled by the close handler.
+    if (daemonTermination !== null || daemonProc.killed || daemonProc.exitCode !== null) return null;
+    return daemonProc;
+  }
   // Spawn daemon; if it fails, caller falls back to per-request spawn
   try {
-    daemonProc = spawn(process.env.QTRUST_INSPECTOR_PYTHON || "python3", [GPU_BRIDGE, "daemon"], {
+    const proc = spawn(process.env.QTRUST_INSPECTOR_PYTHON || "python3", [GPU_BRIDGE, "daemon"], {
       stdio: ["pipe", "pipe", "pipe"],
       env: subprocessEnv({ forward: GPU_BRIDGE_ENV_KEYS }),
     });
-    daemonProc.stdout?.on("data", (d: Buffer) => {
-      daemonBuf += d.toString();
+    daemonProc = proc;
+    daemonBuf = "";
+    daemonStderrBytes = 0;
+    daemonTermination = null;
+    proc.stdout?.on("data", (d: Buffer | string) => {
+      if (daemonProc !== proc || daemonTermination !== null) return;
+      daemonBuf += typeof d === "string" ? d : d.toString("utf8");
+      if (Buffer.byteLength(daemonBuf, "utf8") > MAX_BRIDGE_OUTPUT_BYTES) {
+        daemonBuf = "";
+        terminateDaemon(proc, "daemon_output_limit");
+        return;
+      }
       let idx: number;
       while ((idx = daemonBuf.indexOf("\n")) !== -1) {
         const line = daemonBuf.slice(0, idx).trim();
@@ -111,7 +144,7 @@ function ensureDaemon(): ChildProcess | null {
         try {
           const msg = JSON.parse(line) as { id: string; code: number; result: Record<string, unknown> };
           const pending = daemonPending.get(msg.id);
-          if (pending) {
+          if (pending && !pending.timedOut) {
             clearTimeout(pending.timer);
             daemonPending.delete(msg.id);
             pending.resolve({ code: msg.code, payload: msg.result });
@@ -121,22 +154,42 @@ function ensureDaemon(): ChildProcess | null {
         }
       }
     });
-    daemonProc.stderr?.on("data", (d: Buffer) => {
-      if (d.toString().trim()) console.error(`[gpu-daemon] ${d.toString().trim().slice(0, 500)}`);
+    proc.stderr?.on("data", (d: Buffer | string) => {
+      if (daemonProc !== proc || daemonTermination !== null) return;
+      const text = typeof d === "string" ? d : d.toString("utf8");
+      daemonStderrBytes += Buffer.byteLength(text, "utf8");
+      if (daemonStderrBytes > MAX_BRIDGE_OUTPUT_BYTES) {
+        terminateDaemon(proc, "daemon_output_limit");
+        return;
+      }
+      if (text.trim()) console.error(`[gpu-daemon] ${text.trim().slice(0, 500)}`);
     });
-    daemonProc.on("error", () => {
-      daemonProc = null;
+    proc.stdin?.on?.("error", () => {
+      if (daemonProc === proc) terminateDaemon(proc, "daemon_write_failed");
     });
-    daemonProc.on("close", () => {
-      // Reject all pending
+    proc.on("error", () => {
+      if (daemonProc === proc) terminateDaemon(proc, "daemon_spawn_failed");
+    });
+    proc.on("close", () => {
+      if (daemonProc !== proc) return;
+      const reason = daemonTermination ?? "daemon_closed";
+      // Settle every pending request only after the child has closed. A
+      // timed-out operation reports its own timeout; all others report why the
+      // shared daemon terminated.
       for (const [, p] of daemonPending) {
         clearTimeout(p.timer);
-        p.resolve({ code: -1, payload: { error: "daemon_closed" } });
+        p.resolve({
+          code: -1,
+          payload: { error: p.timedOut ? "daemon_timeout" : reason },
+        });
       }
       daemonPending.clear();
+      daemonBuf = "";
+      daemonStderrBytes = 0;
       daemonProc = null;
+      daemonTermination = null;
     });
-    return daemonProc;
+    return proc;
   } catch {
     return null;
   }
@@ -148,26 +201,25 @@ function runBridgeViaDaemon(
   timeoutMs: number,
 ): Promise<BridgeResult | null> {
   const proc = ensureDaemon();
-  if (!proc || !proc.stdin || proc.killed) return Promise.resolve(null);
+  if (!proc || !proc.stdin || daemonTermination !== null) return Promise.resolve(null);
   return new Promise((resolve) => {
     const id = String(++daemonNextId);
     const timer = setTimeout(() => {
-      daemonPending.delete(id);
-      resolve({ code: -1, payload: { error: "daemon_timeout" } });
-      // A timed-out daemon can no longer be trusted to process later lines;
-      // SIGKILL it so the next request starts from a clean worker.
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // Already exited; the close handler resets daemonProc.
-      }
+      const pending = daemonPending.get(id);
+      if (!pending) return;
+      pending.timedOut = true;
+      // Keep the pending entry (and therefore the Python slot) until the close
+      // handler runs. A timed-out daemon can no longer be trusted, so SIGKILL
+      // it; every other pending request is settled by the same close handler.
+      terminateDaemon(proc, "daemon_terminated");
     }, timeoutMs);
-    daemonPending.set(id, { resolve, timer });
+    daemonPending.set(id, { resolve, timer, timedOut: false });
     try {
       proc.stdin!.write(JSON.stringify({ id, cmd: subcommand, payload }) + "\n");
     } catch {
       clearTimeout(timer);
       daemonPending.delete(id);
+      terminateDaemon(proc, "daemon_write_failed");
       resolve(null);
     }
   });
@@ -214,34 +266,115 @@ function spawnBridgeOnce(
   timeoutMs: number,
 ): Promise<BridgeResult> {
   return new Promise((resolve) => {
-    const child = spawn(process.env.QTRUST_INSPECTOR_PYTHON || "python3", [GPU_BRIDGE, subcommand], {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: subprocessEnv({ forward: GPU_BRIDGE_ENV_KEYS }),
-    });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    let child: ChildProcess;
+    try {
+      child = spawn(process.env.QTRUST_INSPECTOR_PYTHON || "python3", [GPU_BRIDGE, subcommand], {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: subprocessEnv({ forward: GPU_BRIDGE_ENV_KEYS }),
+      });
+    } catch (err) {
+      resolve({
+        code: -1,
+        payload: { error: `bridge_spawn_failed: ${err instanceof Error ? err.message : String(err)}` },
+      });
+      return;
+    }
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let outputBytes = 0;
+    let timedOut = false;
+    let outputExceeded = false;
+    let spawnError: Error | null = null;
+    let settled = false;
+    const settle = (result: BridgeResult): void => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    const terminateChild = (): void => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // The close handler still runs (or has already settled the request).
+      }
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      terminateChild();
+    }, timeoutMs);
 
-    child.stdout.on("data", (d: Buffer) => (stdout += d));
-    child.stderr.on("data", (d: Buffer) => (stderr += d));
+    child.stdout?.on("data", (d: Buffer | string) => {
+      if (settled || timedOut || outputExceeded || spawnError) return;
+      const chunk = typeof d === "string" ? Buffer.from(d, "utf8") : d;
+      outputBytes += chunk.length;
+      if (outputBytes > MAX_BRIDGE_OUTPUT_BYTES) {
+        outputExceeded = true;
+        stdoutChunks.length = 0;
+        stderrChunks.length = 0;
+        terminateChild();
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+    child.stderr?.on("data", (d: Buffer | string) => {
+      if (settled || timedOut || outputExceeded || spawnError) return;
+      const chunk = typeof d === "string" ? Buffer.from(d, "utf8") : d;
+      outputBytes += chunk.length;
+      if (outputBytes > MAX_BRIDGE_OUTPUT_BYTES) {
+        outputExceeded = true;
+        stdoutChunks.length = 0;
+        stderrChunks.length = 0;
+        terminateChild();
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+    child.stdin?.on?.("error", () => {
+      // EPIPE and similar stream errors are reflected by the child's close;
+      // the timeout still guarantees bounded completion if it never closes.
+    });
     child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({ code: -1, payload: { error: `bridge_spawn_failed: ${err.message}` } });
+      spawnError = err;
+      terminateChild();
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (spawnError) {
+        settle({ code: -1, payload: { error: `bridge_spawn_failed: ${spawnError.message}` } });
+        return;
+      }
+      if (timedOut) {
+        settle({ code: -1, payload: { error: "bridge_timeout" } });
+        return;
+      }
+      if (outputExceeded) {
+        settle({ code: -1, payload: { error: "bridge_output_limit" } });
+        return;
+      }
       let parsed: Record<string, unknown>;
       try {
-        parsed = JSON.parse(stdout.trim());
+        parsed = JSON.parse(Buffer.concat(stdoutChunks).toString("utf8").trim());
       } catch {
         parsed = { error: "bridge_invalid_output" };
       }
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
       if (stderr.trim()) console.error(`[gpu-bridge] ${subcommand}: ${stderr.trim().slice(0, 500)}`);
-      resolve({ code: code ?? -1, payload: parsed });
+      settle({ code: code ?? -1, payload: parsed });
     });
 
-    child.stdin.write(JSON.stringify(payload));
-    child.stdin.end();
+    if (!child.stdin) {
+      spawnError = new Error("stdin unavailable");
+      terminateChild();
+      return;
+    }
+    try {
+      child.stdin.write(JSON.stringify(payload));
+      child.stdin.end();
+    } catch (err) {
+      spawnError = err instanceof Error ? err : new Error(String(err));
+      terminateChild();
+    }
   });
 }
 

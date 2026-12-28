@@ -195,4 +195,210 @@ describe("QT-82 subprocess safety", () => {
     daemon.emit("close", 0);
     await app.close();
   });
+
+  it("GPU daemon timeout holds every slot until close and settles other pending requests", async () => {
+    process.env.QTRUST_GPU_ENABLED = "true";
+    delete process.env.QTRUST_API_KEYS;
+    process.env.QTRUST_GPU_DAEMON = "true";
+    process.env.QTRUST_PYTHON_MAX_CONCURRENCY = "2";
+    process.env.QTRUST_PYTHON_MAX_QUEUE = "8";
+    process.env.QTRUST_PYTHON_QUEUE_MAX_WAIT_MS = "5000";
+
+    const { default: Fastify } = await import("fastify");
+    const app = Fastify({ logger: false });
+    await app.register(registerGPURoutes);
+    await app.ready();
+
+    const originalSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: any[]) => void,
+      ms?: number,
+      ...args: any[]
+    ) => originalSetTimeout(fn, ms === 15_000 ? 40 : ms, ...args)) as any);
+
+    let anomalySettled = false;
+    let quantumSettled = false;
+    const anomaly = app.inject({
+      method: "POST",
+      url: "/v1/gpu/anomaly/score",
+      payload: { cbom: { assets: [] } },
+    });
+    const quantum = app.inject({ method: "GET", url: "/v1/gpu/quantum/estimate/512" });
+    anomaly.then(
+      () => (anomalySettled = true),
+      () => (anomalySettled = true),
+    );
+    quantum.then(
+      () => (quantumSettled = true),
+      () => (quantumSettled = true),
+    );
+
+    try {
+      await waitFor(() => mocks.children.some((c) => (c.spawnArgs as string[])[1] === "daemon"));
+      const daemon = mocks.children.find((c) => (c.spawnArgs as string[])[1] === "daemon") as any;
+      await waitFor(() => daemon.stdin.write.mock.calls.length === 2);
+      expect(pythonPoolStats().active).toBe(2);
+
+      const lines = daemon.stdin.write.mock.calls.map((call: any[]) => JSON.parse(call[0] as string));
+      const quantumLine = lines.find((line: any) => line.cmd === "quantum-estimate");
+      expect(quantumLine).toBeTruthy();
+
+      // The 15s quantum request times out while the 60s anomaly request is
+      // still outstanding. The daemon is SIGKILLed, but neither slot may be
+      // released until the child's close event settles all pending work.
+      await waitFor(() => daemon.kill.mock.calls.length >= 1);
+      expect(daemon.kill).toHaveBeenCalledWith("SIGKILL");
+      expect(anomalySettled).toBe(false);
+      expect(quantumSettled).toBe(false);
+      expect(pythonPoolStats().active).toBe(2);
+
+      // A late response for the already-timed-out request must not settle it
+      // before the process closes.
+      daemon.stdout.emit(
+        "data",
+        Buffer.from(JSON.stringify({ id: quantumLine.id, code: 0, result: { ok: true } }) + "\n"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(quantumSettled).toBe(false);
+      expect(pythonPoolStats().active).toBe(2);
+
+      daemon.emit("close", null, "SIGKILL");
+      const [anomalyRes, quantumRes] = await Promise.all([anomaly, quantum]);
+      expect(anomalyRes.statusCode).toBe(502);
+      expect(anomalyRes.json().error).toBe("anomaly_scoring_failed");
+      expect(quantumRes.statusCode).toBe(502);
+      expect(quantumRes.json().error).toBe("quantum_estimation_failed");
+      expect(pythonPoolStats().active).toBe(0);
+    } finally {
+      timeoutSpy.mockRestore();
+      for (const child of mocks.children) {
+        (child as { emit?: (event: string, code: number | null, signal: string) => void }).emit?.(
+          "close",
+          null,
+          "SIGKILL",
+        );
+      }
+      await Promise.allSettled([anomaly, quantum]);
+      await app.close();
+    }
+  });
+
+  it("GPU one-shot timeout holds the slot until close and ignores partial output", async () => {
+    process.env.QTRUST_GPU_ENABLED = "true";
+    delete process.env.QTRUST_API_KEYS;
+    process.env.QTRUST_GPU_DAEMON = "false";
+    process.env.QTRUST_PYTHON_MAX_CONCURRENCY = "1";
+    process.env.QTRUST_PYTHON_MAX_QUEUE = "8";
+    process.env.QTRUST_PYTHON_QUEUE_MAX_WAIT_MS = "5000";
+
+    const { default: Fastify } = await import("fastify");
+    const app = Fastify({ logger: false });
+    await app.register(registerGPURoutes);
+    await app.ready();
+
+    const originalSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: any[]) => void,
+      ms?: number,
+      ...args: any[]
+    ) => originalSetTimeout(fn, ms === 60_000 ? 30 : ms, ...args)) as any);
+
+    let settled = false;
+    const request = app.inject({
+      method: "POST",
+      url: "/v1/gpu/anomaly/score",
+      payload: { cbom: { assets: [] } },
+    });
+    request.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+
+    try {
+      await waitFor(() => mocks.children.some((c) => (c.spawnArgs as string[])[1] === "anomaly"));
+      const child = mocks.children.find((c) => (c.spawnArgs as string[])[1] === "anomaly") as any;
+      await waitFor(() => child.kill.mock.calls.length >= 1);
+      expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+      expect(settled).toBe(false);
+      expect(pythonPoolStats().active).toBe(1);
+
+      // Partial output arriving after SIGKILL must not complete the request;
+      // only close can release the worker slot.
+      child.stdout.emit("data", Buffer.from('{"partial":true'));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+      expect(pythonPoolStats().active).toBe(1);
+
+      child.emit("close", null, "SIGKILL");
+      const response = await request;
+      expect(response.statusCode).toBe(502);
+      expect(response.json().error).toBe("anomaly_scoring_failed");
+      expect(pythonPoolStats().active).toBe(0);
+    } finally {
+      timeoutSpy.mockRestore();
+      for (const child of mocks.children) {
+        (child as { emit?: (event: string, code: number | null, signal: string) => void }).emit?.(
+          "close",
+          null,
+          "SIGKILL",
+        );
+      }
+      await Promise.allSettled([request]);
+      await app.close();
+    }
+  });
+
+  it("GPU daemon oversized output terminates the child and bounds the buffer", async () => {
+    process.env.QTRUST_GPU_ENABLED = "true";
+    delete process.env.QTRUST_API_KEYS;
+    process.env.QTRUST_GPU_DAEMON = "true";
+    process.env.QTRUST_PYTHON_MAX_CONCURRENCY = "1";
+    process.env.QTRUST_PYTHON_MAX_QUEUE = "8";
+    process.env.QTRUST_PYTHON_QUEUE_MAX_WAIT_MS = "5000";
+
+    const { default: Fastify } = await import("fastify");
+    const app = Fastify({ logger: false });
+    await app.register(registerGPURoutes);
+    await app.ready();
+
+    let settled = false;
+    const request = app.inject({
+      method: "POST",
+      url: "/v1/gpu/anomaly/score",
+      payload: { cbom: { assets: [] } },
+    });
+    request.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+
+    try {
+      await waitFor(() => mocks.children.some((c) => (c.spawnArgs as string[])[1] === "daemon"));
+      const daemon = mocks.children.find((c) => (c.spawnArgs as string[])[1] === "daemon") as any;
+      await waitFor(() => daemon.stdin.write.mock.calls.length === 1);
+
+      // More than 1 MiB with no newline must not be buffered indefinitely.
+      daemon.stdout.emit("data", Buffer.alloc(1024 * 1024 + 1, 0x61));
+      await waitFor(() => daemon.kill.mock.calls.length >= 1);
+      expect(daemon.kill).toHaveBeenCalledWith("SIGKILL");
+      expect(settled).toBe(false);
+      expect(pythonPoolStats().active).toBe(1);
+
+      daemon.emit("close", null, "SIGKILL");
+      const response = await request;
+      expect(response.statusCode).toBe(502);
+      expect(response.json().error).toBe("anomaly_scoring_failed");
+      expect(pythonPoolStats().active).toBe(0);
+    } finally {
+      for (const child of mocks.children) {
+        (child as { emit?: (event: string, code: number | null, signal: string) => void }).emit?.(
+          "close",
+          null,
+          "SIGKILL",
+        );
+      }
+      await Promise.allSettled([request]);
+      await app.close();
+    }
+  });
 });
