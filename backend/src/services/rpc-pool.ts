@@ -26,7 +26,21 @@ function loadRpcUrls(): string[] {
   return urls;
 }
 
-const endpoints = loadRpcUrls().map((url) => ({ url, downUntil: 0 }));
+interface RpcEndpoint {
+  url: string;
+  downUntil: number;
+  /** True only after this endpoint passed a chain-ID check for CHAIN.id. */
+  chainVerified: boolean;
+  /** A wrong-chain endpoint is permanently excluded for this process. */
+  chainMismatch: boolean;
+}
+
+const endpoints: RpcEndpoint[] = loadRpcUrls().map((url) => ({
+  url,
+  downUntil: 0,
+  chainVerified: false,
+  chainMismatch: false,
+}));
 
 let cursor = 0;
 
@@ -70,13 +84,25 @@ export interface RpcChainIdCheck {
  * indexing/serving chain calls. A wrong-chain endpoint is permanently disabled
  * for this process; transport failures retain the normal cooldown behavior.
  */
+let lastVerificationAttempt = 0;
+let verificationInFlight: Promise<RpcChainIdCheck[]> | null = null;
+
 export async function verifyRpcChainIds(
   clientFor: (url: string) => ChainIdClient = publicClientFor,
   timeoutMs = 3_000,
 ): Promise<RpcChainIdCheck[]> {
+  lastVerificationAttempt = Date.now();
   const checks = await Promise.all(
     endpoints.map(async (endpoint): Promise<RpcChainIdCheck> => {
       const label = describeEndpoints([endpoint.url]);
+      if (endpoint.chainMismatch) {
+        return {
+          endpoint: label,
+          ok: false,
+          expectedChainId: CHAIN.id,
+          mismatched: true,
+        };
+      }
       let timer: NodeJS.Timeout | undefined;
       try {
         const timeout = new Promise<never>((_, reject) => {
@@ -85,6 +111,8 @@ export async function verifyRpcChainIds(
         });
         const chainId = await Promise.race([clientFor(endpoint.url).getChainId(), timeout]);
         if (chainId !== CHAIN.id) {
+          endpoint.chainVerified = false;
+          endpoint.chainMismatch = true;
           endpoint.downUntil = Number.POSITIVE_INFINITY;
           return {
             endpoint: label,
@@ -94,9 +122,14 @@ export async function verifyRpcChainIds(
             mismatched: true,
           };
         }
+        endpoint.chainVerified = true;
+        endpoint.chainMismatch = false;
         endpoint.downUntil = 0;
         return { endpoint: label, ok: true, chainId, expectedChainId: CHAIN.id };
       } catch (err) {
+        // A transport failure is NOT a successful verification: the endpoint
+        // stays ineligible and must be revalidated before any read or write.
+        endpoint.chainVerified = false;
         endpoint.downUntil = Date.now() + COOLDOWN_MS;
         return {
           endpoint: label,
@@ -111,6 +144,31 @@ export async function verifyRpcChainIds(
   );
   updateHealthGauge();
   return checks;
+}
+
+/**
+ * Lazily chain-verify the pool before any RPC use. This is what makes the
+ * check apply to serverless request processes (where no standalone startup
+ * runs) as well as to standalone servers. Transport-failed endpoints are only
+ * rechecked after their cooldown; a wrong-chain endpoint can never recover.
+ */
+async function ensureRpcVerified(): Promise<void> {
+  if (endpoints.some((e) => e.chainVerified && !e.chainMismatch && e.downUntil <= Date.now())) {
+    return;
+  }
+  const hasUnverified = endpoints.some(
+    (e) => !e.chainVerified && !e.chainMismatch && e.downUntil <= Date.now(),
+  );
+  if (hasUnverified && Date.now() - lastVerificationAttempt >= COOLDOWN_MS) {
+    if (!verificationInFlight) {
+      verificationInFlight = verifyRpcChainIds().finally(() => {
+        verificationInFlight = null;
+      });
+    }
+    await verificationInFlight;
+  }
+  if (endpoints.some((e) => e.chainVerified && !e.chainMismatch)) return;
+  throw new Error("No RPC endpoint has passed chain-ID verification");
 }
 
 function walletClientFor(account: Account | Address, url: string): PooledWalletClient {
@@ -145,7 +203,9 @@ async function withFailover<T>(run: (url: string) => Promise<T>): Promise<T> {
   for (let offset = 0; offset < total; offset++) {
     const index = (cursor + offset) % total;
     const endpoint = endpoints[index];
-    if (endpoint.downUntil > Date.now()) continue;
+    if (!endpoint || !endpoint.chainVerified || endpoint.chainMismatch || endpoint.downUntil > Date.now()) {
+      continue;
+    }
     try {
       const result = await run(endpoint.url);
       endpoint.downUntil = 0;
@@ -155,6 +215,7 @@ async function withFailover<T>(run: (url: string) => Promise<T>): Promise<T> {
     } catch (err) {
       if (!isTransportFailure(err)) throw err;
       lastError = err;
+      endpoint.chainVerified = false;
       endpoint.downUntil = Date.now() + COOLDOWN_MS;
       updateHealthGauge();
     }
@@ -218,21 +279,40 @@ function pooledClient<C extends object>(clientForUrl: (url: string) => C): C {
         return (...args: unknown[]) => (value as (...a: unknown[]) => unknown)(...args);
       }
       if (typeof prop === "string" && WRITE_METHODS.has(prop)) {
-        return (...args: unknown[]) => {
-          const endpoint = endpoints.find((e) => e.downUntil <= Date.now()) ?? endpoints[0];
+        return async (...args: unknown[]) => {
+          await ensureRpcVerified();
+          const endpoint = endpoints.find(
+            (e) => e.chainVerified && !e.chainMismatch && e.downUntil <= Date.now(),
+          );
+          if (!endpoint) {
+            throw new Error(
+              `No verified RPC endpoints available (${describeEndpoints(endpoints.map((e) => e.url))})`,
+            );
+          }
           const client = clientForUrl(endpoint.url);
           const fn = Reflect.get(client as object, prop, client) as (...fnArgs: unknown[]) => unknown;
-          return Promise.resolve(fn(...args));
+          try {
+            return await fn(...args);
+          } catch (err) {
+            if (isTransportFailure(err)) {
+              endpoint.chainVerified = false;
+              endpoint.downUntil = Date.now() + COOLDOWN_MS;
+              updateHealthGauge();
+            }
+            throw err;
+          }
         };
       }
-      return (...args: unknown[]) =>
-        withFailover(async (url: string) => {
+      return async (...args: unknown[]) => {
+        await ensureRpcVerified();
+        return withFailover(async (url: string) => {
           const client = clientForUrl(url);
           const fn = Reflect.get(client as object, prop, client) as (
             ...fnArgs: unknown[]
           ) => unknown;
           return fn(...args);
         });
+      };
     },
     has(_target, prop: string | symbol) {
       return prop in (clientForUrl(endpoints[cursor % endpoints.length].url) as object);

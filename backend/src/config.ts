@@ -6,7 +6,7 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createPublicClient, http, type Address, type Chain } from "viem";
+import { type Address, type Chain } from "viem";
 import { baseSepolia, base } from "viem/chains";
 import * as dotenv from "dotenv";
 
@@ -56,7 +56,9 @@ function resolveRpcUrl(): string {
   return url;
 }
 
-const RPC_URL = resolveRpcUrl();
+// Fail fast on an invalid production RPC URL even though actual RPC clients
+// are created by the verified pool (QT-74).
+resolveRpcUrl();
 const USE_MAINNET = process.env.QTRUST_USE_MAINNET === "true";
 
 export const CHAIN: Chain = USE_MAINNET ? base : baseSepolia;
@@ -65,11 +67,6 @@ export const CHAIN: Chain = USE_MAINNET ? base : baseSepolia;
 export const CHAIN_ID: number = CHAIN.id;
 
 /** Read-only viem client — for view calls and event logs. */
-export const publicClient = createPublicClient({
-  chain: CHAIN,
-  transport: http(RPC_URL, { timeout: 30_000 }),
-});
-
 /**
  * Contract addresses, sourced from environment.
  *

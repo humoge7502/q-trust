@@ -13,7 +13,7 @@ import {
   getOrgSummary,
   verifyTransactionHash,
 } from "../services/verify.js";
-import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, PROTOCOL_CONTRACT_COUNT, publicClient, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
+import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, PROTOCOL_CONTRACT_COUNT, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
 import { requireApiKey } from "../middleware/auth.js"; // REG-18: prevent unauthenticated compute amplification
 import { fetchWithRetry } from "../services/upstream.js";
 import {
@@ -39,6 +39,9 @@ import {
   SchemaRegistryAbi,
   TrustAnchorRegistryAbi,
 } from "../lib/abis.js";
+import { getPublicClient } from "../services/rpc-pool.js";
+
+const publicClient = getPublicClient();
 
 function validateDid(did: string, reply: FastifyReply): string | undefined {
   if (!isValidAddress(did)) {

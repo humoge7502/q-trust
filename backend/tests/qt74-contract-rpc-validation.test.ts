@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { privateKeyToAccount } from "viem/accounts";
 
 const CONTRACT_KEYS = [
   "QTRUST_ASSET_REGISTRY_ADDRESS",
@@ -114,5 +115,106 @@ describe("QT-74 contract-address and RPC chain validation", () => {
       100,
     );
     expect(checks.map((check) => check.ok)).toEqual([true, true]);
+  });
+
+  it("lazily verifies endpoints before the first read (serverless path)", async () => {
+    process.env.QTRUST_USE_MAINNET = "false";
+    process.env.QTRUST_RPC_URLS = "https://lazy.example";
+    process.env.QTRUST_BASE_SEPOLIA_RPC = "https://lazy.example";
+    const { CHAIN_ID } = await import("../src/config.js");
+    const pool = await import("../src/services/rpc-pool.js");
+    const methods: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const parsed =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as { id?: number; method?: string })
+          : {};
+      methods.push(parsed.method ?? "");
+      const result =
+        parsed.method === "eth_chainId" ? `0x${CHAIN_ID.toString(16)}` : "0x2a";
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: parsed.id ?? 1, result }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      expect(await pool.getPublicClient().getBlockNumber()).toBe(42n);
+      expect(methods[0]).toBe("eth_chainId");
+      expect(methods).toContain("eth_blockNumber");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("rejects writes instead of falling back when every endpoint is disabled", async () => {
+    process.env.QTRUST_USE_MAINNET = "false";
+    process.env.QTRUST_RPC_URLS = "https://wrong-one.example,https://wrong-two.example";
+    process.env.QTRUST_BASE_SEPOLIA_RPC = "https://wrong-one.example";
+    const { CHAIN_ID } = await import("../src/config.js");
+    const pool = await import("../src/services/rpc-pool.js");
+    const checks = await pool.verifyRpcChainIds(
+      () => ({ getChainId: async () => CHAIN_ID + 1 }),
+      100,
+    );
+    expect(checks.every((check) => check.mismatched === true)).toBe(true);
+
+    const account = privateKeyToAccount(`0x${"11".repeat(32)}`);
+    const write = pool.getWalletClient(account).writeContract as unknown as (
+      args: object,
+    ) => Promise<unknown>;
+    await expect(write({})).rejects.toThrow(/chain-ID verification/);
+  });
+
+  it("does not let a transport-failed endpoint recover without wrong-chain revalidation", async () => {
+    process.env.QTRUST_USE_MAINNET = "false";
+    process.env.QTRUST_RPC_URLS = "https://flaky.example";
+    process.env.QTRUST_BASE_SEPOLIA_RPC = "https://flaky.example";
+    const pool = await import("../src/services/rpc-pool.js");
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let phase: "down" | "wrong" = "down";
+    const methods: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const parsed =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as { id?: number; method?: string })
+          : {};
+      methods.push(parsed.method ?? "");
+      if (phase === "down") throw new Error("network down");
+      // After the cooldown the endpoint is reachable but reports a wrong chain.
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: parsed.id ?? 1, result: "0x1" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      const first = await pool.verifyRpcChainIds(undefined, 50);
+      expect(first[0]).toMatchObject({ ok: false });
+      expect(first[0]?.mismatched).toBeUndefined();
+      const callsAfterFailure = methods.length;
+
+      // Within cooldown the unverified endpoint is neither used nor retried.
+      await expect(pool.getPublicClient().getBlockNumber()).rejects.toThrow(
+        /chain-ID verification/,
+      );
+      expect(methods.length).toBe(callsAfterFailure);
+
+      // After the cooldown the transport now works, but revalidation sees the
+      // wrong chain and permanently disables the endpoint.
+      now += 61_000;
+      phase = "wrong";
+      await expect(pool.getPublicClient().getBlockNumber()).rejects.toThrow(
+        /chain-ID verification/,
+      );
+      expect(methods.every((method) => method === "eth_chainId")).toBe(true);
+      const callsAfterWrongChain = methods.length;
+      await expect(pool.getPublicClient().getBlockNumber()).rejects.toThrow(
+        /chain-ID verification/,
+      );
+      expect(methods.length).toBe(callsAfterWrongChain);
+    } finally {
+      fetchSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
   });
 });
