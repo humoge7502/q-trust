@@ -29,9 +29,11 @@ const {
   verifyAccessTokenShared,
 } = await import("../src/services/enterprise-auth.js");
 const { setSharedRedisForTests } = await import("../src/services/shared-redis.js");
+const { setFamilyRevocationStoreForTests } = await import("../src/services/family-revocations.js");
 
 class FakeRedis {
   status = "ready";
+  failWrites = false;
   readonly store = new Map<string, { value: string; expiresAt: number }>();
 
   private sweep(key: string): void {
@@ -40,6 +42,7 @@ class FakeRedis {
   }
 
   async set(key: string, value: string, ...args: unknown[]): Promise<"OK"> {
+    if (this.failWrites) throw new Error("Redis write failed");
     let ttlMs: number | null = null;
     for (let i = 0; i < args.length; i += 1) {
       if (String(args[i]).toUpperCase() === "EX") {
@@ -90,6 +93,7 @@ describe("QT-108 session family revocation", () => {
 
   afterEach(() => {
     setSharedRedisForTests(undefined);
+    setFamilyRevocationStoreForTests(undefined);
     resetRevokedAccessTokens();
   });
 
@@ -351,5 +355,48 @@ describe("QT-108 session family revocation", () => {
     resetRevokedAccessTokens();
     tenantStore.reset();
     expect(await verifyAccessTokenShared(second.accessToken)).toBeNull();
+  });
+
+  it("keeps revocation durable when Redis write fails and repairs it on a second stale instance", async () => {
+    const fake = new FakeRedis();
+    setSharedRedisForTests(fake as unknown as Redis);
+    const durable = new Map<string, number>();
+    setFamilyRevocationStoreForTests({
+      async record(familyId, expiresAtSeconds) {
+        durable.set(familyId, expiresAtSeconds);
+      },
+      async isRevoked(familyId) {
+        const expiresAt = durable.get(familyId);
+        return expiresAt !== undefined && expiresAt > Math.floor(Date.now() / 1000);
+      },
+    });
+    const first = await onboard();
+    const refreshed = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/refresh",
+      payload: { refreshToken: first.refreshToken },
+    });
+    expect(refreshed.statusCode).toBe(200);
+    const second = refreshed.json() as { accessToken: string };
+    const familyId = claimsOf(second.accessToken).familyId!;
+
+    fake.failWrites = true;
+    const logout = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/logout",
+      headers: { authorization: `Bearer ${first.accessToken}` },
+    });
+    expect(logout.statusCode).toBe(200);
+    expect(durable.has(familyId)).toBe(true);
+    expect(fake.store.has(`qtrust:enterprise:revoked-family:${familyId}`)).toBe(false);
+
+    // A second process has no local revocation map and no hydrated tenant
+    // snapshot. Redis has recovered, but its marker is still absent; the
+    // durable record must still reject the family and repair the marker.
+    resetRevokedAccessTokens();
+    tenantStore.reset();
+    fake.failWrites = false;
+    expect(await verifyAccessTokenShared(second.accessToken)).toBeNull();
+    expect(fake.store.has(`qtrust:enterprise:revoked-family:${familyId}`)).toBe(true);
   });
 });

@@ -7,6 +7,7 @@ import {
   warnProcessLocalFallback,
 } from "./shared-redis.js";
 import { tenantStore } from "./tenant-store.js";
+import { getFamilyRevocationStore } from "./family-revocations.js";
 
 /**
  * Stage 4 & 5 — Enterprise User Authentication & Token Service.
@@ -133,11 +134,22 @@ export function isAccessTokenRevoked(jti: string): boolean {
 export async function revokeRefreshFamilyShared(familyId: string): Promise<boolean> {
   if (!familyId) return true;
   const nowSec = Math.floor(Date.now() / 1000);
-  revokedFamilies.set(familyId, nowSec + REVOKED_FAMILY_TTL_SECONDS);
+  const expiresAt = nowSec + REVOKED_FAMILY_TTL_SECONDS;
+  revokedFamilies.set(familyId, expiresAt);
   for (const [id, exp] of revokedFamilies) {
     if (exp <= nowSec) revokedFamilies.delete(id);
   }
+  const durable = getFamilyRevocationStore();
+  let durableOk = true;
+  if (durable) {
+    try {
+      await durable.record(familyId, expiresAt);
+    } catch {
+      durableOk = !isProduction();
+    }
+  }
   const redis = getSharedRedis();
+  let redisOk = !isProduction();
   if (isSharedRedisReady(redis)) {
     try {
       await redis.set(
@@ -146,16 +158,18 @@ export async function revokeRefreshFamilyShared(familyId: string): Promise<boole
         "EX",
         REVOKED_FAMILY_TTL_SECONDS,
       );
-      return true;
+      redisOk = true;
     } catch {
-      return !isProduction();
+      // A Redis marker loss is not fatal when the durable record above
+      // succeeded: verification repairs the marker from that record.
+      redisOk = !isProduction();
     }
+  } else if (configuredSharedRedisUrl() === null) {
+    warnProcessLocalFallback("Refresh-token family revocation");
+    redisOk = true;
   }
-  if (configuredSharedRedisUrl() !== null) {
-    return !isProduction();
-  }
-  warnProcessLocalFallback("Refresh-token family revocation");
-  return true;
+  if (durable) return durableOk;
+  return redisOk;
 }
 
 /**
@@ -172,13 +186,40 @@ export async function isRefreshTokenFamilyRevokedShared(familyId: string): Promi
     revokedFamilies.delete(familyId);
   }
   const redis = getSharedRedis();
-  if (isSharedRedisReady(redis)) {
+  const redisReady = isSharedRedisReady(redis);
+  if (redisReady) {
     try {
-      return (await redis.exists(REVOKED_FAMILY_PREFIX + familyId)) === 1;
+      if ((await redis.exists(REVOKED_FAMILY_PREFIX + familyId)) === 1) return true;
     } catch {
-      return isProduction();
+      if (isProduction()) return true;
     }
   }
+  // An absent Redis marker is not authoritative: a logout whose marker write
+  // failed still recorded the family durably. Check the database and repair
+  // the shared marker optimistically when found.
+  const durable = getFamilyRevocationStore();
+  if (durable) {
+    try {
+      if (await durable.isRevoked(familyId)) {
+        if (redisReady) {
+          try {
+            await redis.set(
+              REVOKED_FAMILY_PREFIX + familyId,
+              "1",
+              "EX",
+              REVOKED_FAMILY_TTL_SECONDS,
+            );
+          } catch {
+            // The durable record remains authoritative if marker repair fails.
+          }
+        }
+        return true;
+      }
+    } catch {
+      if (isProduction()) return true;
+    }
+  }
+  if (redisReady) return false;
   if (configuredSharedRedisUrl() !== null && isProduction()) {
     return true;
   }
