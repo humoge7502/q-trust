@@ -25,14 +25,18 @@ export function enterpriseConfigIssues(env: NodeJS.ProcessEnv = process.env): st
   }
 
   // QT-90: purpose-scoped peppers are separate from the JWT secret so that
-  // rotating one credential class does not invalidate another.
+  // rotating one credential class does not invalidate another. They are
+  // optional on upgrade: when absent, the stores fall back to the previous
+  // effective pepper (QTRUST_JWT_SECRET), preserving pre-existing tenant-key
+  // digests and scan-target labels. A value that is explicitly set but too
+  // short is a misconfiguration and still fails closed.
   const tenantPepper = env.QTRUST_TENANT_KEY_PEPPER?.trim() ?? "";
-  if (tenantPepper.length < 16) {
-    issues.push("QTRUST_TENANT_KEY_PEPPER must be set to at least 16 characters in production");
+  if (tenantPepper.length > 0 && tenantPepper.length < 16) {
+    issues.push("QTRUST_TENANT_KEY_PEPPER must be at least 16 characters when set in production");
   }
   const scanPepper = env.QTRUST_SCAN_TARGET_PEPPER?.trim() ?? "";
-  if (scanPepper.length < 16) {
-    issues.push("QTRUST_SCAN_TARGET_PEPPER must be set to at least 16 characters in production");
+  if (scanPepper.length > 0 && scanPepper.length < 16) {
+    issues.push("QTRUST_SCAN_TARGET_PEPPER must be at least 16 characters when set in production");
   }
 
   return issues;

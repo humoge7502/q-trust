@@ -5,6 +5,7 @@ import {
   keyFingerprint,
   keyFingerprintAsync,
 } from "../src/services/operator-sessions.js";
+import { enterpriseConfigIssues } from "../src/services/enterprise-config.js";
 import { hashScanTarget } from "../src/services/scan-history-store.js";
 import { tenantStore } from "../src/services/tenant-store.js";
 
@@ -63,8 +64,30 @@ describe("QT-90 purpose-scoped peppers survive unrelated rotation", () => {
   });
 });
 
+describe("QT-90 production configuration compatibility", () => {
+  it("accepts a pre-existing deployment without the new peppers, but rejects explicit short values", () => {
+    const legacy = {
+      NODE_ENV: "production",
+      QTRUST_JWT_SECRET: "j".repeat(40),
+      QTRUST_KMS_MASTER_KEY: "a".repeat(64),
+      QTRUST_BILLING_WEBHOOK_SECRET: "b".repeat(32),
+    } as NodeJS.ProcessEnv;
+    expect(enterpriseConfigIssues(legacy)).toEqual([]);
+
+    const misconfigured = enterpriseConfigIssues({
+      ...legacy,
+      QTRUST_TENANT_KEY_PEPPER: "too-short",
+      QTRUST_SCAN_TARGET_PEPPER: "also-short",
+    } as NodeJS.ProcessEnv);
+    expect(misconfigured).toEqual([
+      expect.stringContaining("QTRUST_TENANT_KEY_PEPPER"),
+      expect.stringContaining("QTRUST_SCAN_TARGET_PEPPER"),
+    ]);
+  });
+});
+
 describe("QT-90 pepper migration from the JWT fallback", () => {
-  it("verifies and lazily rehashes a pre-existing tenant key, then supports previous-pepper rotation", () => {
+  it("upgrades a pre-existing store without the new peppers, then supports rotation and explicit reissue", () => {
     const legacyJwt = "qt90-legacy-jwt-pepper-0123456789";
     const dedicatedPepper = "qt90-dedicated-tenant-pepper-0123456789";
     const rotatedPepper = "qt90-rotated-tenant-pepper-9876543210";
@@ -83,12 +106,23 @@ describe("QT-90 pepper migration from the JWT fallback", () => {
     expect(tenantStore.lookupTenantApiKey(minted.plaintextKey)?.id).toBe(minted.record.id);
     const legacySnapshot = tenantStore.exportState();
 
-    // Upgrade: production now requires a dedicated pepper; the old JWT-derived
-    // digest must still resolve during transition and be upgraded in place.
+    // Deploy the QT-90 build as an existing production deployment would: no
+    // dedicated pepper yet. Production must not reject it or invalidate the
+    // JWT-derived digest that is already in the store.
     setEnv("NODE_ENV", "production");
-    setEnv("QTRUST_TENANT_KEY_PEPPER", dedicatedPepper);
     tenantStore.reset();
     tenantStore.importState(legacySnapshot);
+    expect(tenantStore.lookupTenantApiKey(minted.plaintextKey)?.id).toBe(minted.record.id);
+    const stillLegacy = tenantStore
+      .exportState()
+      .apiKeys.find((key) => key.id === minted.record.id);
+    expect(stillLegacy?.keyHash).toBe(
+      createHmac("sha256", legacyJwt).update(minted.plaintextKey).digest("hex"),
+    );
+
+    // Introduce the dedicated pepper: the old digest is accepted, then lazily
+    // rehashed to the new pepper.
+    setEnv("QTRUST_TENANT_KEY_PEPPER", dedicatedPepper);
     expect(tenantStore.lookupTenantApiKey(minted.plaintextKey)?.id).toBe(minted.record.id);
     const upgraded = tenantStore
       .exportState()
@@ -109,17 +143,45 @@ describe("QT-90 pepper migration from the JWT fallback", () => {
     expect(rotated?.keyHash).toBe(
       createHmac("sha256", rotatedPepper).update(minted.plaintextKey).digest("hex"),
     );
+
+    // Explicit reissue path when the previous pepper was not preserved: the
+    // old digest stops resolving and a newly issued key under the current
+    // pepper works.
+    setEnv("QTRUST_TENANT_KEY_PEPPER", "qt90-replacement-tenant-pepper-0123456789");
+    setEnv("QTRUST_TENANT_KEY_PEPPER_PREVIOUS", undefined);
+    setEnv("QTRUST_JWT_SECRET", "qt90-unrelated-newer-jwt-0123456789");
+    expect(tenantStore.lookupTenantApiKey(minted.plaintextKey)).toBeNull();
+    const reissued = tenantStore.createTenantApiKey({
+      orgId: org.id,
+      name: "reissued",
+      scopes: ["scan:read"],
+      createdBy: "test",
+    });
+    expect(tenantStore.lookupTenantApiKey(reissued.plaintextKey)?.id).toBe(reissued.record.id);
     tenantStore.reset();
   });
 
-  it("preserves scan-target label continuity when the dedicated pepper is initialized to the old effective value", () => {
+  it("preserves scan-target labels across the transition and segments them only when explicitly rotated", () => {
+    const legacyJwt = "qt90-legacy-scan-jwt-pepper-0123456789";
     setEnv("NODE_ENV", "test");
     setEnv("QTRUST_SCAN_TARGET_PEPPER", undefined);
-    setEnv("QTRUST_JWT_SECRET", "qt90-legacy-scan-jwt-pepper-0123456789");
+    setEnv("QTRUST_JWT_SECRET", legacyJwt);
     const legacyLabel = hashScanTarget("/repo/example");
 
-    setEnv("QTRUST_SCAN_TARGET_PEPPER", "qt90-legacy-scan-jwt-pepper-0123456789");
+    // Existing production deployment without the dedicated pepper keeps the
+    // previous effective pepper (JWT), and therefore the same label.
+    setEnv("NODE_ENV", "production");
+    expect(hashScanTarget("/repo/example")).toBe(legacyLabel);
+
+    // Compatible cutover: initialize the dedicated pepper to the previous
+    // effective value before rotating the JWT secret.
+    setEnv("QTRUST_SCAN_TARGET_PEPPER", legacyJwt);
     setEnv("QTRUST_JWT_SECRET", "qt90-rotated-jwt-secret-0123456789");
     expect(hashScanTarget("/repo/example")).toBe(legacyLabel);
+
+    // Rotating the scan pepper is explicit history segmentation: future
+    // labels change, while already-stored labels remain.
+    setEnv("QTRUST_SCAN_TARGET_PEPPER", "qt90-fresh-scan-pepper-0123456789");
+    expect(hashScanTarget("/repo/example")).not.toBe(legacyLabel);
   });
 });

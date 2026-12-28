@@ -20,21 +20,22 @@ const { Pool } = pg;
 
 /**
  * Server-side pepper for scan-target labels (QT-35). Mirrors the tenant-key
- * pepper pattern: dedicated env first, then the JWT secret (required >= 32
- * chars in production), then a clearly-marked dev-only constant so local
- * runs stay deterministic. Read per call so rotation takes effect without a
- * restart of the module.
+ * pepper pattern: dedicated env first, then the previous effective pepper
+ * (the JWT secret, required >= 32 chars in production) so existing labels
+ * keep their continuity during the QT-90 transition, then a clearly-marked
+ * dev-only constant so local runs stay deterministic. Read per call so
+ * rotation takes effect without a restart of the module.
  */
 function scanTargetPepper(): string {
   const dedicated = process.env.QTRUST_SCAN_TARGET_PEPPER?.trim();
   if (dedicated && dedicated.length >= 16) return dedicated;
-  // QT-90: production must use its own pepper, so rotating the JWT secret
-  // cannot change every stored scan-target label.
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("QTRUST_SCAN_TARGET_PEPPER (>= 16 chars) must be configured in production");
-  }
   const jwt = process.env.QTRUST_JWT_SECRET?.trim();
   if (jwt && jwt.length >= 16) return jwt;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "QTRUST_SCAN_TARGET_PEPPER or QTRUST_JWT_SECRET (>= 16 chars) must be configured in production",
+    );
+  }
   return "qtrust-scan-target-pepper-dev-only";
 }
 

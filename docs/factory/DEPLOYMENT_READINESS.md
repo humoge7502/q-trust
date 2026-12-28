@@ -60,18 +60,23 @@ Additional production settings to pin explicitly:
 - Email verification delivery (CTO-J, optional): `QTRUST_EMAIL_WEBHOOK_URL`
   (+ optional `QTRUST_EMAIL_WEBHOOK_TOKEN`); absent → `delivered: false`,
   `providerConfigured: false` (no fake success)
-- `QTRUST_TENANT_KEY_PEPPER` and `QTRUST_SCAN_TARGET_PEPPER` (both >=16 chars)
-  — purpose-scoped HMAC peppers required in production; each must be wired
-  through `docker-compose.yml` and the secret manager. Existing deployments
-  that used the JWT fallback must set the initial dedicated value to the
-  previous effective pepper to preserve existing tenant-key digests and
-  scan-target label continuity. For tenant-key rotation, set
-  `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` to the previous dedicated pepper (or
-  keep the old JWT secret available during transition); successful legacy
-  lookups are rehashed to the current pepper. Scan-target hashes cannot be
-  re-derived from stored labels, so changing that pepper is an explicit
-  history-segmentation decision (old labels remain, new scans use the new
-  pepper).
+- `QTRUST_TENANT_KEY_PEPPER` and `QTRUST_SCAN_TARGET_PEPPER` (optional;
+  >=16 chars when set) — purpose-scoped HMAC peppers wired through
+  `docker-compose.yml` and the secret manager. Existing production
+  deployments are NOT rejected when they are absent: each store falls back to
+  `QTRUST_JWT_SECRET`, the previous effective pepper, so pre-existing
+  tenant-key digests and scan-target labels keep working. For a compatible
+  cutover, first set both dedicated values to the previous effective pepper
+  (normally the current `QTRUST_JWT_SECRET`) in one release; do not generate
+  fresh random values during rollout. After that, rotating the JWT secret no
+  longer affects tenant keys or scan labels. For tenant-key rotation, set
+  `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` to the retired pepper(s)
+  (comma-separated accepted) and use a fresh current pepper; successful
+  legacy lookups are rehashed to the current pepper. Scan-target hashes
+  cannot be re-derived from stored labels, so changing that pepper is an
+  explicit history-segmentation decision (old labels remain, new scans use
+  the new pepper). If previous material was lost, existing tenant keys must
+  be reissued; scan-target history cannot be restored.
 
 `.env.example` documents secret tiers and placeholders; it contains no real
 secrets. `.gitignore` excludes `.env`, local caches, and build output.
