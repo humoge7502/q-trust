@@ -14,6 +14,11 @@ class AssetFinding(BaseModel):
     algorithm: str | None = None
     key_type: str | None = None
     key_size: int | None = None
+    # NIST-style strength (e.g. 112 for RSA-2048, 128 for AES-128). This is
+    # NOT the key size: RSA-2048 has ``key_size == 2048`` and
+    # ``classical_security_level == 112``. Kept separate so a CBOM round-trip
+    # cannot silently replace one figure with the other.
+    classical_security_level: int | None = None
     vendor: str | None = None
     criticality: str = Field("medium", description="low, medium, high, or critical")
     fingerprint_sha256: str | None = None
