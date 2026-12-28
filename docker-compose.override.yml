@@ -9,7 +9,7 @@
 services:
   api:
     environment:
-      - QTRUST_PG_URL=${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}
+      - QTRUST_PG_URL=${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_APP_USER:-qtrust_app}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}
       # The local API must never proxy scanner/GPU routes: .env carries the
       # public tunnel URL for the Vercel deploy, and forwarding to it from the
       # local container loops back into this same API. The hosted function is

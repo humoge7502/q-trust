@@ -28,7 +28,7 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | Variable | Service | Requirement |
 |---|---|---|
 | `NODE_ENV` | `api`, `frontend` | `production` |
-| `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI (non-superuser role, SSL enabled) |
+| `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI for a non-superuser role without `BYPASSRLS`, SSL enabled (Compose creates `POSTGRES_APP_USER`, default `qtrust_app`) |
 | `QTRUST_REDIS_URL` | `api`, `planner` | Authenticated Redis 7 URI (`rediss://...`) |
 | `QTRUST_JWT_SECRET` | `api` | Random high-entropy secret (`>= 32` characters) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |

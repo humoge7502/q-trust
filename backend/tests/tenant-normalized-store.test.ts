@@ -27,6 +27,9 @@ class RecordingClient implements TenantPersistenceClient {
   async query(sql: string, params: unknown[] = []): Promise<TenantPersistenceResult> {
     this.calls.push({ sql, params });
     const custom = this.responder?.(sql, params);
+    if (/FROM pg_roles/.test(sql) && (!custom || custom.rows.length === 0)) {
+      return result([{ rolsuper: false, rolbypassrls: false }]);
+    }
     if (custom) return custom;
     return result([]);
   }
