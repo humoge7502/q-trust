@@ -72,6 +72,10 @@
       {
         "text": "Testing Strategy",
         "path": "TESTING.md"
+      },
+      {
+        "text": "Known Limitations",
+        "path": "KNOWN_LIMITATIONS.md"
       }
     ]
   },
