@@ -1,4 +1,5 @@
 import type {
+  SubscriptionStatus,
   TenantPersistenceClient,
   TenantPersistencePool,
   TenantStoreSnapshot,
@@ -561,7 +562,7 @@ export async function hydrateNormalizedState(
           id: String(r.org_id),
           orgId: String(r.org_id),
           planTier: String(r.plan_id) as "free" | "pro" | "enterprise",
-          status: String(r.status) as "active" | "trialing" | "past_due" | "canceled",
+        status: String(r.status) as SubscriptionStatus,
           billingCycle: String(r.billing_cycle ?? "monthly") as "monthly" | "annual",
           providerCustomerId: r.provider_customer_id ? String(r.provider_customer_id) : null,
           providerSubscriptionId: r.provider_subscription_id
