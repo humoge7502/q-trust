@@ -47,10 +47,11 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
   const memoryMutationQueues = new Map<string, Promise<void>>();
 
   type StoredSubscriptionRemoval = { key: string; raw: string };
+  type MutationFence = { key: string; token: string } | null;
 
   async function withMemoryMutationLock<T>(
     address: string,
-    task: () => Promise<T>,
+    task: (fence: MutationFence) => Promise<T>,
   ): Promise<T> {
     const key = address.toLowerCase();
     const previous = memoryMutationQueues.get(key) ?? Promise.resolve();
@@ -62,7 +63,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     memoryMutationQueues.set(key, tail);
     await previous.catch(() => undefined);
     try {
-      return await task();
+      return await task(null);
     } finally {
       release();
       if (memoryMutationQueues.get(key) === tail) memoryMutationQueues.delete(key);
@@ -71,7 +72,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
 
   async function withRedisMutationLock<T>(
     address: string,
-    task: () => Promise<T>,
+    task: (fence: MutationFence) => Promise<T>,
   ): Promise<T> {
     const client = redisStore();
     const key = `qtrust:webhooks:lock:${address.toLowerCase()}`;
@@ -89,7 +90,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       throw new WebhookStoreUnavailableError("Webhook mutation lock timeout");
     }
     try {
-      return await task();
+      return await task({ key, token });
     } finally {
       try {
         await client.eval(
@@ -104,7 +105,10 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     }
   }
 
-  async function withMutationLock<T>(address: string, task: () => Promise<T>): Promise<T> {
+  async function withMutationLock<T>(
+    address: string,
+    task: (fence: MutationFence) => Promise<T>,
+  ): Promise<T> {
     return redisConfigured()
       ? withRedisMutationLock(address, task)
       : withMemoryMutationLock(address, task);
@@ -206,22 +210,38 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
   async function commitSubscriptionChange(
     removals: StoredSubscriptionRemoval[],
     additions: Array<{ key: string; value: string }>,
+    fence: MutationFence,
   ): Promise<number> {
     if (redisConfigured()) {
-      const tx = redisStore().multi();
-      for (const { key, raw } of removals) tx.srem(key, raw);
-      for (const { key, value } of additions) tx.sadd(key, value);
-      const results = await tx.exec();
-      if (!results) {
-        throw new WebhookStoreUnavailableError("Webhook transaction was not executed");
-      }
-      let removed = 0;
-      results.forEach((entry, index) => {
-        const [error, value] = entry;
-        if (error) throw error;
-        if (index < removals.length) removed += Number(value ?? 0);
-      });
-      return removed;
+      if (!fence) throw new WebhookStoreUnavailableError("Webhook mutation lock missing");
+      // Fenced atomic commit: verify the caller still owns the mutation lock
+      // before changing anything, then apply all removals/additions in one
+      // Lua invocation. A writer whose lease expired while planning cannot
+      // overwrite a newer subscription plan or race quota checks.
+      const args: string[] = [fence.token, String(removals.length)];
+      for (const { key, raw } of removals) args.push(key, raw);
+      for (const { key, value } of additions) args.push(key, value);
+      const removed = await redisStore().eval(
+        `if redis.call('get', KEYS[1]) ~= ARGV[1] then
+           return redis.error_reply('WEBHOOK_LOCK_LOST')
+         end
+         local removed = 0
+         local rem = tonumber(ARGV[2])
+         local i = 3
+         for _ = 1, rem do
+           removed = removed + redis.call('srem', ARGV[i], ARGV[i + 1])
+           i = i + 2
+         end
+         while i <= #ARGV do
+           redis.call('sadd', ARGV[i], ARGV[i + 1])
+           i = i + 2
+         end
+         return removed`,
+        1,
+        fence.key,
+        ...args,
+      );
+      return Number(removed ?? 0);
     }
 
     let removed = 0;
@@ -281,7 +301,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       // instead of appending a duplicate record. QT-103: serialized per
       // address and committed atomically, so a failed or concurrent mutation
       // cannot lose the previously acknowledged subscription.
-      const limitExceeded = await withMutationLock(address, async () => {
+      const limitExceeded = await withMutationLock(address, async (fence) => {
         const plan = await planSubscriptionUpsert(address, url);
         if (plan.limitExceeded) return true;
         await commitSubscriptionChange(
@@ -290,6 +310,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
             key: event === "*" ? "subscribers:*" : `subscribers:${event}`,
             value: stored,
           })),
+          fence,
         );
         return false;
       });
@@ -331,12 +352,12 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     // exact event list back.
     let removed = 0;
     try {
-      removed = await withMutationLock(address, async () => {
+      removed = await withMutationLock(address, async (fence) => {
         const keys = events && events.length
           ? events.map((event) => (event === "*" ? "subscribers:*" : `subscribers:${event}`))
           : await storeKeys();
         const removals = await collectSubscriptionRemovals(keys, address, url);
-        return commitSubscriptionChange(removals, []);
+        return commitSubscriptionChange(removals, [], fence);
       });
     } catch (err) {
       request.log.warn({ err }, "Webhook unsubscription storage failed");

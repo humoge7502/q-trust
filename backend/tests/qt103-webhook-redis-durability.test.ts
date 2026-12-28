@@ -10,8 +10,14 @@ class FakeWebhookRedis {
   status = "ready";
   failExec = false;
   execDelayMs = 0;
+  now = 1_000_000;
+  holdNextMembers: ((snapshot: string[]) => Promise<void>) | null = null;
   private sets = new Map<string, Set<string>>();
-  private locks = new Map<string, string>();
+  private locks = new Map<string, { token: string; expiresAt: number }>();
+
+  advance(ms: number): void {
+    this.now += ms;
+  }
 
   async sadd(key: string, value: string): Promise<number> {
     let set = this.sets.get(key);
@@ -32,7 +38,11 @@ class FakeWebhookRedis {
   }
 
   async smembers(key: string): Promise<string[]> {
-    return Array.from(this.sets.get(key) ?? []);
+    const result = Array.from(this.sets.get(key) ?? []);
+    const hook = this.holdNextMembers;
+    this.holdNextMembers = null;
+    if (hook) await hook(result);
+    return result;
   }
 
   async scan(_cursor: string, _match: string, _pattern: string, _count: string, _size: number): Promise<[string, string[]]> {
@@ -40,14 +50,45 @@ class FakeWebhookRedis {
   }
 
   async set(key: string, value: string, ...args: string[]): Promise<"OK" | null> {
+    const pxIndex = args.indexOf("PX");
+    const ttl = pxIndex >= 0 ? Number(args[pxIndex + 1]) : null;
+    const existing = this.locks.get(key);
+    if (existing && existing.expiresAt <= this.now) this.locks.delete(key);
     if (args.includes("NX") && this.locks.has(key)) return null;
-    this.locks.set(key, value);
+    this.locks.set(key, {
+      token: value,
+      expiresAt: ttl !== null && Number.isFinite(ttl) ? this.now + ttl : Number.POSITIVE_INFINITY,
+    });
     return "OK";
   }
 
-  async eval(_script: string, _numKeys: number, key: string, token: string): Promise<number> {
-    if (this.locks.get(key) !== token) return 0;
-    this.locks.delete(key);
+  async eval(script: string, _numKeys: number, ...args: string[]): Promise<number> {
+    const isCommit = script.includes("redis.call('srem'");
+    if (this.execDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.execDelayMs));
+    }
+    if (isCommit && this.failExec) throw new Error("Redis connection lost during EXEC");
+    const [key, token, ...rest] = args;
+    if (isCommit) {
+      const lock = this.locks.get(key!);
+      if (!lock || lock.token !== token || lock.expiresAt <= this.now) {
+        this.locks.delete(key!);
+        throw new Error("WEBHOOK_LOCK_LOST");
+      }
+      const removalCount = Number(rest[0] ?? 0);
+      let index = 1;
+      let removed = 0;
+      for (let i = 0; i < removalCount; i += 1) {
+        removed += this.removeSync(rest[index++]!, rest[index++]!);
+      }
+      while (index < rest.length) {
+        this.addSync(rest[index++]!, rest[index++]!);
+      }
+      return removed;
+    }
+    const lock = this.locks.get(key!);
+    if (!lock || lock.token !== token || lock.expiresAt <= this.now) return 0;
+    this.locks.delete(key!);
     return 1;
   }
 
@@ -252,6 +293,50 @@ describe("QT-103 durable webhook subscriptions with configured Redis", () => {
       const subscribers = listed.json().subscribers as Array<{ events: string[] }>;
       expect(subscribers).toHaveLength(1);
       expect(subscribers[0].events).toHaveLength(1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("fences a mutation paused beyond its lease while a competing writer commits", async () => {
+    const fake = new FakeWebhookRedis();
+    const app = await makeApp(fake);
+    try {
+      const url = "https://example.com/qt103-fenced";
+      expect(
+        (await subscribe(app, url, ["event.alpha"], "secret-alpha-0123456789")).statusCode,
+      ).toBe(200);
+
+      let held = false;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      fake.holdNextMembers = async () => {
+        held = true;
+        await gate;
+      };
+      const paused = subscribe(app, url, ["event.gamma"], "secret-gamma-0123456789");
+      for (let i = 0; i < 200 && !held; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      }
+      expect(held).toBe(true);
+
+      // Let the first writer's lock expire; a competing writer can now
+      // acquire it, commit its plan and release its own lease.
+      fake.advance(6000);
+      const competing = await subscribe(app, url, ["event.beta"], "secret-beta-0123456789");
+      expect(competing.statusCode).toBe(200);
+
+      release();
+      const stale = await paused;
+      expect(stale.statusCode).toBe(503);
+      const listed = await listSubscribers(app);
+      expect(listed.statusCode).toBe(200);
+      const subscribers = listed.json().subscribers as Array<{ events: string[] }>;
+      expect(subscribers).toHaveLength(1);
+      expect(subscribers[0].events).toEqual(["event.beta"]);
+      expect(fake.recordCount()).toBe(1);
     } finally {
       await app.close();
     }
