@@ -333,3 +333,61 @@ def test_ttl_is_honoured(ttl):
     issued = datetime.fromisoformat(passport["issued_at"])
     expires = datetime.fromisoformat(passport["expires_at"])
     assert (expires - issued).days == ttl
+
+def test_classical_security_level_does_not_overwrite_key_size():
+    """RSA-2048 has 112 classical security bits -- not 2048, and not 112.
+
+    ``key_size`` must stay the size of the key material. Reading
+    ``classicalSecurityLevel`` first made every RSA-2048 asset re-import with
+    ``key_size = 112``, which silently corrupts an estate's key-size
+    distribution on any CBOM round-trip.
+    """
+    cbom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        "components": [
+            {
+                "type": "cryptographic-asset",
+                "name": "web-tls",
+                "cryptoProperties": {
+                    "assetType": "certificate",
+                    "algorithmProperties": {
+                        "algorithmFamily": "RSA",
+                        "parameterSetIdentifier": 2048,
+                        "classicalSecurityLevel": 112,
+                    },
+                    "certificateProperties": {"subjectName": "api.example.in"},
+                },
+            }
+        ],
+    }
+
+    finding = findings_from_cbom(cbom)[0]
+
+    assert finding.key_size == 2048
+    assert finding.classical_security_level == 112
+
+
+def test_key_size_is_unset_when_only_strength_is_declared():
+    """A CBOM that declares strength but no parameter set must not fabricate.
+
+    ``classicalSecurityLevel`` alone does not identify a key size, so the
+    finding reports no key size rather than inventing one from the strength.
+    """
+    cbom = {
+        "components": [
+            {
+                "type": "cryptographic-asset",
+                "name": "opaque",
+                "cryptoProperties": {
+                    "algorithmProperties": {"algorithmFamily": "RSA",
+                                            "classicalSecurityLevel": 128},
+                },
+            }
+        ]
+    }
+
+    finding = findings_from_cbom(cbom)[0]
+
+    assert finding.key_size is None
+    assert finding.classical_security_level == 128

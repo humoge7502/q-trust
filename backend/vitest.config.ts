@@ -24,12 +24,9 @@ export default defineConfig({
     env: {
       QTRUST_TENANT_PERSISTENCE: "0",
       QTRUST_PG_URL: "",
-      // server.ts treats the module as standalone unless this is "0", and the
-      // standalone path binds 0.0.0.0:3001 and calls process.exit(1) on
-      // EADDRINUSE. Several suites import the server, so under Vitest's worker
-      // pool the second one to run died with "address already in use" and took
-      // its test file with it — a harness bug that looked like a failing test.
-      // Tests drive the app through app.inject(); none of them need a listener.
+      // QT-317: tests use buildServer().inject() and must never bind the
+      // standalone HTTP listener on port 3001 (which races across workers and
+      // exits the worker on EADDRINUSE).
       QTRUST_STANDALONE: "0",
     },
   },

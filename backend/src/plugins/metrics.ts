@@ -10,7 +10,7 @@
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import client from "prom-client";
-import { requireApiKey } from "../middleware/auth.js"; // REG-18
+import { requireApiKey, requireOperatorKey } from "../middleware/auth.js"; // REG-18
 
 const registry = new client.Registry();
 
@@ -93,7 +93,7 @@ export function registerMetrics(server: FastifyInstance): void {
     // an unauthenticated recon surface. In production it is gated behind
     // the same API-key middleware as the rest of the API; local dev stays
     // open so Prometheus against a laptop still works out of the box.
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, requireOperatorKey],
   }, async (_request, reply) => {
     reply.header("content-type", registry.contentType);
     return registry.metrics();

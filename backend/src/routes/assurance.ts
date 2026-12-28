@@ -1,5 +1,7 @@
 import type { FastifyInstance } from "fastify";
+import { Type } from "@sinclair/typebox";
 import { requireApiKey } from "../middleware/auth.js";
+import { enforceUsageQuota } from "../middleware/metering.js";
 import {
   AssuranceInputError,
   MAX_ASSURANCE_FINDINGS,
@@ -9,6 +11,24 @@ import { PythonSaturatedError } from "../services/python-limiter.js";
 
 const OPS = new Set(["report", "agility", "crqc", "packs"]);
 
+const AssuranceReportBody = Type.Object(
+  {
+    findings: Type.Array(Type.Any(), { maxItems: MAX_ASSURANCE_FINDINGS }),
+    op: Type.Optional(
+      Type.Union([
+        Type.Literal("report"),
+        Type.Literal("agility"),
+        Type.Literal("crqc"),
+        Type.Literal("packs"),
+      ]),
+    ),
+    pack: Type.Optional(Type.String({ maxLength: 128 })),
+    top: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+    crqc: Type.Optional(Type.Object({}, { additionalProperties: true })),
+  },
+  { additionalProperties: false },
+);
+
 /**
  * POST /v1/assurance/report — crypto-agility grade, CRQC financial exposure
  * and sector-pack verdicts for one CBOM. API-key gated because each request
@@ -16,8 +36,9 @@ const OPS = new Set(["report", "agility", "crqc", "packs"]);
  */
 export async function registerAssuranceRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/assurance/report", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, enforceUsageQuota("reports")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+    schema: { body: AssuranceReportBody },
   }, async (request, reply) => {
     const body = request.body as {
       findings?: unknown;

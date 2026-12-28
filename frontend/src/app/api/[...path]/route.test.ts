@@ -88,8 +88,6 @@ describe("S-1 proxy route allowlist", () => {
     it.each([
       ["v1", "risk", "score"],
       ["v1", "risk", "summary"],
-      ["v1", "compliance", "evaluate"],
-      ["v1", "compliance", "full-report"],
       ["v1", "credentials", "verify"],
       ["v1", "evidence", "verify"],
       ["v1", "roadmap", "generate"],
@@ -98,7 +96,8 @@ describe("S-1 proxy route allowlist", () => {
       expect(res.status).not.toBe(403);
     });
 
-    // F1 (2026-12-12): scan/plans/gpu/evidence-create/assurance are
+    // F1 (2026-12-12) and QT-81: scan/plans/gpu/evidence-create/assurance
+    // compute and the AI/advice/compliance compute routes are
     // requireApiKey-gated at the backend, so they are operator routes now.
     // Anonymous callers get the machine-readable operator prompt; with a
     // caller credential the proxy forwards it (never the server key).
@@ -121,6 +120,11 @@ describe("S-1 proxy route allowlist", () => {
       ["POST", ["v1", "scan", "dependencies"]],
       ["POST", ["v1", "ai", "codebert", "classify"]],
       ["POST", ["v1", "ai", "dependencies", "analyze"]],
+      ["POST", ["v1", "ai", "recommendations"]],
+      ["POST", ["v1", "ai", "migrate", "assist"]],
+      ["POST", ["v1", "advise"]],
+      ["POST", ["v1", "compliance", "evaluate"]],
+      ["POST", ["v1", "compliance", "full-report"]],
       // QT-14: /v1/evaluate is requireApiKey-gated on the backend now.
       ["POST", ["v1", "evaluate"]],
     ])("%s %j requires the caller's own key (never the server key)", async (method, segments) => {
