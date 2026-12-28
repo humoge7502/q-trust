@@ -94,12 +94,9 @@ export async function registerHealthRoutes(
   });
 
   let readyCache: { at: number; code: number; body: unknown } | null = null;
+  let readyInFlight: Promise<{ code: number; body: unknown }> | null = null;
 
-  const readyHandler = async (_request: unknown, reply: { code: (n: number) => { send: (b: unknown) => unknown } }) => {
-    const now = Date.now();
-    if (readyCache && now - readyCache.at < readyCacheTtlMs()) {
-      return reply.code(readyCache.code).send(readyCache.body);
-    }
+  const computeReadiness = async (): Promise<{ code: number; body: unknown }> => {
     const [postgres, redis, rpcChainId] = await Promise.all([
       deps.checkPostgres().catch(() => "down" as DepStatus),
       deps.checkRedis().catch(() => "down" as DepStatus),
@@ -146,8 +143,29 @@ export async function registerHealthRoutes(
       checks,
     };
     const code = ready ? 200 : 503;
-    readyCache = { at: Date.now(), code, body };
-    return reply.code(code).send(body);
+    return { code, body };
+  };
+
+  const readyHandler = async (_request: unknown, reply: { code: (n: number) => { send: (b: unknown) => unknown } }) => {
+    const now = Date.now();
+    const ttl = readyCacheTtlMs();
+    if (ttl > 0 && readyCache && now - readyCache.at < ttl) {
+      return reply.code(readyCache.code).send(readyCache.body);
+    }
+    if (!readyInFlight) {
+      readyInFlight = computeReadiness()
+        .then((result) => {
+          readyCache = { at: Date.now(), ...result };
+          return result;
+        })
+        .finally(() => {
+          // A rejected probe must not leave a permanently poisoned in-flight
+          // promise; the next request retries after this failure settles.
+          readyInFlight = null;
+        });
+    }
+    const result = await readyInFlight;
+    return reply.code(result.code).send(result.body);
   };
 
   app.get("/ready", readyHandler);
