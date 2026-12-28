@@ -64,6 +64,11 @@ export function runtimeConfigIssues(env: NodeJS.ProcessEnv = process.env): strin
     issues.push("QTRUST_BILLING_PROVIDER must be 'stripe' when set");
   }
 
+  const kmsInitMode = env.QTRUST_KMS_INIT_MODE?.trim();
+  if (kmsInitMode && kmsInitMode !== "bootstrap" && kmsInitMode !== "existing") {
+    issues.push("QTRUST_KMS_INIT_MODE must be 'bootstrap' or 'existing' when set");
+  }
+
   const mainnet = env.QTRUST_USE_MAINNET;
   if (mainnet !== undefined && mainnet !== "true" && mainnet !== "false") {
     issues.push("QTRUST_USE_MAINNET must be 'true' or 'false' when set");

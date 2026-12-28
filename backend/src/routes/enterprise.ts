@@ -1117,7 +1117,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         // F-11: tenants see only their own per-tenant ring.
         scope: "per-tenant",
         orgId: claims.orgId,
-        keys: kmsManager.listKeysForOrg(claims.orgId),
+        keys: await kmsManager.listKeysForOrg(claims.orgId),
       });
     },
   );
@@ -1135,7 +1135,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     async (request, reply) => {
       const claims = request.enterpriseUser!;
       const { payload } = request.body as { payload: string };
-      const signature = kmsManager.signHybridForOrg(claims.orgId, payload);
+      const signature = await kmsManager.signHybridForOrg(claims.orgId, payload);
       tenantStore.recordUsage(claims.orgId, "kms_signs", 1);
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
@@ -1179,7 +1179,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         payload: string;
         signature: Parameters<typeof kmsManager.verifyHybrid>[1];
       };
-      const result = kmsManager.verifyHybridForOrg(claims.orgId, payload, signature);
+      const result = await kmsManager.verifyHybridForOrg(claims.orgId, payload, signature);
       trackAnalytics(request.log, "kms_sign_verified", {
         valid: result.valid,
         key_known: result.keyKnown,
@@ -1193,7 +1193,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     { preHandler: requirePermission("kms:rotate") },
     async (request, reply) => {
       const claims = request.enterpriseUser!;
-      const newKey = kmsManager.rotateKeyForOrg(claims.orgId);
+      const newKey = await kmsManager.rotateKeyForOrg(claims.orgId);
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
         actorUserId: claims.sub,
@@ -1208,7 +1208,10 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         category: "kms_rotation",
         message: `KMS master key rotated to ${newKey.keyId} by ${claims.email}`,
       });
-      return reply.code(200).send({ activeKey: newKey, totalKeyVersions: kmsManager.listKeysForOrg(claims.orgId).length });
+      return reply.code(200).send({
+        activeKey: newKey,
+        totalKeyVersions: (await kmsManager.listKeysForOrg(claims.orgId)).length,
+      });
     },
   );
 
@@ -1235,7 +1238,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     async (request, reply) => {
       const claims = request.enterpriseUser!;
       const audit = tenantStore.getAuditLogs(claims.orgId, 10);
-      const keys = kmsManager.listKeysForOrg(claims.orgId);
+      const keys = await kmsManager.listKeysForOrg(claims.orgId);
       const activeKey = keys.find((k) => k.status === "active") ?? null;
       return reply.code(200).send({
         status: audit.chainVerified ? "healthy" : "integrity_alert",

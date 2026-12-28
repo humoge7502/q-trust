@@ -16,3 +16,11 @@ if (!process.env.QTRUST_KMS_STATE_PATH) {
     }
   });
 }
+
+// A fresh per-file temp state is a fresh deployment for the single-host file
+// store. Production uses the shared PostgreSQL store and never this file
+// backend; tests that exercise fail-closed missing-state behaviour override
+// this explicitly.
+if (!process.env.QTRUST_KMS_INIT_MODE) {
+  process.env.QTRUST_KMS_INIT_MODE = "bootstrap";
+}

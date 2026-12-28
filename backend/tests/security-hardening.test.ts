@@ -132,8 +132,8 @@ describe("Security hardening — billing plan activation & trusted keys", () => 
     expect(res.json().subscription.planTier).toBe("pro");
   });
 
-  it("rejects a forged hybrid signature whose keyId names a registered key but uses attacker keypairs", () => {
-    const keyId = kmsManager.listKeys()[0].keyId;
+  it("rejects a forged hybrid signature whose keyId names a registered key but uses attacker keypairs", async () => {
+    const keyId = (await kmsManager.listKeys())[0].keyId;
     const payload = JSON.stringify({ org: "victim", readiness: 99 });
     const msg = Buffer.from(payload, "utf8");
     const edSeed = createHash("sha256").update("attacker-ed25519").digest();
@@ -150,11 +150,11 @@ describe("Security hardening — billing plan activation & trusted keys", () => 
       mlDsa65PublicKeyHex: Buffer.from(mlPair.publicKey).toString("hex"),
       signedAt: new Date().toISOString(),
     };
-    const verdict = kmsManager.verifyHybrid(payload, forged);
+    const verdict = await kmsManager.verifyHybrid(payload, forged);
     expect(verdict.valid).toBe(false);
   });
 
-  it("rejects envelopes with an unknown keyId even when self-signed", () => {
+  it("rejects envelopes with an unknown keyId even when self-signed", async () => {
     const payload = "unknown-key-payload";
     const msg = Buffer.from(payload, "utf8");
     const edSeed = createHash("sha256").update("self-ed25519").digest();
@@ -170,13 +170,13 @@ describe("Security hardening — billing plan activation & trusted keys", () => 
       mlDsa65PublicKeyHex: Buffer.from(mlPair.publicKey).toString("hex"),
       signedAt: new Date().toISOString(),
     };
-    expect(kmsManager.verifyHybrid(payload, forged).valid).toBe(false);
+    expect((await kmsManager.verifyHybrid(payload, forged)).valid).toBe(false);
   });
 
-  it("still verifies a genuine hybrid signature after the key-binding checks", () => {
+  it("still verifies a genuine hybrid signature after the key-binding checks", async () => {
     const payload = "genuine-payload";
-    const envelope = kmsManager.signHybrid(payload);
-    expect(kmsManager.verifyHybrid(payload, envelope).valid).toBe(true);
+    const envelope = await kmsManager.signHybrid(payload);
+    expect((await kmsManager.verifyHybrid(payload, envelope)).valid).toBe(true);
   });
 
   it("fails closed on missing production billing webhook secret", () => {

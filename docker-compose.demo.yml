@@ -39,6 +39,9 @@ services:
       # Empty = in-memory stores (demo-only; restarts clear state).
       - QTRUST_PG_URL=
       - QTRUST_REDIS_URL=
+      # Demo is a fresh, single-process volume; bootstrap the local file KMS
+      # state for zero-config startup. Production uses PostgreSQL custody.
+      - QTRUST_KMS_INIT_MODE=bootstrap
       - QTRUST_BASE_SEPOLIA_RPC=${QTRUST_BASE_SEPOLIA_RPC:-https://sepolia.base.org}
       # Production config requires explicit CORS origins (fail-fast guard);
       # demo serves the frontend from localhost only.

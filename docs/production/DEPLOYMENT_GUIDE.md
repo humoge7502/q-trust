@@ -32,6 +32,7 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_REDIS_URL` | `api`, `planner` | Authenticated Redis 7 URI (`rediss://...`) |
 | `QTRUST_JWT_SECRET` | `api` | Random high-entropy secret (`>= 32` characters) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |
+| `QTRUST_KMS_INIT_MODE` | `api` | `existing` (default) after custody is initialized; set `bootstrap` only for the first boot of a brand-new deployment |
 | `QTRUST_API_KEYS` | `api` | Comma-separated operator API keys (server-side only) |
 | `QTRUST_CORS_ORIGINS` | `api` | Exact allowed frontend origin(s), e.g. `https://app.qtrust.example` |
 | `QTRUST_PLANNER_URL` / `QTRUST_PLANNER_API_KEY` | `api`, `planner` | Internal planner endpoint + shared service key |
@@ -49,8 +50,11 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
+6. `backend/src/db/migrations/005_kms_key_state.sql` (Shared KMS custody: `kms_key_rings`, `kms_key_versions`)
 
-All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+All 6 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+
+**KMS custody operations (QT-64):** PostgreSQL is required in production so KMS key state is shared across replicas. Grant the non-superuser application role `SELECT, INSERT, UPDATE` on `kms_key_rings` and `kms_key_versions` (runtime code performs no DDL). On the first boot of a brand-new deployment only, set `QTRUST_KMS_INIT_MODE=bootstrap`; after initial state exists, set it back to `existing` (or remove it). `QTRUST_KMS_INIT_MODE=existing` with a missing table/state fails closed instead of minting fresh keys, and boot refuses to bootstrap over an existing deployment. If a pre-shared-custody `kms-state.json` exists at `QTRUST_KMS_STATE_PATH` (or `QTRUST_DATA_DIR/kms-state.json`) while the PostgreSQL KMS tables are empty, one replica imports it transactionally on first boot before serving; keep that file/volume mounted for that upgrade. Back up/restore both KMS tables with the rest of the database; losing them or `QTRUST_KMS_MASTER_KEY` loses random tenant key material. Note Docker's `/docker-entrypoint-initdb.d/` scripts only run on a fresh Postgres data directory — existing volumes must apply `005_kms_key_state.sql` manually.
 
 ### Backup & Restore Verification Procedure
 ```bash

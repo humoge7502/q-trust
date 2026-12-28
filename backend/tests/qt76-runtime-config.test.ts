@@ -30,9 +30,10 @@ describe("QT-76 runtime configuration validation", () => {
       QTRUST_INDEXER_REORG_DEPTH: "0",
       QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS: "soon",
       QTRUST_INDEXER_POLL_MS: "0",
-      QTRUST_BILLING_PROVIDER: "paypal",
-      QTRUST_USE_MAINNET: "yes",
-    } as NodeJS.ProcessEnv);
+        QTRUST_BILLING_PROVIDER: "paypal",
+        QTRUST_USE_MAINNET: "yes",
+        QTRUST_KMS_INIT_MODE: "sometimes",
+      } as NodeJS.ProcessEnv);
     expect(issues).toEqual(
       expect.arrayContaining([
         expect.stringContaining("PORT"),
@@ -43,6 +44,7 @@ describe("QT-76 runtime configuration validation", () => {
         expect.stringContaining("QTRUST_INDEXER_POLL_MS"),
         expect.stringContaining("QTRUST_BILLING_PROVIDER"),
         expect.stringContaining("QTRUST_USE_MAINNET"),
+        expect.stringContaining("QTRUST_KMS_INIT_MODE"),
       ]),
     );
     expect(() =>
@@ -83,6 +85,7 @@ describe("QT-76 runtime configuration validation", () => {
       "QTRUST_CORS_ORIGINS",
       "QTRUST_JWT_SECRET",
       "QTRUST_KMS_MASTER_KEY",
+      "QTRUST_PG_URL",
       "QTRUST_BILLING_WEBHOOK_SECRET",
       "QTRUST_RPC_URLS",
       "QTRUST_BASE_SEPOLIA_RPC",
@@ -104,6 +107,9 @@ describe("QT-76 runtime configuration validation", () => {
       process.env.QTRUST_CORS_ORIGINS = "https://app.example";
       process.env.QTRUST_JWT_SECRET = "x".repeat(32);
       process.env.QTRUST_KMS_MASTER_KEY = "0".repeat(64);
+      // Production requires shared Post-KMS state; this test is about the
+      // runtime config gate running after the enterprise config gate.
+      process.env.QTRUST_PG_URL = "postgres://test";
       process.env.QTRUST_BILLING_WEBHOOK_SECRET = "webhook-secret-0123456789";
       delete process.env.QTRUST_RPC_URLS;
       delete process.env.QTRUST_BASE_SEPOLIA_RPC;

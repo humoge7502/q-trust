@@ -19,51 +19,51 @@ describe("per-tenant KMS (F-11)", () => {
   const ORG_A = `org-kms-a1-${run}`;
   const ORG_B = `org-kms-b2-${run}`;
 
-  it("derives distinct org rings and isolates verification per tenant", () => {
-    const sigA = kmsManager.signHybridForOrg(ORG_A, "payload-A");
-    const sigB = kmsManager.signHybridForOrg(ORG_B, "payload-A");
+  it("derives distinct org rings and isolates verification per tenant", async () => {
+    const sigA = await kmsManager.signHybridForOrg(ORG_A, "payload-A");
+    const sigB = await kmsManager.signHybridForOrg(ORG_B, "payload-A");
     expect(sigA.keyId).toBe(`qtrust-kms-org-${ORG_A}-v1`);
     expect(sigB.keyId).toBe(`qtrust-kms-org-${ORG_B}-v1`);
     expect(sigA.ed25519PublicKeyHex).not.toBe(sigB.ed25519PublicKeyHex);
     expect(sigA.mlDsa65PublicKeyHex).not.toBe(sigB.mlDsa65PublicKeyHex);
 
-    expect(kmsManager.verifyHybridForOrg(ORG_A, "payload-A", sigA).valid).toBe(true);
+    expect((await kmsManager.verifyHybridForOrg(ORG_A, "payload-A", sigA)).valid).toBe(true);
     // Cross-tenant: B's ring must reject A's signature even though the
     // payload and cryptography are perfectly valid.
-    expect(kmsManager.verifyHybridForOrg(ORG_B, "payload-A", sigA).valid).toBe(false);
-    expect(kmsManager.verifyHybridForOrg(ORG_A, "payload-A", sigB).valid).toBe(false);
+    expect((await kmsManager.verifyHybridForOrg(ORG_B, "payload-A", sigA)).valid).toBe(false);
+    expect((await kmsManager.verifyHybridForOrg(ORG_A, "payload-A", sigB)).valid).toBe(false);
     // Legacy global verification stays sound for org envelopes (keyId-routed).
-    expect(kmsManager.verifyHybrid("payload-A", sigA).valid).toBe(true);
+    expect((await kmsManager.verifyHybrid("payload-A", sigA)).valid).toBe(true);
   });
 
-  it("rejects global-ring signatures in per-tenant verification", () => {
-    const global = kmsManager.signHybrid("payload-G");
+  it("rejects global-ring signatures in per-tenant verification", async () => {
+    const global = await kmsManager.signHybrid("payload-G");
     expect(global.keyId).toMatch(/^qtrust-kms-v\d+$/);
-    expect(kmsManager.verifyHybridForOrg(ORG_A, "payload-G", global).valid).toBe(false);
+    expect((await kmsManager.verifyHybridForOrg(ORG_A, "payload-G", global)).valid).toBe(false);
   });
 
-  it("rotates only the owning tenant's ring; old envelopes/signatures survive", () => {
-    const before = kmsManager.signHybridForOrg(ORG_A, "payload-R");
-    const ciphertext = kmsManager.encryptForOrg(ORG_A, "org-secret");
-    const rotated = kmsManager.rotateKeyForOrg(ORG_A);
+  it("rotates only the owning tenant's ring; old envelopes/signatures survive", async () => {
+    const before = await kmsManager.signHybridForOrg(ORG_A, "payload-R");
+    const ciphertext = await kmsManager.encryptForOrg(ORG_A, "org-secret");
+    const rotated = await kmsManager.rotateKeyForOrg(ORG_A);
     expect(rotated.keyId).toBe(`qtrust-kms-org-${ORG_A}-v2`);
     expect(rotated.orgId).toBe(ORG_A);
 
-    const after = kmsManager.signHybridForOrg(ORG_A, "payload-R");
+    const after = await kmsManager.signHybridForOrg(ORG_A, "payload-R");
     expect(after.keyId).toBe(rotated.keyId);
-    expect(kmsManager.verifyHybridForOrg(ORG_A, "payload-R", before).valid).toBe(true);
-    expect(kmsManager.verifyHybridForOrg(ORG_A, "payload-R", after).valid).toBe(true);
-    expect(kmsManager.decryptEnvelope(ciphertext)).toBe("org-secret");
+    expect((await kmsManager.verifyHybridForOrg(ORG_A, "payload-R", before)).valid).toBe(true);
+    expect((await kmsManager.verifyHybridForOrg(ORG_A, "payload-R", after)).valid).toBe(true);
+    expect(await kmsManager.decryptEnvelope(ciphertext)).toBe("org-secret");
 
     // B's ring is untouched by A's rotation.
-    const listB = kmsManager.listKeysForOrg(ORG_B);
+    const listB = await kmsManager.listKeysForOrg(ORG_B);
     expect(listB.every((k) => k.keyId.startsWith(`qtrust-kms-org-${ORG_B}-`))).toBe(true);
     expect(listB.find((k) => k.status === "active")?.keyId).toBe(`qtrust-kms-org-${ORG_B}-v1`);
   });
 
-  it("refuses malformed organisation ids instead of deriving ambiguous keys", () => {
-    expect(() => kmsManager.signHybridForOrg("../escape", "x")).toThrow();
-    expect(() => kmsManager.listKeysForOrg("a/b")).toThrow();
+  it("refuses malformed organisation ids instead of deriving ambiguous keys", async () => {
+    await expect(kmsManager.signHybridForOrg("../escape", "x")).rejects.toThrow();
+    await expect(kmsManager.listKeysForOrg("a/b")).rejects.toThrow();
   });
 });
 
