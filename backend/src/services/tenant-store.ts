@@ -6,6 +6,12 @@ import {
   hydrateNormalizedState,
   syncNormalizedState,
 } from "./tenant-normalized-store.js";
+import {
+  DEV_JWT_SECRET,
+  DEV_TENANT_KEY_PEPPER,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 /**
  * Stage 4, 5 & 6 — Multi-Tenant Enterprise Data Store.
@@ -222,11 +228,25 @@ function slugify(name: string): string {
 
 /** Server-side pepper for tenant API-key digests (falls back to the JWT secret). */
 function tenantKeyPepper(): string {
+  const localDev = isExplicitLocalDevelopment();
   const p = process.env.QTRUST_TENANT_KEY_PEPPER?.trim();
-  if (p && p.length >= 16) return p;
+  if (p && p.length >= 16) {
+    if (!localDev && p === DEV_TENANT_KEY_PEPPER) {
+      throw new Error("QTRUST_TENANT_KEY_PEPPER must not use the known development placeholder");
+    }
+    return p;
+  }
   const jwt = process.env.QTRUST_JWT_SECRET?.trim();
-  if (jwt && jwt.length >= 16) return jwt;
-  return "qtrust-tenant-key-pepper-dev-only";
+  if (jwt && jwt.length >= 16) {
+    if (!localDev && jwt === DEV_JWT_SECRET) {
+      throw new Error("QTRUST_JWT_SECRET must not use the known development placeholder");
+    }
+    return jwt;
+  }
+  if (localDev) return DEV_TENANT_KEY_PEPPER;
+  throw new Error(
+    `QTRUST_TENANT_KEY_PEPPER (>= 16 chars) or QTRUST_JWT_SECRET must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+  );
 }
 
 function hashAuditEntry(entry: {

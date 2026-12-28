@@ -28,6 +28,10 @@ export default defineConfig({
       // standalone HTTP listener on port 3001 (which races across workers and
       // exits the worker on EADDRINUSE).
       QTRUST_STANDALONE: "0",
+      // QT-63: the suite runs as an explicitly disposable local development
+      // process. Production-mode tests override NODE_ENV, which makes the
+      // opt-in inert, so they still exercise the fail-closed configuration.
+      QTRUST_LOCAL_DEV: "1",
     },
   },
 });

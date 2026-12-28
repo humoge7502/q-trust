@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { Redis } from "ioredis";
 import { operatorSessionTtlSeconds } from "../config.js";
 import { bindingLabel, parseOrgBinding, type OrgBinding } from "./org-binding.js";
+import { isStrictSecurityMode } from "./enterprise-config.js";
 
 /**
  * Server-side operator session tokens.
@@ -36,7 +37,8 @@ import { bindingLabel, parseOrgBinding, type OrgBinding } from "./org-binding.js
  *     live session for that key (revoking a key = draining its index set).
  *   - In-memory Map — dev/local/single-instance fallback with identical
  *     semantics and lazy expiry.
- *   - Fail-closed rule — production never degrades to the in-memory store.
+ *   - Fail-closed rule — a strict deployment (production or anything without
+ *     the explicit local-dev opt-in) never degrades to the in-memory store.
  *     A session that silently "survives" a Redis outage by living in one
  *     replica's process memory is state a multi-replica deployment cannot
  *     reason about (it would vanish on the next request), so production
@@ -116,10 +118,10 @@ function sessionExceededMaxAge(issuedAtMs: number | null | undefined): boolean {
 const TOKEN_PREFIX = "qtrust:opsess:";
 const INDEX_PREFIX = "qtrust:opsess-key:";
 
-function isProduction(): boolean {
-  // Read per call, not at module load: NODE_ENV is juggled in tests and a
-  // module-load capture would freeze whichever mode booted first.
-  return process.env.NODE_ENV === "production";
+function requiresSharedSessions(): boolean {
+  // Read per call, not at module load: the environment is juggled in tests and
+  // a module-load capture would freeze whichever mode booted first.
+  return isStrictSecurityMode(process.env);
 }
 
 // ── Redis client (lazy module singleton) ─────────────────────────────────────
@@ -342,7 +344,7 @@ export async function createSession(
 
   // Fail-closed production rule: no ready Redis => no issuance. Static keys
   // are unaffected (they never consult this store).
-  if (isProduction() && !redisReady) {
+  if (requiresSharedSessions() && !redisReady) {
     return null;
   }
 
@@ -372,7 +374,7 @@ export async function createSession(
       await pipe.exec();
       return { token, expiresAt: isoIn(ttl), ttlSeconds: ttl };
     } catch {
-      if (isProduction()) {
+      if (requiresSharedSessions()) {
         // A half-written session (token key without index entry) is worse
         // than no session — refuse instead of degrading.
         return null;
@@ -426,14 +428,14 @@ export async function validateSession(
       await pipe.exec();
       return parsed;
     } catch {
-      if (isProduction()) {
+      if (requiresSharedSessions()) {
         // An unusable store in production means no provable session —
         // fail closed (static keys remain unaffected).
         return null;
       }
       // Dev: Redis errored mid-read — fall back below.
     }
-  } else if (isProduction()) {
+  } else if (requiresSharedSessions()) {
     return null;
   }
   return memoryValidate(tokenHash);
@@ -462,10 +464,10 @@ export async function revokeSession(token: string): Promise<boolean> {
       }
       return deleted > 0;
     } catch {
-      if (isProduction()) return false;
+      if (requiresSharedSessions()) return false;
       // Dev: fall back below.
     }
-  } else if (isProduction()) {
+  } else if (requiresSharedSessions()) {
     return false;
   }
   return memoryRevoke(tokenHash);
@@ -492,10 +494,10 @@ export async function revokeSessionsForKey(keyFingerprint: string): Promise<numb
       await redis!.del(INDEX_PREFIX + keyFingerprint);
       return revoked;
     } catch {
-      if (isProduction()) return 0;
+      if (requiresSharedSessions()) return 0;
       // Dev: fall back below.
     }
-  } else if (isProduction()) {
+  } else if (requiresSharedSessions()) {
     return 0;
   }
   return memoryRevokeForKey(keyFingerprint);

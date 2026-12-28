@@ -25,15 +25,20 @@ Compose requires these via `${VAR:?}` interpolation (no committed defaults):
 
 | Variable | Requirement |
 |---|---|
-| `QTRUST_JWT_SECRET` | >= 32 characters; production startup throws if missing/weak |
-| `QTRUST_KMS_MASTER_KEY` | exactly 64 hex chars; KMS constructor throws in production otherwise |
-| `QTRUST_BILLING_WEBHOOK_SECRET` | >= 16 characters; production fails closed without it |
+| `QTRUST_JWT_SECRET` | >= 32 characters; strict deployments throw if missing/weak or the known dev placeholder |
+| `QTRUST_KMS_MASTER_KEY` | exactly 64 hex chars; KMS constructor throws in strict deployments otherwise |
+| `QTRUST_BILLING_WEBHOOK_SECRET` | >= 16 characters; strict deployments fail closed without it |
 | `QTRUST_ML_API_KEY` | required by ml-inference in production (503 without it) |
 | `QTRUST_PLANNER_API_KEY` | required by compose for planner calls |
 | `REDIS_PASSWORD` | required by compose; Redis started with auth |
 | `POSTGRES_PASSWORD` | required by compose (`QTRUST_PG_URL` derived) |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | explicit filesystem scan roots |
 | `GRAFANA_PASSWORD` | required by compose observability stack |
+
+`QTRUST_LOCAL_DEV=1` is the only opt-in for disposable local development
+(known dev secrets and keyless local auth). A bare
+`NODE_ENV=development|test|staging` is **not** an opt-in. The flag is ignored
+when `NODE_ENV=production`, which always behaves as a strict deployment.
 
 Additional production settings to pin explicitly:
 - `QTRUST_CODEBERT_MODEL_ID=KRISHNAPURI/q-trust-crypto-detector`
@@ -50,7 +55,8 @@ Additional production settings to pin explicitly:
 - `QTRUST_REDIS_URL` (or `REDIS_URL`, password from `REDIS_PASSWORD`) — shared
   access-token revocation and billing-webhook replay protection. Production
   fails closed when configured Redis is unreachable and logs a startup warning
-  if production has no Redis; process-local fallback is dev-only (D-06/D-08)
+  if a strict deployment has no Redis; process-local fallback is limited to
+  explicit local development (D-06/D-08)
 - Payment provider (F-12, optional until owner approves paid pricing):
   `QTRUST_BILLING_PROVIDER=stripe`, `QTRUST_BILLING_PROVIDER_KEY`,
   `QTRUST_BILLING_PRICING_APPROVED=1`, `QTRUST_STRIPE_WEBHOOK_SECRET` (or the
