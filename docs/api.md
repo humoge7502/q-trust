@@ -102,7 +102,7 @@ Rate limits are documented in [`PERFORMANCE.md`](PERFORMANCE.md) — 147.8 req/s
 | `GET` | `/docs` | Swagger UI | — | `@fastify/swagger-ui` |
 | `GET` | `/docs/json` | Raw OpenAPI JSON | — | Proxied from `backend/openapi.yaml` |
 | `GET` | `/metrics` | Prometheus metrics (host process and internal route labels) | Operator `X-Api-Key` | `prom-client` histogram + gauges |
-| `GET` | `/v1/stats` | Host scan counters, history and `historyPersistent` (Postgres-backed when `QTRUST_PG_URL` is set) | Operator `X-Api-Key` | `routes/scanner.ts` |
+| `GET` | `/v1/stats` | Retained-window scan counters: `retainedScans`/`retainedFindings` plus `totalScans`/`totalFindings` compatibility aliases, `retention` bound, history and `historyPersistent` (Postgres-backed when `QTRUST_PG_URL` is set); **operator API key only** — org-bound tenant keys get 403 | Operator `X-Api-Key` | `routes/scanner.ts` |
 
 ### Scan
 
