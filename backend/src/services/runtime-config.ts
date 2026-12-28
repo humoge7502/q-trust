@@ -90,6 +90,11 @@ export function runtimeConfigIssues(env: NodeJS.ProcessEnv = process.env): strin
         issues.push(`${name} is required when QTRUST_RELAYER_PRIVATE_KEY is set in production`);
       }
     }
+    if (!env.QTRUST_REDIS_URL?.trim() && !env.REDIS_URL?.trim()) {
+      issues.push(
+        "QTRUST_REDIS_URL (or REDIS_URL) is required when QTRUST_RELAYER_PRIVATE_KEY is set in production for distributed nonce coordination",
+      );
+    }
   }
 
   const provider = env.QTRUST_BILLING_PROVIDER?.trim().toLowerCase();

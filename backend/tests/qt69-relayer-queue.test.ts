@@ -135,4 +135,26 @@ describe("QT-69 relayer serial queue", () => {
       RelayerLockUnavailableError,
     );
   });
+
+  it("fails closed in production when shared Redis is not configured", async () => {
+    const previous = process.env.NODE_ENV;
+    const previousRedis = process.env.QTRUST_REDIS_URL;
+    const previousRedis2 = process.env.REDIS_URL;
+    process.env.NODE_ENV = "production";
+    delete process.env.QTRUST_REDIS_URL;
+    delete process.env.REDIS_URL;
+    try {
+      const queue = new RelayerSerialQueue({ waitTimeoutMs: 100 });
+      await expect(queue.run(async () => "never")).rejects.toBeInstanceOf(
+        RelayerLockUnavailableError,
+      );
+    } finally {
+      if (previous === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previous;
+      if (previousRedis === undefined) delete process.env.QTRUST_REDIS_URL;
+      else process.env.QTRUST_REDIS_URL = previousRedis;
+      if (previousRedis2 === undefined) delete process.env.REDIS_URL;
+      else process.env.REDIS_URL = previousRedis2;
+    }
+  });
 });

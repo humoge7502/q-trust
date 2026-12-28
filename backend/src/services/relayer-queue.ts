@@ -12,6 +12,7 @@ import type { Redis } from "ioredis";
 import {
   configuredSharedRedisUrl,
   getSharedRedis,
+  isProduction,
   isSharedRedisReady,
   warnProcessLocalFallback,
 } from "./shared-redis.js";
@@ -163,14 +164,16 @@ export class RelayerSerialQueue {
   private async acquireLease(): Promise<{ redis: Redis; token: string } | null> {
     const { redis, shared } = this.resolveRedis();
     if (!redis) {
-      if (shared && configuredSharedRedisUrl() !== null) {
-        throw new RelayerLockUnavailableError();
+      if (shared && (configuredSharedRedisUrl() !== null || isProduction())) {
+        throw new RelayerLockUnavailableError(
+          "Shared Redis is required for relayer nonce coordination in production",
+        );
       }
       warnProcessLocalFallback("Relayer nonce coordination");
       return null;
     }
     if (!isSharedRedisReady(redis)) {
-      if (shared || configuredSharedRedisUrl() !== null) {
+      if (shared && (configuredSharedRedisUrl() !== null || isProduction())) {
         throw new RelayerLockUnavailableError();
       }
       warnProcessLocalFallback("Relayer nonce coordination");

@@ -69,6 +69,7 @@ describe("QT-76 runtime configuration validation", () => {
         expect.stringContaining("QTRUST_RELAYER_DAILY_SPEND_CAP_ETH"),
         expect.stringContaining("QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH"),
         expect.stringContaining("QTRUST_RELAYER_MAX_BASE_FEE_GWEI"),
+        expect.stringContaining("QTRUST_REDIS_URL"),
       ]),
     );
     expect(
@@ -79,6 +80,7 @@ describe("QT-76 runtime configuration validation", () => {
         QTRUST_RELAYER_DAILY_SPEND_CAP_ETH: "0.5",
         QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH: "0.1",
         QTRUST_RELAYER_MAX_BASE_FEE_GWEI: "100",
+        QTRUST_REDIS_URL: "rediss://redis.example.invalid:6379",
       } as NodeJS.ProcessEnv),
     ).toEqual([]);
   });

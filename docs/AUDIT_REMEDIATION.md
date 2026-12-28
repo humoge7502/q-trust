@@ -242,6 +242,7 @@ exports the same day; every fix ships with a regression test.
   `QTRUST_RELAYER_QUEUE_TIMEOUT_MS`, `QTRUST_RELAYER_RECEIPT_TIMEOUT_MS`.
   The four threshold values are required in production when the relayer key is
   configured.
+  In production the queue fails closed without the shared Redis nonce lease.
 - **S-9**: backend `did:web` resolution now resolves each issuer host once,
   rejects private/reserved addresses, connects to the validated IP directly,
   disables redirects, validates the original hostname for TLS, and caps the
