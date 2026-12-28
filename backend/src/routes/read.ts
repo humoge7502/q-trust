@@ -15,6 +15,7 @@ import {
 } from "../services/verify.js";
 import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, PROTOCOL_CONTRACT_COUNT, publicClient, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
 import { requireApiKey } from "../middleware/auth.js"; // REG-18: prevent unauthenticated compute amplification
+import { enforceUsageQuota } from "../middleware/metering.js";
 import { fetchWithRetry } from "../services/upstream.js";
 import {
   embeddedPlannerEnabled,
@@ -27,7 +28,12 @@ import { runPqcBenchmarkSuite, runPqcVerifyDemo, type PqcLabAlgorithm } from "..
 import { buildPassportFromScan, getOrgPassport, type PassportAssetInput } from "../services/passport.js";
 import { generateMigrationAdvice, type AdvisorFindingInput } from "../services/advisor.js";
 import { evidenceStore, projectLedgerEntryForPublic, verifyChainCached } from "../services/evidence-store.js";
-import { AdviseSchema, PassportCreateSchema } from "../schemas/index.js";
+import {
+  AdviseSchema,
+  PassportCreateSchema,
+  PlanRequestSchema,
+  PqcVerifySchema,
+} from "../schemas/index.js";
 import { scanHistoryStore } from "../services/scan-history-store.js";
 import {
   certificationIssuerIdentity,
@@ -163,6 +169,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/v1/pqc/verify", {
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+    schema: { body: PqcVerifySchema },
   }, async (request, reply) => {
     const body = request.body as { algorithm?: string; message?: string; tamperTest?: boolean };
     if (!body?.algorithm || !ALLOWED_PQC_LAB_ALGORITHMS.has(body.algorithm as PqcLabAlgorithm)) {
@@ -181,6 +188,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/advise", {
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: AdviseSchema },
   }, async (request) => {
@@ -270,8 +278,9 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/plans", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, enforceUsageQuota("reports")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+    schema: { body: PlanRequestSchema },
   }, async (request, reply) => {
     const body = request.body as { cbom?: Record<string, unknown>; deadline?: string };
     if (!body.cbom || !Array.isArray((body.cbom as any).assets) || !(body.cbom as any).assets.length) {
