@@ -1,6 +1,7 @@
-import { Type } from "@sinclair/typebox";
+﻿import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import {
   analyzeDependenciesForMigration,
@@ -56,16 +57,16 @@ const CodeAssistBody = Type.Object(
 );
 
 /**
- * Stage 2 — AI Migration Intelligence Routes.
+ * Stage 2 â€” AI Migration Intelligence Routes.
  *
- *  - POST /v1/ai/codebert/classify     — Live CodeBERTa v4 classification (+ honest fallback)
- *  - POST /v1/ai/dependencies/analyze  — Blast-radius & transitive supply-chain analysis
- *  - POST /v1/ai/recommendations       — Automated PQC migration recommendations
- *  - POST /v1/ai/migrate/assist        — Language-specific code-level migration patches & diffs
+ *  - POST /v1/ai/codebert/classify     â€” Live CodeBERTa v4 classification (+ honest fallback)
+ *  - POST /v1/ai/dependencies/analyze  â€” Blast-radius & transitive supply-chain analysis
+ *  - POST /v1/ai/recommendations       â€” Automated PQC migration recommendations
+ *  - POST /v1/ai/migrate/assist        â€” Language-specific code-level migration patches & diffs
  */
 export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/ai/codebert/classify", {
-    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],
@@ -78,7 +79,7 @@ export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<v
   });
 
   app.post("/v1/ai/dependencies/analyze", {
-    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],
@@ -137,3 +138,4 @@ export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<v
     return result;
   });
 }
+

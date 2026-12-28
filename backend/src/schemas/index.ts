@@ -5,6 +5,8 @@ const FindingItem = FreeformObject;
 
 export const ErrorResponseSchema = Type.Object({
   error: Type.String(),
+  code: Type.Optional(Type.String()),
+  required_scope: Type.Optional(Type.String()),
 });
 
 export const ScanRequestSchema = Type.Object({
