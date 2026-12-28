@@ -24,6 +24,10 @@ export default defineConfig({
     env: {
       QTRUST_TENANT_PERSISTENCE: "0",
       QTRUST_PG_URL: "",
+      // QT-317: tests use buildServer().inject() and must never bind the
+      // standalone HTTP listener on port 3001 (which races across workers and
+      // exits the worker on EADDRINUSE).
+      QTRUST_STANDALONE: "0",
     },
   },
 });

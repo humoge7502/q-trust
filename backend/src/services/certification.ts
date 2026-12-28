@@ -474,12 +474,19 @@ export interface BundleVerification {
   expired: boolean;
   /**
    * Lifecycle state (Mission 4 Phase 6): ACTIVE | EXPIRED | NOT_YET_VALID |
-   * INVALID | REVOKED_UNCHECKED. Mirrors the contract-side AssessmentStatus
+   * INVALID | REVOKED_UNCHECKED | ANCHOR_UNAVAILABLE | ANCHOR_MISMATCH. Mirrors the contract-side AssessmentStatus
    * vocabulary (uppercased). REVOKED_UNCHECKED means the bundle's policy
    * requires revocation proof but the snapshot carries none — the verifier
    * must say revocation was not proven, not imply it passed.
    */
-  lifecycle_state: "ACTIVE" | "EXPIRED" | "NOT_YET_VALID" | "INVALID" | "REVOKED_UNCHECKED";
+  lifecycle_state:
+    | "ACTIVE"
+    | "EXPIRED"
+    | "NOT_YET_VALID"
+    | "INVALID"
+    | "REVOKED_UNCHECKED"
+    | "ANCHOR_UNAVAILABLE"
+    | "ANCHOR_MISMATCH";
   checked: VerificationChecklist;
   issuer_trusted: boolean;
   chain_anchor: "verified" | "mismatch" | "unavailable" | "skipped";
@@ -733,6 +740,15 @@ export async function verifyCertificationBundle(
   } else if (policyRequiresRevocation && !revocationProven) {
     result.lifecycle_state = "REVOKED_UNCHECKED";
     result.reasons.push("bundle policy requires revocation proof, but the snapshot carries no revocation root — revocation status is unproven");
+    result.valid = false;
+  } else if (result.chain_anchor === "mismatch") {
+    // QT-106: online anchor verification failed — the lifecycle must not
+    // claim ACTIVE while valid is false (and must distinguish a bad anchor
+    // from an unavailable verifier/RPC).
+    result.lifecycle_state = "ANCHOR_MISMATCH";
+    result.valid = false;
+  } else if (result.chain_anchor === "unavailable") {
+    result.lifecycle_state = "ANCHOR_UNAVAILABLE";
     result.valid = false;
   } else {
     result.lifecycle_state = "ACTIVE";
