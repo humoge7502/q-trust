@@ -12,7 +12,18 @@ vi.mock("../src/services/webhook.js", async () => {
   };
 });
 
-import { issueCredential, verifyCredential, signCredential, canonicalJson, publicKeyToDidKey, didKeyToPublicKey } from "../src/services/vc.js";
+import {
+  issueCredential,
+  verifyCredential,
+  signCredential,
+  canonicalJson,
+  publicKeyToDidKey,
+  didKeyToPublicKey,
+  QTRUST_PROOF_TYPE,
+  LEGACY_PROOF_TYPE,
+  VC_CONTEXT_V1,
+  VC_CONTEXT_V2,
+} from "../src/services/vc.js";
 import { resolvePublicAddress } from "../src/services/webhook.js";
 
 afterEach(() => {
@@ -57,7 +68,7 @@ describe("issueCredential", () => {
     expect(second.issuer).toBe(first.issuer);
   });
 
-  it("produces a signed credential with an Ed25519Signature2020 proof", () => {
+  it("produces a signed credential with a QTrustEd25519Signature proof and VC v1 context", () => {
     const vc = issueCredential({
       subject_did: "did:ethr:0x1234",
       schema_id: "https://schemas.example/pqc-readiness.json",
@@ -68,9 +79,19 @@ describe("issueCredential", () => {
     expect(vc.credentialSubject.id).toBe("did:ethr:0x1234");
     expect(vc.credentialSubject.pqc_readiness_level).toBe("Level 2");
     expect(vc.issuer.startsWith("did:key:z")).toBe(true);
-    expect(vc.proof?.type).toBe("Ed25519Signature2020");
+    expect(vc["@context"]).toEqual([VC_CONTEXT_V1]);
+    expect(vc.proof?.type).toBe(QTRUST_PROOF_TYPE);
     expect(vc.proof?.proofPurpose).toBe("assertionMethod");
     expect((vc.proof?.proofValue as string).length).toBe(128); // 64 bytes hex
+  });
+
+  it("does not let claims overwrite the protected credentialSubject.id", () => {
+    const vc = issueCredential({
+      subject_did: "did:ethr:0xexpected",
+      claims: { id: "did:ethr:0xattacker", custom: "kept" },
+    });
+    expect(vc.credentialSubject.id).toBe("did:ethr:0xexpected");
+    expect(vc.credentialSubject.custom).toBe("kept");
   });
 });
 
@@ -132,6 +153,69 @@ describe("verifyCredential — fail-closed", () => {
     const result = await verifyCredential({ foo: "bar" });
     expect(result.valid).toBe(false);
     expect(result.reason).toBe("missing_required_fields");
+  });
+
+  it("accepts legacy Ed25519Signature2020 proofs only with the VC v2 context", async () => {
+    const priv = ed25519.utils.randomPrivateKey();
+    const pub = ed25519.getPublicKey(priv);
+    const issuer = publicKeyToDidKey(pub);
+    const make = (context: string) =>
+      signCredential(
+        {
+          "@context": [context],
+          id: "urn:uuid:legacy-proof",
+          type: ["VerifiableCredential"],
+          issuer,
+          issuanceDate: new Date().toISOString(),
+          credentialSubject: { id: "did:ethr:0x1" },
+        },
+        priv,
+        pub,
+      );
+
+    const legacy = make(VC_CONTEXT_V2);
+    legacy.proof!.type = LEGACY_PROOF_TYPE;
+    expect((await verifyCredential(legacy)).valid).toBe(true);
+
+    const wrongContext = make(VC_CONTEXT_V1);
+    wrongContext.proof!.type = LEGACY_PROOF_TYPE;
+    const rejected = await verifyCredential(wrongContext);
+    expect(rejected.valid).toBe(false);
+    expect(rejected.reason).toBe("unsupported_proof_type");
+  });
+
+  it("rejects unsupported proof types, wrong proof purposes and unknown contexts", async () => {
+    const wrongType = issueCredential({ subject_did: "did:ethr:0x1" });
+    wrongType.proof!.type = "Ed25519Signature2018";
+    expect(await verifyCredential(wrongType)).toMatchObject({
+      valid: false,
+      reason: "unsupported_proof_type",
+    });
+
+    const wrongPurpose = issueCredential({ subject_did: "did:ethr:0x1" });
+    wrongPurpose.proof!.proofPurpose = "authentication";
+    expect(await verifyCredential(wrongPurpose)).toMatchObject({
+      valid: false,
+      reason: "invalid_proof_purpose",
+    });
+
+    const wrongContext = issueCredential({ subject_did: "did:ethr:0x1" });
+    wrongContext["@context"] = ["https://contexts.invalid/unknown"];
+    expect(await verifyCredential(wrongContext)).toMatchObject({
+      valid: false,
+      reason: "invalid_context",
+    });
+  });
+
+  it("rejects over-deep credential input before canonicalization", async () => {
+    let nested: Record<string, unknown> = { leaf: true };
+    for (let i = 0; i < 40; i += 1) nested = { child: nested };
+    const result = await verifyCredential({
+      issuer: "did:ethr:0xabc",
+      credentialSubject: { id: "did:ethr:0xabc", nested },
+    });
+    expect(result.valid).toBe(false);
+    expect(result.reason).toBe("input_too_deep");
   });
 
   it("rejects when the issuer DID cannot resolve", async () => {

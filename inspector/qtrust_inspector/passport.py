@@ -528,40 +528,99 @@ def _property_map(component: dict[str, Any]) -> dict[str, str]:
 def _from_cyclonedx(component: dict[str, Any]) -> AssetFinding:
     """Map one CycloneDX 1.7 ``cryptographic-asset`` component.
 
-    This is the shape the scanner actually emits, so it is the shape the
-    passport has to read. Fields are read defensively: a CBOM produced by a
-    different tool will be missing most of them, and a missing field should
-    degrade the finding, not abort the build.
+    Fields are read defensively. A CBOM produced by a different tool will be
+    missing most of them, and a missing field should degrade the finding, not
+    abort the build. Both the spec-native location and the legacy Q-Trust
+    location are accepted, so passports keep working against CBOMs emitted
+    before the conformance fix.
     """
     crypto = component.get("cryptoProperties") or {}
     algo = crypto.get("algorithmProperties") or {}
-    certificates = crypto.get("certificates") or []
-    certificate = certificates[0] if certificates and isinstance(certificates[0], dict) else {}
+
+    # Certificate details: spec-native ``certificateProperties`` first, then
+    # the legacy ``certificates[0]`` array shape.
+    cert_props = crypto.get("certificateProperties") or {}
+    if not cert_props:
+        legacy_certs = crypto.get("certificates") or []
+        if legacy_certs and isinstance(legacy_certs[0], dict):
+            cert_props = legacy_certs[0]
+
+    material = crypto.get("relatedCryptoMaterialProperties") or {}
     props = _property_map(component)
 
     hashes = component.get("hashes") or []
     fingerprint = hashes[0].get("content") if hashes and isinstance(hashes[0], dict) else None
 
-    subject = certificate.get("subject")
-    host = subject or str(component.get("name") or "unknown")
+    subject = cert_props.get("subjectName") or cert_props.get("subject")
+    issuer = cert_props.get("issuerName") or cert_props.get("issuer")
+    not_after = cert_props.get("notValidAfter") or cert_props.get("notAfter")
+    host = subject or material.get("id") or str(component.get("name") or "unknown")
+
+    parameter_set = algo.get("parameterSetIdentifier")
+    # The exact identifier observed by the scanner is carried in a namespaced
+    # property because the schema's closed algorithmFamily enum cannot express
+    # generic ("RSA") or unknown names. Prefer it so a CBOM round-trip cannot
+    # rewrite the finding into a different family. Fall back to the family and
+    # parameter set for CBOMs produced by other tools or older Q-Trust builds.
+    declared_algorithm = props.get("qtrust:algorithm")
+    if declared_algorithm:
+        algorithm = declared_algorithm
+    else:
+        family = algo.get("algorithmFamily") or algo.get("name") or algo.get("scheme")
+        algorithm = family
+        if family and parameter_set:
+            algorithm = f"{family}-{parameter_set}"
+
+    # ``quantumSafe`` is not a spec field; the verdict lives in the namespaced
+    # property. Fall back to the legacy location for older CBOMs.
+    declared_quantum_safe = props.get("qtrust:quantumSafe")
+    if declared_quantum_safe is not None:
+        quantum_safe: bool | None = declared_quantum_safe == "true"
+    else:
+        legacy = crypto.get("quantumSafe", component.get("quantumSafe"))
+        quantum_safe = legacy if isinstance(legacy, bool) else None
+
+    expired_prop = props.get("qtrust:expired")
+    expired: bool | None
+    if expired_prop is not None:
+        expired = expired_prop == "true"
+    else:
+        legacy_expired = cert_props.get("expired")
+        expired = legacy_expired if isinstance(legacy_expired, bool) else None
+
+    # ``key_size`` is the size of key material (RSA-2048 -> 2048). It is NOT
+    # the NIST security strength: RSA-2048 offers 112 classical bits, and
+    # those are different numbers. Reading ``classicalSecurityLevel`` first
+    # turned every RSA-2048 asset into ``key_size = 112`` on re-import.
+    key_size = _int_or_none(parameter_set)
+    if key_size is None:
+        key_size = _int_or_none(material.get("size"))
+    if key_size is None:
+        key_size = _int_or_none(algo.get("strength"))
+
+    # Strength is carried in its own field so it survives the round-trip
+    # without overwriting the key size.
+    classical_security_level = _int_or_none(algo.get("classicalSecurityLevel"))
 
     return AssetFinding(
         asset_type=str(crypto.get("assetType") or component.get("type") or "unknown"),
         host=host,
-        algorithm=algo.get("name") or algo.get("scheme"),
-        key_type=algo.get("scheme"),
-        key_size=_int_or_none(algo.get("strength")),
+        port=_int_or_none(props.get("qtrust:port")),
+        algorithm=algorithm,
+        key_type=material.get("type") or algo.get("scheme"),
+        key_size=key_size,
+        classical_security_level=classical_security_level,
         criticality=props.get("qtrust:criticality", "medium"),
         fingerprint_sha256=fingerprint,
-        expired=certificate.get("expired"),
-        not_after=certificate.get("notAfter"),
-        issuer=certificate.get("issuer"),
+        expired=expired,
+        not_after=not_after,
+        issuer=issuer,
         subject=subject,
-        serial_number=certificate.get("serialNumber"),
+        serial_number=cert_props.get("serialNumber"),
         metadata={
             "component_name": component.get("name"),
             "declared_risk_score": props.get("qtrust:risk_score"),
-            "quantum_safe": crypto.get("quantumSafe", component.get("quantumSafe")),
+            "quantum_safe": quantum_safe,
         },
     )
 
