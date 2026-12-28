@@ -202,7 +202,9 @@ appears in the dashboard.
 - **Indexer**: starts at `QTRUST_INDEXER_FROM_BLOCK`; it backfills the
   registries and detects reorgs.
 - **Relayer**: requires Base Sepolia ETH. Guardrails in `.env` stop broadcasts
-  below `QTRUST_RELAYER_MIN_BALANCE_ETH` or above the daily cap.
+  below `QTRUST_RELAYER_MIN_BALANCE_ETH`, above global/per-org daily caps, or
+  above the fee ceiling. Writes are queued, receipt-reconciled, and serialized
+  across replicas with the shared Redis nonce lease.
 - **Planner**: private service; only reachable from the backend with
   `QTRUST_PLANNER_API_KEY`.
 - **Observability**: the compose stack ships Prometheus/Grafana/Alertmanager

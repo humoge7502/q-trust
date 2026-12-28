@@ -15,6 +15,7 @@ import {
   type SignedCBOMRegistrationPayload,
   type SignedMigrationPayload,
 } from "../services/attestation.js";
+import { RelayerBusyError, RelayerReceiptTimeoutError } from "../services/relayer-queue.js";
 import {
   RelayAuditBodySchema,
   RelayAttestationBodySchema,
@@ -61,6 +62,21 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       if (/Nonce mismatch|signature verification|must be/.test(msg)) {
         return reply.status(400).send({ error: msg });
       }
+      if (err instanceof RelayerBusyError) {
+        return reply
+          .header("Retry-After", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: "Relayer busy; retry later", code: err.code });
+      }
+      if (err instanceof RelayerReceiptTimeoutError) {
+        return reply.status(202).send({
+          txHash: err.txHash,
+          status: "pending",
+          code: err.code,
+          relayer: relayerAddress(),
+          chain_id: CHAIN.id,
+        });
+      }
       request.log.error(err, "Relay attestation failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }
@@ -101,6 +117,21 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       if (/Nonce mismatch|signature verification|must be/.test(msg)) {
         return reply.status(400).send({ error: msg });
       }
+      if (err instanceof RelayerBusyError) {
+        return reply
+          .header("Retry-After", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: "Relayer busy; retry later", code: err.code });
+      }
+      if (err instanceof RelayerReceiptTimeoutError) {
+        return reply.status(202).send({
+          txHash: err.txHash,
+          status: "pending",
+          code: err.code,
+          relayer: relayerAddress(),
+          chain_id: CHAIN.id,
+        });
+      }
       request.log.error(err, "Relay CBOM failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }
@@ -128,6 +159,21 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       const msg = err instanceof Error ? err.message : String(err);
       if (/Nonce mismatch|signature verification|must be/.test(msg)) {
         return reply.status(400).send({ error: msg });
+      }
+      if (err instanceof RelayerBusyError) {
+        return reply
+          .header("Retry-After", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: "Relayer busy; retry later", code: err.code });
+      }
+      if (err instanceof RelayerReceiptTimeoutError) {
+        return reply.status(202).send({
+          txHash: err.txHash,
+          status: "pending",
+          code: err.code,
+          relayer: relayerAddress(),
+          chain_id: CHAIN.id,
+        });
       }
       request.log.error(err, "Relay migration failed");
       return reply.status(422).send({ error: "Relay submission failed" });
@@ -169,6 +215,21 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       const msg = err instanceof Error ? err.message : String(err);
       const clientError = /signature|Nonce|must be|invalid|address|reportHash/i.test(msg);
       if (clientError) return reply.status(400).send({ error: msg });
+      if (err instanceof RelayerBusyError) {
+        return reply
+          .header("Retry-After", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: "Relayer busy; retry later", code: err.code });
+      }
+      if (err instanceof RelayerReceiptTimeoutError) {
+        return reply.status(202).send({
+          txHash: err.txHash,
+          status: "pending",
+          code: err.code,
+          relayer: relayerAddress(),
+          chain_id: CHAIN.id,
+        });
+      }
       request.log.error(err, "Relay audit failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }

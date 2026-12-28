@@ -26,6 +26,16 @@ function integerIssue(
   }
 }
 
+function positiveNumberIssue(env: NodeJS.ProcessEnv, issues: string[], name: string): boolean {
+  const raw = env[name]?.trim();
+  if (!raw) return false;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    issues.push(`${name} must be a positive number`);
+  }
+  return true;
+}
+
 function validateRpcUrl(
   value: string,
   name: string,
@@ -58,6 +68,29 @@ export function runtimeConfigIssues(env: NodeJS.ProcessEnv = process.env): strin
   integerIssue(env, issues, "QTRUST_INDEXER_REORG_DEPTH", 1, 100_000);
   integerIssue(env, issues, "QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS", 1, 86_400_000);
   integerIssue(env, issues, "QTRUST_INDEXER_POLL_MS", 1, 86_400_000);
+  integerIssue(env, issues, "QTRUST_RELAYER_MAX_QUEUE", 1, 10_000);
+  integerIssue(env, issues, "QTRUST_RELAYER_QUEUE_TIMEOUT_MS", 100, 3_600_000);
+  integerIssue(env, issues, "QTRUST_RELAYER_LOCK_TTL_MS", 1_000, 3_600_000);
+  integerIssue(env, issues, "QTRUST_RELAYER_RECEIPT_TIMEOUT_MS", 1_000, 3_600_000);
+  integerIssue(env, issues, "QTRUST_RELAYER_RECEIPT_RECONCILE_TIMEOUT_MS", 60_000, 3_600_000);
+
+  positiveNumberIssue(env, issues, "QTRUST_RELAYER_TX_RESERVE_ETH");
+  const relayerGuardNames = [
+    "QTRUST_RELAYER_MIN_BALANCE_ETH",
+    "QTRUST_RELAYER_DAILY_SPEND_CAP_ETH",
+    "QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH",
+    "QTRUST_RELAYER_MAX_BASE_FEE_GWEI",
+  ] as const;
+  for (const name of relayerGuardNames) {
+    positiveNumberIssue(env, issues, name);
+  }
+  if (production && env.QTRUST_RELAYER_PRIVATE_KEY?.trim()) {
+    for (const name of relayerGuardNames) {
+      if (!env[name]?.trim()) {
+        issues.push(`${name} is required when QTRUST_RELAYER_PRIVATE_KEY is set in production`);
+      }
+    }
+  }
 
   const provider = env.QTRUST_BILLING_PROVIDER?.trim().toLowerCase();
   if (provider && provider !== "stripe") {

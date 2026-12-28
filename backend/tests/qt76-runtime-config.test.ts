@@ -30,9 +30,13 @@ describe("QT-76 runtime configuration validation", () => {
       QTRUST_INDEXER_REORG_DEPTH: "0",
       QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS: "soon",
       QTRUST_INDEXER_POLL_MS: "0",
-      QTRUST_BILLING_PROVIDER: "paypal",
-      QTRUST_USE_MAINNET: "yes",
-    } as NodeJS.ProcessEnv);
+        QTRUST_BILLING_PROVIDER: "paypal",
+        QTRUST_USE_MAINNET: "yes",
+        QTRUST_RELAYER_MIN_BALANCE_ETH: "-1",
+        QTRUST_RELAYER_MAX_QUEUE: "0",
+        QTRUST_RELAYER_QUEUE_TIMEOUT_MS: "1",
+        QTRUST_RELAYER_RECEIPT_TIMEOUT_MS: "1",
+      } as NodeJS.ProcessEnv);
     expect(issues).toEqual(
       expect.arrayContaining([
         expect.stringContaining("PORT"),
@@ -43,11 +47,40 @@ describe("QT-76 runtime configuration validation", () => {
         expect.stringContaining("QTRUST_INDEXER_POLL_MS"),
         expect.stringContaining("QTRUST_BILLING_PROVIDER"),
         expect.stringContaining("QTRUST_USE_MAINNET"),
+        expect.stringContaining("QTRUST_RELAYER_MIN_BALANCE_ETH"),
+        expect.stringContaining("QTRUST_RELAYER_MAX_QUEUE"),
+        expect.stringContaining("QTRUST_RELAYER_QUEUE_TIMEOUT_MS"),
+        expect.stringContaining("QTRUST_RELAYER_RECEIPT_TIMEOUT_MS"),
       ]),
     );
     expect(() =>
       assertRuntimeConfig({ NODE_ENV: "test", QTRUST_RATE_LIMIT_MAX: "abc" } as NodeJS.ProcessEnv),
     ).toThrow(/Runtime configuration invalid/);
+  });
+
+  it("requires relayer guard thresholds in production when a relayer key is configured", () => {
+    const missing = runtimeConfigIssues({
+      NODE_ENV: "production",
+      QTRUST_RELAYER_PRIVATE_KEY: "0xabc",
+    } as NodeJS.ProcessEnv);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("QTRUST_RELAYER_MIN_BALANCE_ETH"),
+        expect.stringContaining("QTRUST_RELAYER_DAILY_SPEND_CAP_ETH"),
+        expect.stringContaining("QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH"),
+        expect.stringContaining("QTRUST_RELAYER_MAX_BASE_FEE_GWEI"),
+      ]),
+    );
+    expect(
+      runtimeConfigIssues({
+        NODE_ENV: "production",
+        QTRUST_RELAYER_PRIVATE_KEY: "0xabc",
+        QTRUST_RELAYER_MIN_BALANCE_ETH: "0.01",
+        QTRUST_RELAYER_DAILY_SPEND_CAP_ETH: "0.5",
+        QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH: "0.1",
+        QTRUST_RELAYER_MAX_BASE_FEE_GWEI: "100",
+      } as NodeJS.ProcessEnv),
+    ).toEqual([]);
   });
 
   it("validates RPC URLs and requires HTTPS in production", () => {

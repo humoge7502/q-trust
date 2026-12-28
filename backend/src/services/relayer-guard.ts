@@ -10,7 +10,9 @@
  *  2. Daily gas spend cap — after QTRUST_RELAYER_DAILY_SPEND_CAP_ETH of gas
  *     is spent in the trailing 24 h, broadcast is refused until the window
  *     rolls over. Per-day caps are approximate: spend accrues from receipts
- *     that report gasUsed * effectiveGasPrice.
+ *     that report gasUsed * effectiveGasPrice. A trailing-24h per-org cap
+ *     (QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH) prevents one tenant from
+ *     consuming the whole shared relayer budget.
  *  3. EIP-1559 fee ceiling — broadcast is refused when baseFee exceeds
  *     QTRUST_RELAYER_MAX_BASE_FEE_GWEI, instead of bidding into a spike.
  *
@@ -27,6 +29,8 @@ export interface RelayerFinancialConfig {
   minBalanceEth: number | null;
   /** Maximum gas spend allowed per rolling 24 h window, in ETH. */
   dailySpendCapEth: number | null;
+  /** Maximum gas spend allowed for one tenant/org in the same window, in ETH. */
+  perOrgDailySpendCapEth?: number | null;
   /** Maximum acceptable base fee in Gwei; higher means refuse to bid. */
   maxBaseFeeGwei: number | null;
 }
@@ -39,7 +43,13 @@ export interface RelayerFinancialSnapshot {
   config: RelayerFinancialConfig;
 }
 
-export type SpendEntry = { gasWei: bigint; baseFeePerGasGwei: number; timestamp: number };
+export type SpendEntry = {
+  gasWei: bigint;
+  baseFeePerGasGwei: number;
+  timestamp: number;
+  /** Tenant/org bucket charged for this transaction. */
+  scope?: string;
+};
 
 /**
  * QT-03: durable spend ledger. The old guard kept spend in process memory,
@@ -65,12 +75,18 @@ export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
       const out: SpendEntry[] = [];
       for (const item of raw) {
         try {
-          const p = JSON.parse(item) as { gasWei?: string; baseFeePerGasGwei?: number; timestamp?: number };
+          const p = JSON.parse(item) as {
+            gasWei?: string;
+            baseFeePerGasGwei?: number;
+            timestamp?: number;
+            scope?: string;
+          };
           if (typeof p.gasWei === "string" && typeof p.timestamp === "number") {
             out.push({
               gasWei: BigInt(p.gasWei),
               baseFeePerGasGwei: typeof p.baseFeePerGasGwei === "number" ? p.baseFeePerGasGwei : 0,
               timestamp: p.timestamp,
+              ...(typeof p.scope === "string" && p.scope.length > 0 ? { scope: p.scope } : {}),
             });
           }
         } catch {
@@ -85,6 +101,7 @@ export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
         gasWei: entry.gasWei.toString(),
         baseFeePerGasGwei: entry.baseFeePerGasGwei,
         timestamp: entry.timestamp,
+        scope: entry.scope,
       });
       await redis.lpush(SPEND_REDIS_KEY, payload);
       await redis.ltrim(SPEND_REDIS_KEY, 0, 999);
@@ -109,6 +126,7 @@ export function relayerFinancialConfigFromEnv(
   return {
     minBalanceEth: num(env.QTRUST_RELAYER_MIN_BALANCE_ETH),
     dailySpendCapEth: num(env.QTRUST_RELAYER_DAILY_SPEND_CAP_ETH),
+    perOrgDailySpendCapEth: num(env.QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH),
     maxBaseFeeGwei: num(env.QTRUST_RELAYER_MAX_BASE_FEE_GWEI),
   };
 }
@@ -125,9 +143,19 @@ export class RelayerGuard {
   }
 
   /** Record gas actually spent for a mined transaction. */
-  recordSpend(gasUsedWei: bigint, baseFeePerGasGwei: number, timestamp = Date.now()): void {
+  recordSpend(
+    gasUsedWei: bigint,
+    baseFeePerGasGwei: number,
+    timestamp = Date.now(),
+    scope?: string,
+  ): void {
     this.prune(timestamp);
-    this.spend.push({ gasWei: gasUsedWei, baseFeePerGasGwei, timestamp });
+    this.spend.push({
+      gasWei: gasUsedWei,
+      baseFeePerGasGwei,
+      timestamp,
+      ...(scope ? { scope } : {}),
+    });
   }
 
   /** QT-03: record spend durably (shared Redis) as well as in memory. */
@@ -135,11 +163,12 @@ export class RelayerGuard {
     gasUsedWei: bigint,
     baseFeePerGasGwei: number,
     timestamp = Date.now(),
+    scope?: string,
   ): Promise<void> {
-    this.recordSpend(gasUsedWei, baseFeePerGasGwei, timestamp);
+    this.recordSpend(gasUsedWei, baseFeePerGasGwei, timestamp, scope);
     if (!this.persistence) return;
     try {
-      await this.persistence.append({ gasWei: gasUsedWei, baseFeePerGasGwei, timestamp });
+      await this.persistence.append({ gasWei: gasUsedWei, baseFeePerGasGwei, timestamp, scope });
     } catch {
       // Memory record already registered; a persistence outage must not
       // hide the spend locally.
@@ -156,11 +185,11 @@ export class RelayerGuard {
       return;
     }
     const known = new Set(
-      this.spend.map((e) => `${e.timestamp}:${e.gasWei.toString()}`),
+      this.spend.map((e) => `${e.timestamp}:${e.gasWei.toString()}:${e.scope ?? ""}`),
     );
     for (const entry of remote) {
       if (timestamp - entry.timestamp > DAY_MS) continue;
-      const key = `${entry.timestamp}:${entry.gasWei.toString()}`;
+      const key = `${entry.timestamp}:${entry.gasWei.toString()}:${entry.scope ?? ""}`;
       if (!known.has(key)) {
         this.spend.push(entry);
         known.add(key);
@@ -172,24 +201,35 @@ export class RelayerGuard {
 
   /** Estimated per-transaction gas hold (QT-03): reserved before broadcast. */
   private reservedWei = 0n;
+  private readonly reservedByScope = new Map<string, bigint>();
 
-  reserveSpend(estimatedWei: bigint): void {
+  reserveSpend(estimatedWei: bigint, scope?: string): void {
     this.reservedWei += estimatedWei;
+    if (scope) {
+      this.reservedByScope.set(scope, (this.reservedByScope.get(scope) ?? 0n) + estimatedWei);
+    }
   }
 
-  releaseReservation(estimatedWei: bigint): void {
+  releaseReservation(estimatedWei: bigint, scope?: string): void {
     this.reservedWei = this.reservedWei > estimatedWei ? this.reservedWei - estimatedWei : 0n;
+    if (scope) {
+      const remaining = (this.reservedByScope.get(scope) ?? 0n) - estimatedWei;
+      if (remaining > 0n) this.reservedByScope.set(scope, remaining);
+      else this.reservedByScope.delete(scope);
+    }
   }
 
   /** Current in-flight reservation in wei (test/diagnostics). */
-  reservedSpendWei(): bigint {
-    return this.reservedWei;
+  reservedSpendWei(scope?: string): bigint {
+    return scope ? (this.reservedByScope.get(scope) ?? 0n) : this.reservedWei;
   }
 
   /** Gas spent (ETH) over the trailing 24 h. */
-  spendLast24h(timestamp = Date.now()): number {
+  spendLast24h(timestamp = Date.now(), scope?: string): number {
     this.prune(timestamp);
-    return this.spend.reduce((acc, e) => acc + Number(e.gasWei) / Number(ETH), 0);
+    return this.spend
+      .filter((e) => scope === undefined || e.scope === scope)
+      .reduce((acc, e) => acc + Number(e.gasWei) / Number(ETH), 0);
   }
 
   /**
@@ -201,8 +241,11 @@ export class RelayerGuard {
     relayerAddress: Address | null;
     getBalance: (addr: Address) => Promise<bigint>;
     getBaseFeeGwei: () => Promise<number | null>;
+    /** Tenant/org bucket for the per-org budget. */
+    scope?: string;
   }): Promise<void> {
     const { relayerAddress, getBalance, getBaseFeeGwei } = input;
+    const budgetScope = input.scope ?? "unscoped";
 
     if (this.config.maxBaseFeeGwei !== null) {
       const baseFee = await getBaseFeeGwei();
@@ -225,15 +268,31 @@ export class RelayerGuard {
       }
     }
 
-    if (this.config.dailySpendCapEth !== null) {
+    const perOrgCap = this.config.perOrgDailySpendCapEth ?? null;
+    const hasSpendCaps =
+      this.config.dailySpendCapEth !== null || perOrgCap !== null;
+    if (hasSpendCaps) {
       // QT-03: hydrate durable spend before checking so a restart or a
       // second replica cannot reset the cap; count in-flight reservations.
       await this.hydrateSpend();
-      const spent = this.spendLast24h() + Number(this.reservedWei) / Number(ETH);
+    }
+    const now = Date.now();
+    if (this.config.dailySpendCapEth !== null) {
+      const spent = this.spendLast24h(now) + Number(this.reservedWei) / Number(ETH);
       if (spent >= this.config.dailySpendCapEth) {
         throw new Error(
           `Relayer guard: daily gas spend ${spent.toFixed(6)} ETH reached the ` +
             `${this.config.dailySpendCapEth} ETH cap — broadcasting paused until the window rolls over`,
+        );
+      }
+    }
+    if (perOrgCap !== null) {
+      const scopedReserved = this.reservedByScope.get(budgetScope) ?? 0n;
+      const spent = this.spendLast24h(now, budgetScope) + Number(scopedReserved) / Number(ETH);
+      if (spent >= perOrgCap) {
+        throw new Error(
+          `Relayer guard: daily gas spend for ${budgetScope} (${spent.toFixed(6)} ETH) ` +
+            `reached the ${perOrgCap} ETH per-org cap`,
         );
       }
     }
