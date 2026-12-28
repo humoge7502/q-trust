@@ -488,12 +488,12 @@ export class TenantStore {
     this.processedBillingWebhookEvents.clear();
     this.pendingBillingWebhookEvents.clear();
     this.securityEvents = [];
-    this.lastPersistedHash = "";
+    this.lastPersistedJson = "";
     this.persistedVersion = 0;
     this.committedSnapshot = null;
   }
 
-  private lastPersistedHash = "";
+  private lastPersistedJson = "";
   private committedSnapshot: TenantStoreSnapshot | null = null;
   private flushInFlight: Promise<void> | null = null;
   /** Snapshot row version last observed from (or written to) PostgreSQL. */
@@ -616,9 +616,7 @@ export class TenantStore {
       }
       this.importState(normalized);
       this.persistedVersion = Number.isFinite(version) ? version : 0;
-      this.lastPersistedHash = createHash("sha256")
-        .update(JSON.stringify(normalized))
-        .digest("hex");
+      this.lastPersistedJson = JSON.stringify(normalized);
       this.committedSnapshot = cloneValue(this.exportState());
       return true;
     }
@@ -630,9 +628,7 @@ export class TenantStore {
     }
     this.importState(snapshotState);
     this.persistedVersion = Number.isFinite(version) ? version : 0;
-    this.lastPersistedHash = createHash("sha256")
-      .update(JSON.stringify(snapshotState))
-      .digest("hex");
+    this.lastPersistedJson = JSON.stringify(snapshotState);
     this.committedSnapshot = cloneValue(this.exportState());
     return true;
   }
@@ -663,12 +659,10 @@ export class TenantStore {
     }
     const state = this.exportState();
     const json = JSON.stringify(state);
-    // Change-detection digest of the persisted state snapshot — not a password
-    // hash (API key digests inside the snapshot are HMAC-SHA256 of 256-bit
-    // random secrets).
-    // codeql[js/insufficient-password-hash]
-    const hash = createHash("sha256").update(json).digest("hex");
-    const stateChanged = hash !== this.lastPersistedHash;
+    // Exact serialized-state change detection: this is not a credential
+    // digest, and comparing the JSON avoids hashing password-shaped records
+    // that live in the tenant snapshot.
+    const stateChanged = json !== this.lastPersistedJson;
     const pendingBatch = new Map(this.pendingBillingWebhookEvents);
     if (!stateChanged && pendingBatch.size === 0) return;
     this.flushInFlight = (async () => {
@@ -745,7 +739,7 @@ export class TenantStore {
         await client.query("COMMIT");
         if (stateChanged) {
           this.persistedVersion = snapshotVersion;
-          this.lastPersistedHash = hash;
+          this.lastPersistedJson = json;
         }
         this.committedSnapshot = cloneValue(state);
         for (const event of pendingBatch.values()) {
@@ -1372,11 +1366,7 @@ export class TenantStore {
     const merged = mergeTenantSnapshots(base, this.exportState(), remote);
     this.importState(merged);
     this.persistedVersion = Number.isFinite(remoteVersion) ? remoteVersion : 0;
-    // Integrity digest of the persisted snapshot — not a password hash.
-    // codeql[js/insufficient-password-hash]
-    this.lastPersistedHash = createHash("sha256")
-      .update(JSON.stringify(remote))
-      .digest("hex");
+    this.lastPersistedJson = JSON.stringify(remote);
     this.committedSnapshot = cloneValue(remote);
   }
 
