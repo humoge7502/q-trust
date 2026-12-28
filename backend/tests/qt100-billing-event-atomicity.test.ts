@@ -5,7 +5,10 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   BillingWebhookDuplicateError,
+  TenantPersistenceConflictError,
+  TenantRecoveryConflictError,
   TenantStore,
+  mergeTenantSnapshots,
   type BillingWebhookInboxRecord,
   type TenantPersistenceClient,
   type TenantPersistencePool,
@@ -234,6 +237,19 @@ describe("QT-100 billing event inbox atomicity", () => {
     expect(durable?.eventKey).toBe(event.eventKey);
     expect(await store.findProcessedBillingWebhookEvent("id:evt_not_committed")).toBeNull();
   });
+
+  it("fails closed when local and remote changed the same entity", () => {
+    const baseStore = new TenantStore();
+    baseStore.createOrganization("QT100 Merge Conflict");
+    const base = baseStore.exportState();
+    const local = structuredClone(base);
+    local.orgs[0]!.name = "local edit";
+    const remote = structuredClone(base);
+    remote.orgs[0]!.name = "remote edit";
+    expect(() => mergeTenantSnapshots(base, local, remote)).toThrow(
+      TenantRecoveryConflictError,
+    );
+  });
 });
 
 describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)", () => {
@@ -347,5 +363,120 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     expect(
       (await store.findProcessedBillingWebhookEvent(duplicateKey))?.eventKey,
     ).toBe(duplicateKey);
+  });
+
+  it("merges distinct concurrent replica events and preserves unrelated local writes", async () => {
+    const setup = new TenantStore({
+      pool: pool as unknown as TenantPersistencePool,
+    });
+    await setup.hydrateFromPostgres();
+    const orgA = setup.createOrganization("QT100 Replica A");
+    const orgB = setup.createOrganization("QT100 Replica B");
+    await setup.flush();
+
+    const replicaA = new TenantStore({ pool: pool as unknown as TenantPersistencePool });
+    const replicaB = new TenantStore({ pool: pool as unknown as TenantPersistencePool });
+    await replicaA.hydrateFromPostgres();
+    await replicaB.hydrateFromPostgres();
+
+    const subscriptionA = replicaA.getSubscription(orgA.id)!;
+    replicaA.upsertSubscription(orgA.id, { planTier: "pro", status: "active" });
+    replicaA.appendAuditLog({
+      orgId: orgA.id,
+      actorUserId: null,
+      actorEmail: "billing-webhook@system",
+      action: "billing.subscription.updated",
+      resourceType: "subscription",
+      resourceId: subscriptionA.id,
+      metadata: { planTier: "pro", status: "active" },
+    });
+    replicaA.queueBillingWebhookEvent(inboxEvent("id:pg_multi_a", orgA.id));
+    await replicaA.flush();
+    const snapshotPlanA = await pool.query(
+      "SELECT state->'subscriptionsByOrg'->$1->>'planTier' AS plan " +
+        "FROM tenant_state_snapshots WHERE scope = 'singleton'",
+      [orgA.id],
+    );
+    expect(snapshotPlanA.rows[0]?.plan).toBe("pro");
+    const normalizedPlanA = await pool.query(
+      "SELECT plan_id FROM subscriptions WHERE org_id = $1",
+      [orgA.id],
+    );
+    expect(normalizedPlanA.rows[0]?.plan_id).toBe("pro");
+
+    const previousB = structuredClone(replicaB.getSubscription(orgB.id)!);
+    const previousPlanB = replicaB.getOrganization(orgB.id)!.planTier;
+    replicaB.upsertSubscription(orgB.id, { planTier: "pro", status: "active" });
+    const auditB = replicaB.appendAuditLog({
+      orgId: orgB.id,
+      actorUserId: null,
+      actorEmail: "billing-webhook@system",
+      action: "billing.subscription.updated",
+      resourceType: "subscription",
+      resourceId: previousB.id,
+      metadata: { planTier: "pro", status: "active" },
+    });
+    replicaB.queueBillingWebhookEvent(inboxEvent("id:pg_multi_b", orgB.id));
+    replicaB.createProject({
+      orgId: orgB.id,
+      name: "Kept local project",
+      createdBy: "test",
+    });
+    await expect(replicaB.flush()).rejects.toBeInstanceOf(TenantPersistenceConflictError);
+
+    replicaB.rollbackBillingTransition({
+      orgId: orgB.id,
+      previousSubscription: previousB,
+      previousOrgPlan: previousPlanB,
+      auditEntryId: auditB.id,
+    });
+    replicaB.discardPendingBillingWebhookEvent("id:pg_multi_b");
+    await replicaB.recoverFromPersistenceConflict();
+    expect(replicaB.getSubscription(orgA.id)?.planTier).toBe("pro");
+    expect(replicaB.getSubscription(orgB.id)?.planTier).toBe("free");
+    expect(replicaB.listProjects(orgB.id).some((p) => p.name === "Kept local project")).toBe(true);
+
+    replicaB.upsertSubscription(orgB.id, { planTier: "pro", status: "active" });
+    replicaB.appendAuditLog({
+      orgId: orgB.id,
+      actorUserId: null,
+      actorEmail: "billing-webhook@system",
+      action: "billing.subscription.updated",
+      resourceType: "subscription",
+      resourceId: previousB.id,
+      metadata: { planTier: "pro", status: "active" },
+    });
+    replicaB.queueBillingWebhookEvent(inboxEvent("id:pg_multi_b", orgB.id));
+    await replicaB.flush();
+
+    const persisted = await pool.query(
+      "SELECT state FROM tenant_state_snapshots WHERE scope = 'singleton'",
+    );
+    const finalState = persisted.rows[0].state as TenantStoreSnapshot;
+    expect(finalState.subscriptionsByOrg[orgA.id]?.planTier).toBe("pro");
+    expect(finalState.subscriptionsByOrg[orgB.id]?.planTier).toBe("pro");
+    expect(
+      finalState.projects.some(
+        (p) => p.orgId === orgB.id && p.name === "Kept local project",
+      ),
+    ).toBe(true);
+    const inbox = await pool.query(
+      "SELECT event_key FROM billing_webhook_events WHERE event_key = ANY($1::text[]) ORDER BY event_key",
+      [["id:pg_multi_a", "id:pg_multi_b"]],
+    );
+    expect(inbox.rows.map((row) => row.event_key)).toEqual([
+      "id:pg_multi_a",
+      "id:pg_multi_b",
+    ]);
+    const normalized = await pool.query(
+      "SELECT org_id, plan_id FROM subscriptions WHERE org_id = ANY($1::text[])",
+      [[orgA.id, orgB.id]],
+    );
+    expect(normalized.rows.map((row) => row.plan_id).sort()).toEqual(["pro", "pro"]);
+    expect(
+      finalState.auditLogsByOrg[orgB.id]?.filter(
+        (entry) => entry.action === "billing.subscription.updated",
+      ),
+    ).toHaveLength(1);
   });
 });

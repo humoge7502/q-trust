@@ -18,6 +18,18 @@ import {
   warnProcessLocalFallback,
 } from "./shared-redis.js";
 
+export interface BillingTransitionSnapshot {
+  orgId: string;
+  previousSubscription: SubscriptionRecord | null;
+  previousOrgPlan: PlanTier | null;
+  auditEntryId: string | null;
+}
+
+export interface BillingTransitionHooks {
+  onTransition?: (snapshot: BillingTransitionSnapshot) => void;
+  onAudit?: (auditEntryId: string) => void;
+}
+
 /**
  * Stage 6 — SaaS Commercialization Service.
  *
@@ -634,7 +646,10 @@ export interface StripeBillingEvent {
  * creation, or from the stored provider customer id; unknown events are
  * ignored (handled: false) rather than guessed.
  */
-export function processStripeBillingEvent(event: StripeBillingEvent): {
+export function processStripeBillingEvent(
+  event: StripeBillingEvent,
+  hooks?: BillingTransitionHooks,
+): {
   handled: boolean;
   orgId: string | null;
   subscription: SubscriptionRecord | null;
@@ -710,11 +725,14 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
     currentPeriodStart,
     currentPeriodEnd,
   };
+  const processEvent = (
+    input: Parameters<typeof processBillingWebhookEvent>[0],
+  ) => processBillingWebhookEvent(input, hooks);
 
   let subscription: SubscriptionRecord | null = null;
   switch (event.type) {
     case "checkout.session.completed":
-      subscription = processBillingWebhookEvent({
+      subscription = processEvent({
         type: "subscription.updated",
         orgId: resolvedOrgId,
         ...periodContext,
@@ -726,7 +744,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
     case "customer.subscription.updated": {
       const status = typeof object.status === "string" ? object.status : "";
       if (status === "canceled" || status === "incomplete_expired") {
-        subscription = processBillingWebhookEvent({
+        subscription = processEvent({
           type: "subscription.canceled",
           orgId: resolvedOrgId,
           ...periodContext,
@@ -734,7 +752,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
           providerSubscriptionId,
         });
       } else if (status === "past_due") {
-        subscription = processBillingWebhookEvent({
+        subscription = processEvent({
           type: "invoice.payment_failed",
           orgId: resolvedOrgId,
           ...periodContext,
@@ -750,7 +768,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
           status === "paused"
             ? status
             : "incomplete";
-        subscription = processBillingWebhookEvent({
+        subscription = processEvent({
           type: "subscription.updated",
           orgId: resolvedOrgId,
           ...periodContext,
@@ -763,7 +781,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
       break;
     }
     case "customer.subscription.deleted":
-      subscription = processBillingWebhookEvent({
+      subscription = processEvent({
         type: "subscription.canceled",
         orgId: resolvedOrgId,
         ...periodContext,
@@ -772,7 +790,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
       });
       break;
     case "invoice.payment_failed":
-      subscription = processBillingWebhookEvent({
+      subscription = processEvent({
         type: "invoice.payment_failed",
         orgId: resolvedOrgId,
         ...periodContext,
@@ -834,19 +852,28 @@ export function resetBillingWebhookReplayCache(): void {
   billingWebhookReplayCache.clear();
 }
 
-export function processBillingWebhookEvent(event: {
-  type: "subscription.updated" | "subscription.canceled" | "invoice.payment_failed";
-  orgId: string;
-  status?: SubscriptionStatus;
-  planTier?: PlanTier;
-  providerCustomerId?: string;
-  providerSubscriptionId?: string;
-  billingCycle?: "monthly" | "annual";
-  currentPeriodStart?: string;
-  currentPeriodEnd?: string;
-}): SubscriptionRecord | null {
+export function processBillingWebhookEvent(
+  event: {
+    type: "subscription.updated" | "subscription.canceled" | "invoice.payment_failed";
+    orgId: string;
+    status?: SubscriptionStatus;
+    planTier?: PlanTier;
+    providerCustomerId?: string;
+    providerSubscriptionId?: string;
+    billingCycle?: "monthly" | "annual";
+    currentPeriodStart?: string;
+    currentPeriodEnd?: string;
+  },
+  hooks?: BillingTransitionHooks,
+): SubscriptionRecord | null {
   const existing = tenantStore.getSubscription(event.orgId);
   if (!existing) return null;
+  hooks?.onTransition?.({
+    orgId: event.orgId,
+    previousSubscription: structuredClone(existing),
+    previousOrgPlan: tenantStore.getOrganization(event.orgId)?.planTier ?? null,
+    auditEntryId: null,
+  });
 
   let updated: SubscriptionRecord | null = null;
   if (event.type === "subscription.updated") {
@@ -880,7 +907,7 @@ export function processBillingWebhookEvent(event: {
     });
   }
 
-  tenantStore.appendAuditLog({
+  const auditEntry = tenantStore.appendAuditLog({
     orgId: event.orgId,
     actorUserId: null,
     actorEmail: "billing-webhook@system",
@@ -889,6 +916,7 @@ export function processBillingWebhookEvent(event: {
     resourceId: updated?.id ?? existing.id,
     metadata: { planTier: updated?.planTier, status: updated?.status },
   });
+  hooks?.onAudit?.(auditEntry.id);
 
   return updated;
 }

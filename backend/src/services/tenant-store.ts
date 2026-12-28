@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { PoolClient } from "pg";
 import { pool as pgPool } from "./indexer.js";
 import type { EnterpriseRole } from "./enterprise-auth.js";
@@ -212,6 +213,25 @@ export class BillingWebhookDuplicateError extends Error {
   }
 }
 
+export const MAX_PENDING_BILLING_WEBHOOKS = 256;
+
+export class BillingWebhookCapacityError extends Error {
+  readonly code = "BILLING_WEBHOOK_CAPACITY";
+  constructor() {
+    super(`Too many uncommitted billing webhook events (limit ${MAX_PENDING_BILLING_WEBHOOKS})`);
+    this.name = "BillingWebhookCapacityError";
+  }
+}
+
+/** QT-100 recovery: the three-way merge cannot resolve a same-entity edit. */
+export class TenantRecoveryConflictError extends Error {
+  readonly code = "TENANT_RECOVERY_CONFLICT";
+  constructor(readonly field: string) {
+    super(`Cannot automatically merge concurrent mutation to ${field}`);
+    this.name = "TenantRecoveryConflictError";
+  }
+}
+
 /** Fixed bigint key for the snapshot advisory lock ("QTRUSTTS" in ASCII-ish form). */
 const TENANT_SNAPSHOT_LOCK_KEY = "72727074737473";
 
@@ -309,6 +329,127 @@ export interface TenantStoreSnapshot {
   }>;
 }
 
+function cloneValue<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function mergeKeyedArray<T>(
+  label: string,
+  keyOf: (value: T) => string,
+  base: T[] | undefined,
+  local: T[] | undefined,
+  remote: T[] | undefined,
+): T[] {
+  const b = new Map((base ?? []).map((value) => [keyOf(value), value]));
+  const l = new Map((local ?? []).map((value) => [keyOf(value), value]));
+  const r = new Map((remote ?? []).map((value) => [keyOf(value), value]));
+  const keys = new Set<string>([...l.keys(), ...r.keys(), ...b.keys()]);
+  const out: T[] = [];
+  for (const key of keys) {
+    const bv = b.get(key);
+    const lv = l.get(key);
+    const rv = r.get(key);
+    let chosen: T | undefined;
+    if (isDeepStrictEqual(lv, rv)) chosen = lv;
+    else if (isDeepStrictEqual(lv, bv)) chosen = rv;
+    else if (isDeepStrictEqual(rv, bv)) chosen = lv;
+    else throw new TenantRecoveryConflictError(`${label}[${key}]`);
+    if (chosen !== undefined) out.push(cloneValue(chosen));
+  }
+  return out;
+}
+
+function mergeKeyedRecord<T>(
+  label: string,
+  base: Record<string, T> | undefined,
+  local: Record<string, T> | undefined,
+  remote: Record<string, T> | undefined,
+): Record<string, T> {
+  const b = base ?? {};
+  const l = local ?? {};
+  const r = remote ?? {};
+  const keys = new Set([...Object.keys(l), ...Object.keys(r), ...Object.keys(b)]);
+  const out: Record<string, T> = {};
+  for (const key of keys) {
+    const bv = b[key];
+    const lv = l[key];
+    const rv = r[key];
+    let chosen: T | undefined;
+    if (isDeepStrictEqual(lv, rv)) chosen = lv;
+    else if (isDeepStrictEqual(lv, bv)) chosen = rv;
+    else if (isDeepStrictEqual(rv, bv)) chosen = lv;
+    else throw new TenantRecoveryConflictError(`${label}[${key}]`);
+    if (chosen !== undefined) out[key] = cloneValue(chosen);
+  }
+  return out;
+}
+
+/**
+ * QT-100 conflict recovery: merge disjoint local and database changes relative
+ * to the last committed snapshot. Same-entity edits fail closed so a stale
+ * process cannot choose an authority or silently discard user work.
+ */
+export function mergeTenantSnapshots(
+  base: TenantStoreSnapshot,
+  local: TenantStoreSnapshot,
+  remote: TenantStoreSnapshot,
+): TenantStoreSnapshot {
+  return {
+    version: 1,
+    orgs: mergeKeyedArray("orgs", (v) => v.id, base.orgs, local.orgs, remote.orgs),
+    users: mergeKeyedArray("users", (v) => v.id, base.users, local.users, remote.users),
+    memberships: mergeKeyedArray(
+      "memberships",
+      (v) => v.id,
+      base.memberships,
+      local.memberships,
+      remote.memberships,
+    ),
+    apiKeys: mergeKeyedArray("apiKeys", (v) => v.id, base.apiKeys, local.apiKeys, remote.apiKeys),
+    projects: mergeKeyedArray(
+      "projects",
+      (v) => v.id,
+      base.projects,
+      local.projects,
+      remote.projects,
+    ),
+    assets: mergeKeyedArray("assets", (v) => v.id, base.assets, local.assets, remote.assets),
+    auditLogsByOrg: mergeKeyedRecord(
+      "auditLogsByOrg",
+      base.auditLogsByOrg,
+      local.auditLogsByOrg,
+      remote.auditLogsByOrg,
+    ),
+    subscriptionsByOrg: mergeKeyedRecord(
+      "subscriptionsByOrg",
+      base.subscriptionsByOrg,
+      local.subscriptionsByOrg,
+      remote.subscriptionsByOrg,
+    ),
+    usageRecords: mergeKeyedArray(
+      "usageRecords",
+      (v) => v.id,
+      base.usageRecords,
+      local.usageRecords,
+      remote.usageRecords,
+    ),
+    refreshTokens: mergeKeyedArray(
+      "refreshTokens",
+      (v) => v.id,
+      base.refreshTokens,
+      local.refreshTokens,
+      remote.refreshTokens,
+    ),
+    securityEvents: mergeKeyedArray(
+      "securityEvents",
+      (v) => v.id,
+      base.securityEvents,
+      local.securityEvents,
+      remote.securityEvents,
+    ),
+  };
+}
+
 export class TenantStore {
   private orgs = new Map<string, OrganizationRecord>();
   private users = new Map<string, UserRecord>();
@@ -349,9 +490,11 @@ export class TenantStore {
     this.securityEvents = [];
     this.lastPersistedHash = "";
     this.persistedVersion = 0;
+    this.committedSnapshot = null;
   }
 
   private lastPersistedHash = "";
+  private committedSnapshot: TenantStoreSnapshot | null = null;
   private flushInFlight: Promise<void> | null = null;
   /** Snapshot row version last observed from (or written to) PostgreSQL. */
   private persistedVersion = 0;
@@ -476,11 +619,13 @@ export class TenantStore {
       this.lastPersistedHash = createHash("sha256")
         .update(JSON.stringify(normalized))
         .digest("hex");
+      this.committedSnapshot = cloneValue(this.exportState());
       return true;
     }
 
     if (!snapshotState) {
       this.persistedVersion = 0;
+      this.committedSnapshot = null;
       return false;
     }
     this.importState(snapshotState);
@@ -488,6 +633,7 @@ export class TenantStore {
     this.lastPersistedHash = createHash("sha256")
       .update(JSON.stringify(snapshotState))
       .digest("hex");
+    this.committedSnapshot = cloneValue(this.exportState());
     return true;
   }
 
@@ -601,6 +747,7 @@ export class TenantStore {
           this.persistedVersion = snapshotVersion;
           this.lastPersistedHash = hash;
         }
+        this.committedSnapshot = cloneValue(state);
         for (const event of pendingBatch.values()) {
           if (this.pendingBillingWebhookEvents.get(event.eventKey) === event) {
             this.pendingBillingWebhookEvents.delete(event.eventKey);
@@ -1102,15 +1249,33 @@ export class TenantStore {
     return this.pendingBillingWebhookEvents.get(eventKey) ?? null;
   }
 
+  isBillingWebhookProcessedInCache(eventKey: string): boolean {
+    return this.processedBillingWebhookEvents.has(eventKey);
+  }
+
+  hasPendingBillingWebhookCapacity(eventKey: string): boolean {
+    return (
+      this.pendingBillingWebhookEvents.has(eventKey) ||
+      this.pendingBillingWebhookEvents.size < MAX_PENDING_BILLING_WEBHOOKS
+    );
+  }
+
+  discardPendingBillingWebhookEvent(eventKey: string): void {
+    this.pendingBillingWebhookEvents.delete(eventKey);
+  }
+
   /**
    * QT-100: look up a previously committed provider event. The database is
    * authoritative across replicas/restarts; the in-memory map is a cache.
    */
   async findProcessedBillingWebhookEvent(
     eventKey: string,
+    options: { bypassCache?: boolean } = {},
   ): Promise<BillingWebhookInboxRecord | null> {
-    const cached = this.processedBillingWebhookEvents.get(eventKey);
-    if (cached) return cached;
+    if (!options.bypassCache) {
+      const cached = this.processedBillingWebhookEvents.get(eventKey);
+      if (cached) return cached;
+    }
     const pool = this.persistencePool();
     if (!pool) return null;
     const res = await pool.query(
@@ -1140,7 +1305,79 @@ export class TenantStore {
   /** QT-100: record a transition that must commit atomically on next flush. */
   queueBillingWebhookEvent(record: BillingWebhookInboxRecord): void {
     if (this.processedBillingWebhookEvents.has(record.eventKey)) return;
+    if (
+      !this.pendingBillingWebhookEvents.has(record.eventKey) &&
+      this.pendingBillingWebhookEvents.size >= MAX_PENDING_BILLING_WEBHOOKS
+    ) {
+      throw new BillingWebhookCapacityError();
+    }
     this.pendingBillingWebhookEvents.set(record.eventKey, record);
+  }
+
+  /**
+   * QT-100: undo exactly one billing transition after an uncommitted write
+   * failure, preserving unrelated local tenant mutations. Removing a
+   * non-terminal audit entry re-links the remaining hash chain.
+   */
+  rollbackBillingTransition(params: {
+    orgId: string;
+    previousSubscription: SubscriptionRecord | null;
+    previousOrgPlan: PlanTier | null;
+    auditEntryId: string | null;
+  }): void {
+    if (params.previousSubscription) {
+      this.subscriptionsByOrg.set(params.orgId, cloneValue(params.previousSubscription));
+    } else {
+      this.subscriptionsByOrg.delete(params.orgId);
+    }
+    const org = this.orgs.get(params.orgId);
+    if (org && params.previousOrgPlan) org.planTier = params.previousOrgPlan;
+    if (params.auditEntryId) {
+      const logs = this.auditLogsByOrg.get(params.orgId);
+      const index = logs?.findIndex((entry) => entry.id === params.auditEntryId) ?? -1;
+      if (logs && index >= 0) {
+        logs.splice(index, 1);
+        let prevHash = index > 0 ? logs[index - 1].entryHash : "GENESIS";
+        for (let i = index; i < logs.length; i += 1) {
+          const entry = logs[i];
+          entry.prevHash = prevHash;
+          entry.entryHash = hashAuditEntry({ ...entry, prevHash });
+          prevHash = entry.entryHash;
+        }
+      }
+    }
+  }
+
+  /**
+   * QT-100: reconcile a stale local snapshot with the latest committed row.
+   * Disjoint local changes (another tenant's project/asset/member/etc.) are
+   * preserved and merged over newer database state. A same-entity edit on
+   * both sides fails closed instead of discarding either mutation.
+   */
+  async recoverFromPersistenceConflict(): Promise<void> {
+    const persistence = this.persistencePool();
+    if (!persistence) throw new Error("Durable tenant persistence is unavailable");
+    const base = this.committedSnapshot;
+    if (!base) throw new TenantRecoveryConflictError("committed snapshot");
+    const result = await persistence.query(
+      "SELECT state, version FROM tenant_state_snapshots WHERE scope = 'singleton'",
+    );
+    const remote = result.rowCount
+      ? (result.rows[0].state as TenantStoreSnapshot)
+      : null;
+    if (!remote || remote.version !== 1) {
+      throw new TenantRecoveryConflictError("persisted snapshot missing");
+    }
+    const remoteVersion = Number(result.rows[0].version ?? 0);
+    const merged = mergeTenantSnapshots(base, this.exportState(), remote);
+    this.importState(merged);
+    this.persistedVersion = Number.isFinite(remoteVersion) ? remoteVersion : 0;
+    // Integrity digest of the persisted snapshot — not a password hash.
+    // codeql[js/insufficient-password-hash]
+    this.lastPersistedHash = createHash("sha256")
+      .update(JSON.stringify(remote))
+      .digest("hex");
+    this.committedSnapshot = cloneValue(remote);
   }
 
   private rememberProcessedBillingWebhookEvent(record: BillingWebhookInboxRecord): void {

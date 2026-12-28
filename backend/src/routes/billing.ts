@@ -16,6 +16,8 @@ import {
   resolveBillingWebhookSecret,
   verifyBillingWebhookSignature,
   verifyStripeWebhookSignature,
+  type BillingTransitionHooks,
+  type BillingTransitionSnapshot,
   type StripeBillingEvent,
 } from "../services/billing.js";
 import {
@@ -49,44 +51,91 @@ async function billingPersistenceFailure(
   reply: FastifyReply,
   eventKey: string,
   err: unknown,
+  transition: BillingTransitionSnapshot | null,
 ): Promise<void> {
-  if (err instanceof BillingWebhookDuplicateError) {
+  const rollback = () => {
+    if (transition) {
+      tenantStore.rollbackBillingTransition({
+        orgId: transition.orgId,
+        previousSubscription: transition.previousSubscription,
+        previousOrgPlan: transition.previousOrgPlan,
+        auditEntryId: transition.auditEntryId,
+      });
+    }
+    tenantStore.discardPendingBillingWebhookEvent(eventKey);
+  };
+
+  let committed = tenantStore.isBillingWebhookProcessedInCache(eventKey);
+  if (!committed) {
     try {
-      await tenantStore.hydrateFromPostgres();
-    } catch (hydrateErr) {
+      committed = Boolean(
+        await tenantStore.findProcessedBillingWebhookEvent(eventKey, { bypassCache: true }),
+      );
+    } catch (lookupErr) {
       request.log.error(
-        { err: hydrateErr, eventKey },
-        "Billing webhook duplicate could not rehydrate authoritative state",
+        { err: lookupErr, eventKey },
+        "Billing webhook commit-status lookup failed during recovery",
+      );
+    }
+  }
+
+  if (committed) {
+    if (!tenantStore.persistenceEnabled()) {
+      reply.code(200).send({ received: true, duplicate: true });
+      return;
+    }
+    rollback();
+    try {
+      await tenantStore.recoverFromPersistenceConflict();
+      reply.code(200).send({ received: true, duplicate: true });
+    } catch (recoveryErr) {
+      request.log.error(
+        { err: recoveryErr, eventKey },
+        "Billing webhook committed but local conflict recovery failed",
       );
       reply.code(503).send({
-        error: "Billing webhook could not be persisted",
-        code: "billing_webhook_retry",
+        error: "Billing webhook committed but local state could not be reconciled",
+        code: "billing_webhook_recovery_failed",
+      });
+    }
+    return;
+  }
+
+  const conflict =
+    err instanceof TenantPersistenceConflictError ||
+    err instanceof BillingWebhookDuplicateError;
+  rollback();
+  if (conflict && tenantStore.persistenceEnabled()) {
+    try {
+      await tenantStore.recoverFromPersistenceConflict();
+    } catch (recoveryErr) {
+      request.log.error(
+        { err: recoveryErr, eventKey },
+        "Billing webhook conflict recovery failed",
+      );
+      reply.code(503).send({
+        error: "Billing webhook conflict recovery failed; provider must retry",
+        code: "billing_webhook_recovery_failed",
       });
       return;
     }
-    reply.code(200).send({ received: true, duplicate: true });
-    return;
-  }
-  if (err instanceof TenantPersistenceConflictError) {
     try {
-      await tenantStore.hydrateFromPostgres();
-      const processed = await tenantStore.findProcessedBillingWebhookEvent(eventKey);
-      if (processed) {
+      if (
+        await tenantStore.findProcessedBillingWebhookEvent(eventKey, { bypassCache: true })
+      ) {
         reply.code(200).send({ received: true, duplicate: true });
         return;
       }
-    } catch (hydrateErr) {
-      request.log.error(
-        { err: hydrateErr, eventKey },
-        "Billing webhook conflict recovery failed",
-      );
+    } catch {
+      // fall through: provider retry is safer than acknowledging an unknown state
     }
-  } else {
-    request.log.error(
-      { err, eventKey },
-      "Billing webhook persistence failed; provider must retry",
-    );
   }
+  request.log.error(
+    { err, eventKey },
+    conflict
+      ? "Billing webhook conflict recovered; provider must retry"
+      : "Billing webhook persistence failed; provider must retry",
+  );
   reply.code(503).send({
     error: "Billing webhook could not be persisted",
     code: "billing_webhook_retry",
@@ -107,7 +156,7 @@ async function billingWebhookAlreadyHandled(
     try {
       await tenantStore.flush();
     } catch (err) {
-      await billingPersistenceFailure(request, reply, eventKey, err);
+      await billingPersistenceFailure(request, reply, eventKey, err, null);
       return true;
     }
     reply.code(200).send({ received: true, duplicate: true });
@@ -116,6 +165,21 @@ async function billingWebhookAlreadyHandled(
   try {
     const processed = await tenantStore.findProcessedBillingWebhookEvent(eventKey);
     if (processed) {
+      if (tenantStore.persistenceEnabled()) {
+        try {
+          await tenantStore.recoverFromPersistenceConflict();
+        } catch (recoveryErr) {
+          request.log.error(
+            { err: recoveryErr, eventKey },
+            "Billing webhook duplicate could not reconcile local state",
+          );
+          reply.code(503).send({
+            error: "Billing webhook duplicate state could not be reconciled",
+            code: "billing_webhook_recovery_failed",
+          });
+          return true;
+        }
+      }
       reply.code(200).send({ received: true, duplicate: true });
       return true;
     }
@@ -149,11 +213,13 @@ function queueBillingWebhookEvent(
 }
 
 const billingWebhookChains = new Map<string, Promise<void>>();
+const BILLING_WEBHOOK_SERIALIZATION_KEY = "billing-webhooks";
 
 /**
- * QT-100: serialize duplicate deliveries for one provider event inside this
- * process. Cross-replica duplicates are still resolved by the unique inbox
- * row and snapshot version check in TenantStore.flush().
+ * QT-100: serialize all billing transitions in this process so recovery can
+ * roll back exactly one event without interleaving another. Cross-replica
+ * conflicts are resolved by the unique inbox row, snapshot version check, and
+ * three-way snapshot merge in TenantStore.
  */
 async function serializeBillingWebhook<T>(
   eventKey: string,
@@ -354,16 +420,43 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
           typeof event.id === "string" && event.id.length > 0
             ? `stripe:${event.id}`
             : `stripe-sig:${stripeSig}`;
-        return await serializeBillingWebhook(replayKey, async () => {
+        if (process.env.NODE_ENV === "production" && !tenantStore.persistenceEnabled()) {
+          return reply.code(503).send({
+            error: "Billing webhook durable persistence is not configured",
+            code: "billing_webhook_durability_unavailable",
+          });
+        }
+        return await serializeBillingWebhook(BILLING_WEBHOOK_SERIALIZATION_KEY, async () => {
           const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
           if (alreadyHandled) return reply;
-          const result = processStripeBillingEvent(event);
+          if (!tenantStore.hasPendingBillingWebhookCapacity(replayKey)) {
+            return reply.code(503).send({
+              error: "Billing webhook queue is full; provider must retry",
+              code: "billing_webhook_busy",
+            });
+          }
+          const transitionRef: { current: BillingTransitionSnapshot | null } = { current: null };
+          const hooks: BillingTransitionHooks = {
+            onTransition: (snapshot) => {
+              transitionRef.current = snapshot;
+            },
+            onAudit: (auditEntryId) => {
+              if (transitionRef.current) transitionRef.current.auditEntryId = auditEntryId;
+            },
+          };
+          const result = processStripeBillingEvent(event, hooks);
           if (!result.handled) {
             queueBillingWebhookEvent(replayKey, "stripe", event.type ?? "unknown", result.orgId);
             try {
               await tenantStore.flush();
             } catch (err) {
-              await billingPersistenceFailure(request, reply, replayKey, err);
+              await billingPersistenceFailure(
+                request,
+                reply,
+                replayKey,
+                err,
+                transitionRef.current,
+              );
               return reply;
             }
             return reply.code(200).send({ received: true, ignored: true });
@@ -375,7 +468,13 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
           try {
             await tenantStore.flush();
           } catch (err) {
-            await billingPersistenceFailure(request, reply, replayKey, err);
+            await billingPersistenceFailure(
+              request,
+              reply,
+              replayKey,
+              err,
+              transitionRef.current,
+            );
             return reply;
           }
           trackAnalytics(request.log, "subscription_activated", {
@@ -427,11 +526,33 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         typeof eventId === "string" && eventId.trim() !== ""
           ? `id:${eventId.trim()}`
           : `sig:${signatureKey}`;
-      return await serializeBillingWebhook(replayKey, async () => {
+      if (process.env.NODE_ENV === "production" && !tenantStore.persistenceEnabled()) {
+        return reply.code(503).send({
+          error: "Billing webhook durable persistence is not configured",
+          code: "billing_webhook_durability_unavailable",
+        });
+      }
+      return await serializeBillingWebhook(BILLING_WEBHOOK_SERIALIZATION_KEY, async () => {
         const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
         if (alreadyHandled) return reply;
+        if (!tenantStore.hasPendingBillingWebhookCapacity(replayKey)) {
+          return reply.code(503).send({
+            error: "Billing webhook queue is full; provider must retry",
+            code: "billing_webhook_busy",
+          });
+        }
+        const transitionRef: { current: BillingTransitionSnapshot | null } = { current: null };
+        const hooks: BillingTransitionHooks = {
+          onTransition: (snapshot) => {
+            transitionRef.current = snapshot;
+          },
+          onAudit: (auditEntryId) => {
+            if (transitionRef.current) transitionRef.current.auditEntryId = auditEntryId;
+          },
+        };
         const updated = processBillingWebhookEvent(
           internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
+          hooks,
         );
         if (!updated) {
           return reply.code(404).send({ error: "Organization subscription not found" });
@@ -440,7 +561,13 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         try {
           await tenantStore.flush();
         } catch (err) {
-          await billingPersistenceFailure(request, reply, replayKey, err);
+          await billingPersistenceFailure(
+            request,
+            reply,
+            replayKey,
+            err,
+            transitionRef.current,
+          );
           return reply;
         }
         trackAnalytics(request.log, "subscription_activated", {

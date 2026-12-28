@@ -53,8 +53,13 @@ describe("QT-100 durable billing webhook inbox (routes)", () => {
     };
   }
 
-  it("returns 503 when persistence fails and retries the saved transition exactly once", async () => {
+  it("returns 503 on persistence failure, rolls back the transition, and succeeds on provider retry", async () => {
     const org = await onboard("qt100-retry@example.com");
+    const keptProject = tenantStore.createProject({
+      orgId: org.id,
+      name: "Unrelated local work",
+      createdBy: "test",
+    });
     const auditBefore = tenantStore.getAuditLogs(org.id, 500).totalEntries;
     const event = signedInternalEvent(org.id);
     const flushSpy = vi
@@ -69,8 +74,9 @@ describe("QT-100 durable billing webhook inbox (routes)", () => {
     });
     expect(failed.statusCode).toBe(503);
     expect(failed.json().code).toBe("billing_webhook_retry");
-    expect(tenantStore.getSubscription(org.id)?.planTier).toBe("pro");
-    expect(tenantStore.getAuditLogs(org.id, 500).totalEntries).toBe(auditBefore + 1);
+    expect(tenantStore.getSubscription(org.id)?.planTier).toBe("free");
+    expect(tenantStore.getAuditLogs(org.id, 500).totalEntries).toBe(auditBefore);
+    expect(tenantStore.listProjects(org.id).some((p) => p.id === keptProject.id)).toBe(true);
 
     flushSpy.mockRestore();
     const retried = await server.inject({
@@ -80,9 +86,81 @@ describe("QT-100 durable billing webhook inbox (routes)", () => {
       payload: event.raw,
     });
     expect(retried.statusCode).toBe(200);
-    expect(retried.json()).toMatchObject({ received: true, duplicate: true });
+    expect(retried.json()).toMatchObject({ received: true });
     expect(tenantStore.getSubscription(org.id)?.planTier).toBe("pro");
     expect(tenantStore.getAuditLogs(org.id, 500).totalEntries).toBe(auditBefore + 1);
+    expect(tenantStore.listProjects(org.id).some((p) => p.id === keptProject.id)).toBe(true);
+
+    const duplicate = await server.inject({
+      method: "POST",
+      url: "/v1/billing/webhook",
+      headers: event.headers,
+      payload: event.raw,
+    });
+    expect(duplicate.statusCode).toBe(200);
+    expect(duplicate.json()).toMatchObject({ received: true, duplicate: true });
+    expect(tenantStore.getAuditLogs(org.id, 500).totalEntries).toBe(auditBefore + 1);
+  });
+
+  it("fails closed in production when no durable billing store is configured", async () => {
+    const org = await onboard("qt100-no-durable@example.com");
+    const auditBefore = tenantStore.getAuditLogs(org.id, 500).totalEntries;
+    const event = signedInternalEvent(org.id);
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const res = await server.inject({
+        method: "POST",
+        url: "/v1/billing/webhook",
+        headers: event.headers,
+        payload: event.raw,
+      });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().code).toBe("billing_webhook_durability_unavailable");
+      expect(tenantStore.getSubscription(org.id)?.planTier).toBe("free");
+      expect(tenantStore.getAuditLogs(org.id, 500).totalEntries).toBe(auditBefore);
+    } finally {
+      process.env.NODE_ENV = previous;
+    }
+  });
+
+  it("bounds pending webhook work and returns a retryable 503 when saturated", async () => {
+    const org = await onboard("qt100-capacity@example.com");
+    const event = signedInternalEvent(org.id);
+    const keys: string[] = [];
+    for (let i = 0; i < 256; i += 1) {
+      const key = `capacity-test-${org.id}-${i}`;
+      keys.push(key);
+      tenantStore.queueBillingWebhookEvent({
+        eventKey: key,
+        provider: "internal",
+        eventType: "subscription.updated",
+        orgId: null,
+        processedAt: new Date().toISOString(),
+      });
+    }
+    try {
+      expect(() =>
+        tenantStore.queueBillingWebhookEvent({
+          eventKey: `capacity-test-overflow-${org.id}`,
+          provider: "internal",
+          eventType: "subscription.updated",
+          orgId: null,
+          processedAt: new Date().toISOString(),
+        }),
+      ).toThrow(/Too many uncommitted billing webhook events/);
+      const res = await server.inject({
+        method: "POST",
+        url: "/v1/billing/webhook",
+        headers: event.headers,
+        payload: event.raw,
+      });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().code).toBe("billing_webhook_busy");
+      expect(tenantStore.getSubscription(org.id)?.planTier).toBe("free");
+    } finally {
+      for (const key of keys) tenantStore.discardPendingBillingWebhookEvent(key);
+    }
   });
 
   it("fails closed before processing when the durable inbox lookup is unavailable", async () => {
@@ -110,7 +188,7 @@ describe("QT-100 durable billing webhook inbox (routes)", () => {
     const org = await onboard("qt100-ack-lost@example.com");
     const auditBefore = tenantStore.getAuditLogs(org.id, 500).totalEntries;
     const event = signedInternalEvent(org.id);
-    const realFlush = tenantStore.flush.bind(tenantStore);
+    const realFlush = Object.getPrototypeOf(tenantStore).flush.bind(tenantStore);
     let loseAcknowledgement = true;
     const flushSpy = vi.spyOn(tenantStore, "flush").mockImplementation(async () => {
       await realFlush();
@@ -131,7 +209,8 @@ describe("QT-100 durable billing webhook inbox (routes)", () => {
     } finally {
       flushSpy.mockRestore();
     }
-    expect(first.statusCode).toBe(503);
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ received: true, duplicate: true });
 
     const retried = await server.inject({
       method: "POST",
