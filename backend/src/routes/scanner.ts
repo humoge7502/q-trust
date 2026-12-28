@@ -26,6 +26,7 @@ import {
   LEGACY_LEDGER_VERSION,
   matchedIntegrityHash,
   projectLedgerEntryForPublic,
+  verifyStoreBatched,
   verifyChainCached,
   type LedgerEntry,
 } from "../services/evidence-store.js";
@@ -638,7 +639,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       // 2. Validate the whole chain (tamper detection across history). With
       //    Postgres this is the shared chain, so a ledger issued by any
       //    instance verifies here — the old per-process array could not.
-      verified = await evidenceStore.verifyBatched();
+      verified = await verifyStoreBatched(evidenceStore);
       // 3. Confirm this entry still matches the chain record at its index.
       known = await evidenceStore.find(ledger.chainIndex);
     } catch (err) {

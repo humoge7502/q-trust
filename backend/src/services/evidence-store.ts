@@ -272,7 +272,7 @@ export async function verifyChainCached(
   if (chainVerifyCache && chainVerifyCache.key === key && now - chainVerifyCache.at < CHAIN_VERIFY_CACHE_TTL_MS) {
     return { ...chainVerifyCache.result, chainLength };
   }
-  const verified = await store.verifyBatched();
+  const verified = await verifyStoreBatched(store);
   const result: ChainVerification = {
     valid: verified.valid,
     ...(verified.reason ? { reason: verified.reason } : {}),
@@ -320,6 +320,24 @@ export function verifyChain(entries: LedgerEntry[]): {
     }
   }
   return { valid: true };
+}
+
+/**
+ * QT-60: use the streaming keyset verifier on real stores, while retaining
+ * compatibility with older/custom EvidenceStore test doubles that only
+ * implement list(). Real deployments always take the batched path.
+ */
+export async function verifyStoreBatched(
+  store: EvidenceStore,
+): Promise<ChainVerification & { chainLength: number; head: LedgerEntry | null }> {
+  if (typeof store.verifyBatched === "function") return store.verifyBatched();
+  const entries = await store.list();
+  const result = verifyChain(entries);
+  return {
+    ...result,
+    chainLength: entries.length,
+    head: entries.length > 0 ? entries[entries.length - 1] : null,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
