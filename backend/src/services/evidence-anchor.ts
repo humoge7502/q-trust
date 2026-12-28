@@ -106,6 +106,66 @@ export interface AnchorHead {
   integrityHash: string;
 }
 
+export interface AnchorChainCheck {
+  valid: boolean;
+  reason?: "chain_head_mismatch" | "anchor_index_not_retained";
+  detail?: string;
+  anchoredIndex: number;
+  localHeadIndex: number;
+}
+
+/**
+ * QT-59: verify a published anchor against the matching historical index in
+ * the local chain, not only against the current head. Newer local entries are
+ * expected after an anchor was published; the anchored index/hash must still
+ * exist unchanged in retained history.
+ */
+export function verifyAnchorAgainstChain(
+  anchor: Pick<AnchorHead, "chainIndex" | "integrityHash">,
+  entries: ReadonlyArray<{ chainIndex: number; integrityHash: string }>,
+): AnchorChainCheck {
+  const localHead = entries[entries.length - 1];
+  const localHeadIndex = localHead?.chainIndex ?? -1;
+  if (!localHead || !Number.isInteger(anchor.chainIndex) || anchor.chainIndex < 0) {
+    return {
+      valid: false,
+      reason: "chain_head_mismatch",
+      detail: "Published anchor does not match an available local chain index",
+      anchoredIndex: anchor.chainIndex,
+      localHeadIndex,
+    };
+  }
+  if (anchor.chainIndex > localHead.chainIndex) {
+    return {
+      valid: false,
+      reason: "chain_head_mismatch",
+      detail: "Published anchor is ahead of the local evidence chain",
+      anchoredIndex: anchor.chainIndex,
+      localHeadIndex,
+    };
+  }
+  const anchoredEntry = entries.find((entry) => entry.chainIndex === anchor.chainIndex);
+  if (!anchoredEntry) {
+    return {
+      valid: false,
+      reason: "anchor_index_not_retained",
+      detail: `Anchored chain index ${anchor.chainIndex} is no longer retained locally`,
+      anchoredIndex: anchor.chainIndex,
+      localHeadIndex,
+    };
+  }
+  if (anchoredEntry.integrityHash !== anchor.integrityHash) {
+    return {
+      valid: false,
+      reason: "chain_head_mismatch",
+      detail: "Published anchor does not match the local chain at the anchored index",
+      anchoredIndex: anchor.chainIndex,
+      localHeadIndex,
+    };
+  }
+  return { valid: true, anchoredIndex: anchor.chainIndex, localHeadIndex };
+}
+
 /**
  * Read the newest anchor published by this relayer, or null when none exists.
  *

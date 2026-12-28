@@ -34,6 +34,11 @@ import { registerJsonBodyParser } from "./plugins/json-body-parser.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
 import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
+import { anchorConfigured } from "./services/evidence-anchor.js";
+import {
+  evidenceAnchorIntervalMs,
+  startEvidenceAnchorJob,
+} from "./services/evidence-anchor-job.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
 import { assertRuntimeConfig } from "./services/runtime-config.js";
 import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
@@ -464,6 +469,13 @@ if (isStandalone) {
         process.exit(1);
       }
       await startIndexer();
+      const evidenceAnchorJob =
+        anchorConfigured() && evidenceAnchorIntervalMs() > 0
+          ? startEvidenceAnchorJob({
+              intervalMs: evidenceAnchorIntervalMs(),
+              onError: (err) => server.log.error({ err }, "scheduled evidence anchor failed"),
+            })
+          : null;
       if (!allContractsConfigured()) {
         server.log.warn(
           "Contract addresses are NOT configured (0x0). On-chain read/write and the indexer are DISABLED — scans/plans still work against local data. Run deploy-contracts.ps1 or set the QTRUST_*_ADDRESS env vars to enable on-chain features."
@@ -474,6 +486,7 @@ if (isStandalone) {
       // leaving a half-bound listener.
       gracefulShutdown(server, "SIGTERM", async () => {
         stopIndexer();
+        evidenceAnchorJob?.stop();
         if (redisClient) { try { await redisClient.quit(); } catch {} }
         if (pgPool) { await pgPool.end(); }
       });

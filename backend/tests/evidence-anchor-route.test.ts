@@ -57,7 +57,7 @@ afterAll(() => {
 });
 
 /** A hash-valid entry: otherwise the handler stops at integrity_hash_mismatch. */
-function makeLedger() {
+function makeLedger(chainIndex = 0, previousHash = "0".repeat(64)) {
   const entry = {
     version: CURRENT_LEDGER_VERSION,
     data: {
@@ -67,8 +67,8 @@ function makeLedger() {
       riskSummary: { totalFindings: 1, critical: 1 },
       timestamp: "2026-01-01T00:00:00.000Z",
     },
-    previousHash: "0".repeat(64),
-    chainIndex: 0,
+    previousHash,
+    chainIndex,
   };
   return { ...entry, integrityHash: computeIntegrityHash(entry) };
 }
@@ -111,6 +111,32 @@ describe("evidence verify: anchor comparison (QT-20)", () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ valid: false, reason: "chain_head_mismatch" });
+    await app.close();
+  });
+
+  it("accepts a published anchor at a retained historical index below the newer local head", async () => {
+    const first = makeLedger();
+    const second = makeLedger(1, first.integrityHash);
+    stubStore.list.mockResolvedValue([first, second]);
+    stubStore.find.mockResolvedValue(second);
+
+    readContract.mockImplementation(async (call: { functionName: string }) => {
+      if (call.functionName === "getEvidenceByOwner") return [`0x${"aa".repeat(32)}`];
+      if (call.functionName === "getEvidence") {
+        return { evidenceRoot: `0x${first.integrityHash}`, entryCount: 0n };
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const app = await makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/evidence/verify",
+      payload: { ledger: second },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ valid: true });
     await app.close();
   });
 

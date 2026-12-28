@@ -10,6 +10,7 @@ import { isUnboundOperatorKey, requireApiKey, requireOperatorKey } from "../midd
 import {
   anchorConfigured,
   readLatestAnchor,
+  verifyAnchorAgainstChain,
   type AnchorHead,
 } from "../services/evidence-anchor.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
@@ -623,16 +624,12 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
           detail: "No anchor has been published for the evidence chain head",
         };
       }
-      const localHead = entries[entries.length - 1];
-      if (
-        !localHead ||
-        anchor.chainIndex !== localHead.chainIndex ||
-        anchor.integrityHash !== localHead.integrityHash
-      ) {
+      const anchorCheck = verifyAnchorAgainstChain(anchor, entries);
+      if (!anchorCheck.valid) {
         return {
           valid: false,
-          reason: "chain_head_mismatch",
-          detail: "The published anchor does not match the local chain head",
+          reason: anchorCheck.reason ?? "chain_head_mismatch",
+          detail: anchorCheck.detail,
         };
       }
     }

@@ -30,7 +30,9 @@ vi.mock("../src/services/rpc-pool.js", () => ({
   getPooledClient: () => ({ readContract }),
 }));
 
-const { readLatestAnchor } = await import("../src/services/evidence-anchor.js");
+const { readLatestAnchor, verifyAnchorAgainstChain } = await import(
+  "../src/services/evidence-anchor.js"
+);
 
 describe("readLatestAnchor (QT-20 anchor consultation)", () => {
   beforeEach(() => {
@@ -88,5 +90,31 @@ describe("readLatestAnchor (QT-20 anchor consultation)", () => {
     // The negative assertion is the actual content: a function that went on to
     // write would still satisfy the return value.
     expect(writeContract).not.toHaveBeenCalled();
+  });
+});
+
+describe("verifyAnchorAgainstChain (QT-59 historical anchors)", () => {
+  const entries = [
+    { chainIndex: 0, integrityHash: "aa".repeat(32) },
+    { chainIndex: 1, integrityHash: "bb".repeat(32) },
+  ];
+
+  it("accepts an anchor at a retained historical index when newer entries exist", () => {
+    expect(
+      verifyAnchorAgainstChain({ chainIndex: 0, integrityHash: "aa".repeat(32) }, entries),
+    ).toMatchObject({ valid: true, anchoredIndex: 0, localHeadIndex: 1 });
+  });
+
+  it("rejects anchors ahead of the local chain, mismatched hashes, and evicted indexes", () => {
+    expect(
+      verifyAnchorAgainstChain({ chainIndex: 2, integrityHash: "cc".repeat(32) }, entries),
+    ).toMatchObject({ valid: false, reason: "chain_head_mismatch" });
+    expect(
+      verifyAnchorAgainstChain({ chainIndex: 0, integrityHash: "cc".repeat(32) }, entries),
+    ).toMatchObject({ valid: false, reason: "chain_head_mismatch" });
+    const retained = entries.filter((entry) => entry.chainIndex === 1);
+    expect(
+      verifyAnchorAgainstChain({ chainIndex: 0, integrityHash: "aa".repeat(32) }, retained),
+    ).toMatchObject({ valid: false, reason: "anchor_index_not_retained" });
   });
 });
