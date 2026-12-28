@@ -6,6 +6,7 @@ import {
   isSharedRedisReady,
   warnProcessLocalFallback,
 } from "./shared-redis.js";
+import { tenantStore } from "./tenant-store.js";
 
 /**
  * Stage 4 & 5 — Enterprise User Authentication & Token Service.
@@ -30,6 +31,8 @@ export interface AccessTokenClaims {
   role: EnterpriseRole;
   /** Unique token id — enables per-token revocation (logout). */
   jti: string;
+  /** Rotation family binding — family revocation invalidates every access token. */
+  familyId?: string;
   iat: number;
   exp: number;
 }
@@ -159,6 +162,7 @@ export function signAccessToken(params: {
   email: string;
   orgId: string;
   role: EnterpriseRole;
+  familyId?: string;
 }): { token: string; expiresAt: string } {
   const now = Math.floor(Date.now() / 1000);
   const claims: AccessTokenClaims = {
@@ -168,6 +172,7 @@ export function signAccessToken(params: {
     orgId: params.orgId,
     role: params.role,
     jti: randomUUID(),
+    familyId: params.familyId,
     iat: now,
     exp: now + TOKEN_TTL_SECONDS,
   };
@@ -201,9 +206,17 @@ export function verifyAccessToken(token: string): AccessTokenClaims | null {
     const claims = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as AccessTokenClaims;
     if (claims.iss !== "qtrust-enterprise") return null;
     if (typeof claims.exp !== "number" || claims.exp <= Math.floor(Date.now() / 1000)) return null;
-    if (typeof claims.jti !== "string" || claims.jti.length === 0) return null;
-    if (isAccessTokenRevoked(claims.jti)) return null;
-    return claims;
+      if (typeof claims.jti !== "string" || claims.jti.length === 0) return null;
+      if (isAccessTokenRevoked(claims.jti)) return null;
+      if (claims.familyId !== undefined) {
+        if (
+          typeof claims.familyId !== "string" ||
+          tenantStore.isRefreshTokenFamilyRevoked(claims.familyId)
+        ) {
+          return null;
+        }
+      }
+      return claims;
   } catch {
     return null;
   }

@@ -1151,6 +1151,27 @@ export class TenantStore {
     return count;
   }
 
+  /** True when no unrevoked token remains in the rotation family. */
+  isRefreshTokenFamilyRevoked(familyId: string): boolean {
+    for (const rec of this.refreshTokens.values()) {
+      if (rec.familyId === familyId && !rec.revokedAt) return false;
+    }
+    return true;
+  }
+
+  /** Revoke one user's active refresh tokens for a single organisation. */
+  revokeRefreshTokensForUserInOrg(userId: string, orgId: string): number {
+    const now = new Date().toISOString();
+    let count = 0;
+    for (const rec of this.refreshTokens.values()) {
+      if (rec.userId === userId && rec.orgId === orgId && !rec.revokedAt) {
+        rec.revokedAt = now;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   revokeAllRefreshTokensForUser(userId: string): number {
     const now = new Date().toISOString();
     let count = 0;

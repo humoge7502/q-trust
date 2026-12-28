@@ -126,13 +126,14 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       }
       trackAnalytics(request.log, "login_succeeded", { role: membership.role });
       const org = tenantStore.getOrganization(membership.orgId);
+      const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
       const auth = signAccessToken({
         userId: user.id,
         email: user.email,
         orgId: membership.orgId,
         role: membership.role,
+        familyId: refresh.familyId,
       });
-      const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
       tenantStore.appendAuditLog({
         orgId: membership.orgId,
         actorUserId: user.id,
@@ -183,6 +184,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         email: user.email,
         orgId: membership.orgId,
         role: membership.role,
+        familyId: rotated.refresh.familyId,
       });
       tenantStore.appendAuditLog({
         orgId: membership.orgId,
@@ -218,6 +220,12 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const body = (request.body ?? {}) as { refreshToken?: string };
       const refreshRevoked =
         typeof body.refreshToken === "string" ? revokeRefreshToken(body.refreshToken) : false;
+      // QT-108: revoke the whole family bound to this access token even when
+      // the client does not send its refresh token.
+      const familyRevoked =
+        typeof claims.familyId === "string"
+          ? tenantStore.revokeRefreshTokenFamily(claims.familyId)
+          : 0;
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
         actorUserId: claims.sub,
@@ -226,7 +234,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         resourceType: "session",
         resourceId: claims.jti,
       });
-      return reply.code(200).send({ revoked: true, refreshRevoked });
+      return reply.code(200).send({ revoked: true, refreshRevoked: refreshRevoked || familyRevoked > 0 });
     },
   );
 
@@ -527,6 +535,12 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       if (!removed) {
         return reply.code(404).send({ error: "Membership not found" });
       }
+      // QT-108: removing a member ends their sessions for this organisation —
+      // every access token carries a familyId checked at verification time.
+      const revokedSessions = tenantStore.revokeRefreshTokensForUserInOrg(
+        removed.userId,
+        claims.orgId,
+      );
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
         actorUserId: claims.sub,
@@ -534,7 +548,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         action: "org.member_removed",
         resourceType: "membership",
         resourceId: removed.id,
-        metadata: { targetUserId: removed.userId, removedRole: removed.role },
+        metadata: { targetUserId: removed.userId, removedRole: removed.role, revokedSessions },
       });
       return reply.code(200).send({ removed: true, membershipId });
     },

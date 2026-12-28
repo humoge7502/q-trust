@@ -269,13 +269,14 @@ export function onboardEnterpriseCustomer(params: {
     metadata: { planTier: tier, starterProjectId: starterProject.id },
   });
 
+  const refresh = issueRefreshToken({ userId: user.id, orgId: org.id });
   const auth = signAccessToken({
     userId: user.id,
     email: user.email,
     orgId: org.id,
     role: "owner",
+    familyId: refresh.familyId,
   });
-  const refresh = issueRefreshToken({ userId: user.id, orgId: org.id });
 
   return {
     organization: org,
