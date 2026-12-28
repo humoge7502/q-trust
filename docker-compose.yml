@@ -30,6 +30,7 @@ services:
       - HOST=0.0.0.0
       - QTRUST_REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379
       - QTRUST_PG_URL=postgres://${POSTGRES_APP_USER:-qtrust_app}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
+      - QTRUST_MIGRATION_DB_URL=postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
       - QTRUST_PLANNER_URL=http://planner:8000
       - QTRUST_CODEBERT_URL=http://ml-inference:8010
       - QTRUST_PLANNER_API_KEY=${QTRUST_PLANNER_API_KEY:?QTRUST_PLANNER_API_KEY must be set in .env}
@@ -114,6 +115,7 @@ services:
       # login-refresh path failed.
       - ./backend/src/db/migrations/003_enterprise_auth.sql:/docker-entrypoint-initdb.d/03_enterprise_auth.sql:ro
       - ./backend/src/db/migrations/004_enterprise_roles_expansion.sql:/docker-entrypoint-initdb.d/04_enterprise_roles_expansion.sql:ro
+      - ./backend/src/db/migrations/005_tenant_state_snapshots.sql:/docker-entrypoint-initdb.d/05_tenant_state_snapshots.sql:ro
       - ./ops/postgres/99_app_role.sh:/docker-entrypoint-initdb.d/99_app_role.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qtrust} -d ${POSTGRES_DB:-qtrust}"]

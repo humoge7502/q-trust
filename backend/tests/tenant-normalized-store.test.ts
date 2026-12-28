@@ -30,6 +30,24 @@ class RecordingClient implements TenantPersistenceClient {
     if (/FROM pg_roles/.test(sql) && (!custom || custom.rows.length === 0)) {
       return result([{ rolsuper: false, rolbypassrls: false }]);
     }
+    if (/FROM pg_class/.test(sql) && (!custom || custom.rows.length === 0)) {
+      return result(
+        [
+          "projects",
+          "crypto_assets",
+          "tenant_api_keys",
+          "enterprise_audit_logs",
+          "usage_records",
+          "subscriptions",
+          "enterprise_refresh_tokens",
+        ].map((relname) => ({
+          relname,
+          owned: false,
+          relrowsecurity: true,
+          relforcerowsecurity: true,
+        })),
+      );
+    }
     if (custom) return custom;
     return result([]);
   }

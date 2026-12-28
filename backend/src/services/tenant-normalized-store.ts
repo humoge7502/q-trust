@@ -47,13 +47,44 @@ async function tableExists(client: Queryable, table: string): Promise<boolean> {
  * BYPASSRLS silently disable that boundary, so normalized sync/hydration must
  * fail closed rather than read or mirror tenant rows under such a role.
  */
+const REQUIRED_RLS_TABLES = [
+  "projects",
+  "crypto_assets",
+  "tenant_api_keys",
+  "enterprise_audit_logs",
+  "usage_records",
+  "subscriptions",
+];
+const OPTIONAL_RLS_TABLES = ["enterprise_refresh_tokens"];
+
 async function hasRestrictedDatabaseRole(client: Queryable): Promise<boolean> {
   try {
-    const res = await client.query(
+    const roleRes = await client.query(
       "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
     );
-    const row = res.rows[0];
-    return Boolean(row && row.rolsuper === false && row.rolbypassrls === false);
+    const role = roleRes.rows[0];
+    if (!role || role.rolsuper !== false || role.rolbypassrls !== false) return false;
+
+    const tableRes = await client.query(
+      "SELECT c.relname, pg_get_userbyid(c.relowner) = current_user AS owned, " +
+        "c.relrowsecurity, c.relforcerowsecurity " +
+        "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
+        "WHERE n.nspname = current_schema() AND c.relname = ANY($1::text[])",
+      [[...REQUIRED_RLS_TABLES, ...OPTIONAL_RLS_TABLES]],
+    );
+    const byName = new Map<string, Record<string, unknown>>();
+    for (const row of tableRes.rows) byName.set(String(row.relname), row);
+    if (!REQUIRED_RLS_TABLES.every((name) => byName.has(name))) return false;
+    for (const row of byName.values()) {
+      if (
+        row.owned !== false ||
+        row.relrowsecurity !== true ||
+        row.relforcerowsecurity !== true
+      ) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }

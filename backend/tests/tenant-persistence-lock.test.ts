@@ -27,6 +27,12 @@ class FakeSnapshotDb implements TenantPersistencePool {
       return { rows: [], rowCount: 0 };
     }
     if (text.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+    if (text.includes("to_regclass")) {
+      return { rows: [{ reg: "tenant_state_snapshots" }], rowCount: 1 };
+    }
+    if (text.includes("information_schema.columns")) {
+      return { rows: [{ ok: 1 }], rowCount: 1 };
+    }
     if (upper.startsWith("CREATE TABLE") || upper.startsWith("ALTER TABLE")) {
       return { rows: [], rowCount: 0 };
     }

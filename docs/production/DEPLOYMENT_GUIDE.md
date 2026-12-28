@@ -25,10 +25,29 @@ The October 2026 topology (`deploy/STATUS.md`) relied on a local Windows host ru
 
 Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production startup fails closed if required secrets are missing.
 
+### Existing Compose Volumes (QT-98 Upgrade)
+
+`/docker-entrypoint-initdb.d` scripts run only when the PostgreSQL data directory is initialized.
+For an existing volume, after updating Compose run the idempotent role/grant provisioning script once
+as the database owner, then update the environment and restart the API:
+
+```bash
+docker compose up -d postgres
+docker compose exec postgres sh /docker-entrypoint-initdb.d/99_app_role.sh
+# Set QTRUST_PG_URL to qtrust_app (restricted runtime role) and
+# QTRUST_MIGRATION_DB_URL to the bootstrap owner role, then:
+docker compose up -d api
+```
+
+The script creates/updates the `NOSUPERUSER NOBYPASSRLS` runtime role, creates the
+`tenant_state_snapshots` table as the owner, and grants DML only (no schema CREATE). The runtime
+role must not own tenant tables; normalized sync/hydration verifies owner, RLS and FORCE RLS flags.
+
 | Variable | Service | Requirement |
 |---|---|---|
 | `NODE_ENV` | `api`, `frontend` | `production` |
 | `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI for a non-superuser role without `BYPASSRLS`, SSL enabled (Compose creates `POSTGRES_APP_USER`, default `qtrust_app`) |
+| `QTRUST_MIGRATION_DB_URL` | `api` / deploy | Optional owner/admin PostgreSQL URI for migrations; defaults to `QTRUST_PG_URL`. Compose passes the bootstrap owner role here while `QTRUST_PG_URL` uses the restricted runtime role. |
 | `QTRUST_REDIS_URL` | `api`, `planner` | Authenticated Redis 7 URI (`rediss://...`) |
 | `QTRUST_JWT_SECRET` | `api` | Random high-entropy secret (`>= 32` characters) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |

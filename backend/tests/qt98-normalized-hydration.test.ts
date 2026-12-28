@@ -22,6 +22,25 @@ const PROJECT_B = "66666666-6666-4666-8666-666666666666";
 const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
 const MIGRATION_DIR = fileURLToPath(new URL("../src/db/migrations/", import.meta.url));
 const ROLE_PASSWORD = ["qt98", "test", "password"].join("-");
+const RLS_TABLES = [
+  "projects",
+  "crypto_assets",
+  "tenant_api_keys",
+  "enterprise_audit_logs",
+  "usage_records",
+  "subscriptions",
+  "enterprise_refresh_tokens",
+];
+
+function rlsTableRows(override?: Record<string, Partial<Record<string, unknown>>>) {
+  return RLS_TABLES.map((relname) => ({
+    relname,
+    owned: false,
+    relrowsecurity: true,
+    relforcerowsecurity: true,
+    ...(override?.[relname] ?? {}),
+  }));
+}
 
 interface Recorded {
   sql: string;
@@ -42,6 +61,9 @@ class RecordingClient implements TenantPersistenceClient {
     const custom = this.responder?.(sql, params);
     if (/FROM pg_roles/.test(sql) && (!custom || custom.rows.length === 0)) {
       return result([{ rolsuper: false, rolbypassrls: false }]);
+    }
+    if (/FROM pg_class/.test(sql) && (!custom || custom.rows.length === 0)) {
+      return result(rlsTableRows());
     }
     return custom ?? result([]);
   }
@@ -331,6 +353,27 @@ describe("QT-98 normalized hydration tenant isolation", () => {
       expect(await hydrateNormalizedState(poolFor(client))).toBeNull();
     }
   });
+
+  it("refuses table owners and tables without FORCE RLS", async () => {
+    const cases = [
+      { owned: true, relrowsecurity: true, relforcerowsecurity: true },
+      { owned: false, relrowsecurity: false, relforcerowsecurity: true },
+      { owned: false, relrowsecurity: true, relforcerowsecurity: false },
+    ];
+    for (const bad of cases) {
+      const client = new RecordingClient((sql) => {
+        if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+        if (/FROM pg_roles/.test(sql)) return result([{ rolsuper: false, rolbypassrls: false }]);
+        if (/FROM pg_class/.test(sql)) return result(rlsTableRows({ projects: bad }));
+        if (/FROM organizations/.test(sql)) {
+          return result([{ id: ORG_A, slug: "alpha", name: "Alpha", plan_tier: "free", created_at: "2026-12-22T00:00:00.000Z" }]);
+        }
+        return result([]);
+      });
+      expect(await syncNormalizedState(client, emptyState())).toBe(false);
+      expect(await hydrateNormalizedState(poolFor(client))).toBeNull();
+    }
+  });
 });
 
 describe.skipIf(!PG_TEST_URL)("QT-98 two-org Postgres isolation with restricted role", () => {
@@ -350,6 +393,7 @@ describe.skipIf(!PG_TEST_URL)("QT-98 two-org Postgres isolation with restricted 
         "002_enterprise_saas.sql",
         "003_enterprise_auth.sql",
         "004_enterprise_roles_expansion.sql",
+        "005_tenant_state_snapshots.sql",
       ]) {
         await admin.query(readFileSync(path.join(MIGRATION_DIR, file), "utf8"));
       }
@@ -400,6 +444,22 @@ describe.skipIf(!PG_TEST_URL)("QT-98 two-org Postgres isolation with restricted 
       expect(
         restored!.usageRecords.find((u) => u.orgId === ORG_B)?.quantity,
       ).toBe(5);
+
+      // Prove PostgreSQL RLS is actually enforced for the restricted role:
+      // without the tenant GUC no rows are visible, and with org A's GUC only
+      // org A's project is visible.
+      const isolationClient = await restricted.connect();
+      try {
+        await isolationClient.query("BEGIN");
+        const noGuc = await isolationClient.query("SELECT COUNT(*)::int AS n FROM projects");
+        expect(noGuc.rows[0].n).toBe(0);
+        await isolationClient.query("SELECT set_config('app.current_org_id', $1, true)", [ORG_A]);
+        const scoped = await isolationClient.query("SELECT org_id FROM projects");
+        expect(scoped.rows.map((row) => row.org_id)).toEqual([ORG_A]);
+        await isolationClient.query("ROLLBACK");
+      } finally {
+        isolationClient.release();
+      }
     } finally {
       if (restricted) await restricted.end();
       await admin.end();
