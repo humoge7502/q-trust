@@ -6,12 +6,37 @@ from types import SimpleNamespace
 import pytest
 
 from qtrust.vc import (
+    QTRUST_PROOF_TYPE,
+    VC_CONTEXT_V1,
     VCIssuer,
     VCPresenter,
     VCVerificationResult,
     VCVerifier,
     VerifiableCredential,
 )
+
+
+def test_issue_vc_protects_subject_id_and_uses_new_format():
+    from nacl.signing import SigningKey
+
+    issuer = VCIssuer(
+        issuer_did="did:web:trailofbits.com",
+        private_key=SigningKey.generate().encode(),
+    )
+    with pytest.raises(ValueError, match="reserved"):
+        issuer.issue(
+            subject_did="did:web:expected.example",
+            claims={"id": "did:web:attacker.example"},
+        )
+    vc = issuer.issue(
+        subject_did="did:web:expected.example",
+        claims={"claim": "kept"},
+    )
+    assert vc.credentialSubject["id"] == "did:web:expected.example"
+    assert vc.credentialSubject["claim"] == "kept"
+    assert vc.context == [VC_CONTEXT_V1]
+    assert vc.proof is not None
+    assert vc.proof["type"] == QTRUST_PROOF_TYPE
 
 
 def test_issue_vc():
