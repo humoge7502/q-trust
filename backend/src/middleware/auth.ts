@@ -540,17 +540,38 @@ export function gracefulShutdown(
   server: FastifyInstance,
   signal: string,
   cleanup?: () => Promise<void>,
-): void {
+  options: { timeoutMs?: number } = {},
+): () => Promise<void> {
+  let shuttingDown = false;
   const handler = async () => {
+    if (shuttingDown) {
+      // QT-78: a repeated signal must not re-enter shutdown (or run cleanup twice).
+      server.log.warn({ signal }, 'Shutdown already in progress; ignoring repeated signal');
+      return;
+    }
+    shuttingDown = true;
     server.log.info({ signal }, 'Received signal, shutting down gracefully');
+    const raw = Number(process.env.QTRUST_SHUTDOWN_TIMEOUT_MS);
+    const timeoutMs =
+      options.timeoutMs ?? (Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 10_000);
+    const timer = setTimeout(() => {
+      server.log.error('Graceful shutdown timed out; forcing exit');
+      process.exit(1);
+    }, timeoutMs);
+    timer.unref?.();
     try {
+      // QT-78: stop accepting connections and let in-flight requests finish
+      // FIRST; only then release pools/clients that those requests (and the
+      // onClose tenant flush) still use.
+      await server.close();
       if (cleanup) {
         await cleanup();
       }
-      await server.close();
+      clearTimeout(timer);
       server.log.info('Server closed successfully');
       process.exit(0);
     } catch (err) {
+      clearTimeout(timer);
       server.log.error(err, 'Error during shutdown');
       process.exit(1);
     }
@@ -558,4 +579,5 @@ export function gracefulShutdown(
 
   process.on('SIGTERM', handler);
   process.on('SIGINT', handler);
+  return handler;
 }
