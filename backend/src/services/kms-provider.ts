@@ -5,7 +5,7 @@ import {
   hkdfSync,
   randomBytes,
 } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -19,19 +19,19 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
  *    with zero-downtime key rotation.
  *  - Hybrid Post-Quantum signing & fail-closed verification combining
  *    classical Ed25519 + NIST FIPS 204 ML-DSA-65 (`Hybrid-Ed25519-MLDSA65`).
- *  - Durable key derivation: every key version is derived from the master
- *    secret with HKDF-SHA256 and a per-purpose info string, so a rotated key
- *    can be re-derived after a restart (envelopes never become unreadable) and
- *    no purpose can reuse another purpose's bytes.
+ *  - Durable key material: new tenant key versions use random KEK/Ed25519/
+ *    ML-DSA seeds wrapped with AES-256-GCM under an HKDF-derived wrapping key
+ *    from the deployment master. Wrapped seeds, version status and active
+ *    pointers are persisted to a mode-0600 state file with atomic replacement.
+ *    Legacy deterministic versions remain readable/upgradeable.
  *
- * Scope: keys are per-tenant (F-11). Each organisation gets its own key
- * versions (`qtrust-kms-org-<orgId>-v<n>`) derived from the deployment
- * master secret with the full keyId in the HKDF info string, so org key
- * material is domain-separated and re-derivable after restart. The legacy
- * deployment-global ring (`qtrust-kms-v<n>`) remains for envelope
- * compatibility; enterprise routes sign/verify/rotate only through the
- * caller's org ring (see *ForOrg methods), and cross-org verification
- * fails closed.
+ * Scope: keys are per-tenant (F-11). Each organisation gets its own random
+ * key material (`qtrust-kms-org-<orgId>-v<n>`) wrapped under the deployment
+ * master, so one tenant's seed cannot be re-derived from another ring or from
+ * the key id alone. The legacy deployment-global ring (`qtrust-kms-v<n>`)
+ * remains for envelope compatibility; enterprise routes sign/verify/rotate
+ * only through the caller's org ring (see *ForOrg methods), and cross-org
+ * verification fails closed.
  */
 
 export interface ManagedKeyVersion {
@@ -52,14 +52,29 @@ interface InternalKeyMaterial {
   kek: Buffer;
   ed25519Secret: Uint8Array;
   ed25519Public: Uint8Array;
+  mlDsaSeed: Buffer;
   mlDsaSecret: Uint8Array;
   mlDsaPublic: Uint8Array;
+}
+
+interface WrappedKeyMaterial {
+  iv: string;
+  tag: string;
+  ciphertext: string;
 }
 
 interface PersistedKeyVersion {
   keyId: string;
   createdAt: string;
   status: "active" | "decrypt-only";
+  wrapped?: WrappedKeyMaterial;
+}
+
+interface PersistedKmsState {
+  version: number;
+  versions: PersistedKeyVersion[];
+  activeKeyId?: string;
+  orgActiveKeyIds?: Record<string, string>;
 }
 
 export interface HybridSignatureEnvelope {
@@ -119,6 +134,31 @@ class EnterpriseKmsManager {
       kek,
       ed25519Secret: edSeed,
       ed25519Public,
+      mlDsaSeed: Buffer.from(mlSeed),
+      mlDsaSecret: mlPair.secretKey,
+      mlDsaPublic: mlPair.publicKey,
+    };
+  }
+
+  /** Fresh random material for a tenant key version; only the wrapped seeds persist. */
+  private generateKeyMaterial(
+    keyId: string,
+    createdAt: string = new Date().toISOString(),
+    status: "active" | "decrypt-only" = "active",
+  ): InternalKeyMaterial {
+    const kek = randomBytes(32);
+    const edSeed = randomBytes(32);
+    const mlSeed = randomBytes(32);
+    const ed25519Public = ed25519.getPublicKey(edSeed);
+    const mlPair = ml_dsa65.keygen(mlSeed);
+    return {
+      keyId,
+      createdAt,
+      status,
+      kek,
+      ed25519Secret: edSeed,
+      ed25519Public,
+      mlDsaSeed: mlSeed,
       mlDsaSecret: mlPair.secretKey,
       mlDsaPublic: mlPair.publicKey,
     };
@@ -131,33 +171,201 @@ class EnterpriseKmsManager {
     return path.join(dataDir, "kms-state.json");
   }
 
-  private loadPersistedState(): PersistedKeyVersion[] {
-    try {
-      const raw = readFileSync(this.statePath, "utf8");
-      const parsed = JSON.parse(raw) as { versions?: PersistedKeyVersion[] };
-      if (!Array.isArray(parsed.versions)) return [];
-      return parsed.versions.filter(
-        (v) => typeof v.keyId === "string" && KEY_ID_PATTERN.test(v.keyId),
-      );
-    } catch {
-      return [];
+  private wrappingKey(): Buffer {
+    return Buffer.from(
+      hkdfSync(
+        "sha256",
+        this.masterSeed,
+        KDF_SALT,
+        Buffer.from("qtrust-kms/v2/root-wrap", "utf8"),
+        32,
+      ),
+    );
+  }
+
+  private wrapKeyMaterial(k: InternalKeyMaterial): WrappedKeyMaterial {
+    const plaintext = Buffer.from(
+      JSON.stringify({
+        kek: k.kek.toString("base64url"),
+        ed25519Seed: Buffer.from(k.ed25519Secret).toString("base64url"),
+        mlDsaSeed: k.mlDsaSeed.toString("base64url"),
+      }),
+      "utf8",
+    );
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.wrappingKey(), iv, {
+      authTagLength: 16,
+    });
+    cipher.setAAD(Buffer.from(`qtrust-kms/v2/${k.keyId}`, "utf8"));
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    return {
+      iv: iv.toString("base64url"),
+      tag: cipher.getAuthTag().toString("base64url"),
+      ciphertext: ciphertext.toString("base64url"),
+    };
+  }
+
+  private unwrapKeyMaterial(
+    keyId: string,
+    createdAt: string,
+    status: "active" | "decrypt-only",
+    wrapped: WrappedKeyMaterial,
+  ): InternalKeyMaterial {
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      this.wrappingKey(),
+      Buffer.from(wrapped.iv, "base64url"),
+      { authTagLength: 16 },
+    );
+    decipher.setAAD(Buffer.from(`qtrust-kms/v2/${keyId}`, "utf8"));
+    decipher.setAuthTag(Buffer.from(wrapped.tag, "base64url"));
+    const plaintext = Buffer.concat([
+      decipher.update(Buffer.from(wrapped.ciphertext, "base64url")),
+      decipher.final(),
+    ]);
+    const parsed = JSON.parse(plaintext.toString("utf8")) as {
+      kek?: unknown;
+      ed25519Seed?: unknown;
+      mlDsaSeed?: unknown;
+    };
+    if (
+      typeof parsed.kek !== "string" ||
+      typeof parsed.ed25519Seed !== "string" ||
+      typeof parsed.mlDsaSeed !== "string"
+    ) {
+      throw new Error("Persisted KMS key material is malformed");
     }
+    const kek = Buffer.from(parsed.kek, "base64url");
+    const edSeed = Buffer.from(parsed.ed25519Seed, "base64url");
+    const mlSeed = Buffer.from(parsed.mlDsaSeed, "base64url");
+    if (kek.length !== 32 || edSeed.length !== 32 || mlSeed.length !== 32) {
+      throw new Error("Persisted KMS key material has an invalid length");
+    }
+    const ed25519Public = ed25519.getPublicKey(edSeed);
+    const mlPair = ml_dsa65.keygen(mlSeed);
+    return {
+      keyId,
+      createdAt,
+      status,
+      kek,
+      ed25519Secret: edSeed,
+      ed25519Public,
+      mlDsaSeed: mlSeed,
+      mlDsaSecret: mlPair.secretKey,
+      mlDsaPublic: mlPair.publicKey,
+    };
+  }
+
+  private loadPersistedState(): PersistedKmsState | null {
+    let raw: string;
+    try {
+      raw = readFileSync(this.statePath, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw new Error("Unable to read KMS state file");
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error("KMS state file is not valid JSON");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("KMS state file has an invalid shape");
+    }
+    const record = parsed as Record<string, unknown>;
+    if (!Array.isArray(record.versions) || record.versions.length === 0) {
+      throw new Error("KMS state file contains no key versions");
+    }
+    const versions: PersistedKeyVersion[] = record.versions.map((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new Error("KMS state file contains invalid key metadata");
+      }
+      const candidate = entry as Record<string, unknown>;
+      if (
+        typeof candidate.keyId !== "string" ||
+        !KEY_ID_PATTERN.test(candidate.keyId) ||
+        typeof candidate.createdAt !== "string" ||
+        (candidate.status !== "active" && candidate.status !== "decrypt-only")
+      ) {
+        throw new Error("KMS state file contains invalid key metadata");
+      }
+      let wrapped: WrappedKeyMaterial | undefined;
+      if (candidate.wrapped !== undefined) {
+        const rawWrapped = candidate.wrapped as Record<string, unknown> | null;
+        if (
+          !rawWrapped ||
+          typeof rawWrapped !== "object" ||
+          typeof rawWrapped.iv !== "string" ||
+          typeof rawWrapped.tag !== "string" ||
+          typeof rawWrapped.ciphertext !== "string"
+        ) {
+          throw new Error("KMS state file contains invalid wrapped key material");
+        }
+        wrapped = {
+          iv: rawWrapped.iv,
+          tag: rawWrapped.tag,
+          ciphertext: rawWrapped.ciphertext,
+        };
+      }
+      return {
+        keyId: candidate.keyId,
+        createdAt: candidate.createdAt,
+        status: candidate.status,
+        ...(wrapped ? { wrapped } : {}),
+      };
+    });
+    const activeKeyId =
+      typeof record.activeKeyId === "string" ? record.activeKeyId : undefined;
+    const orgActiveKeyIds: Record<string, string> = {};
+    if (
+      record.orgActiveKeyIds &&
+      typeof record.orgActiveKeyIds === "object" &&
+      !Array.isArray(record.orgActiveKeyIds)
+    ) {
+      for (const [orgId, keyId] of Object.entries(
+        record.orgActiveKeyIds as Record<string, unknown>,
+      )) {
+        if (ORG_ID_PATTERN.test(orgId) && typeof keyId === "string") {
+          orgActiveKeyIds[orgId] = keyId;
+        }
+      }
+    }
+    return {
+      version: typeof record.version === "number" ? record.version : 1,
+      versions,
+      activeKeyId,
+      orgActiveKeyIds,
+    };
   }
 
   private persistState(): void {
+    const versions = Array.from(this.keys.values())
+      .map((k) => ({
+        keyId: k.keyId,
+        createdAt: k.createdAt,
+        status: k.status,
+        wrapped: this.wrapKeyMaterial(k),
+      }))
+      .sort((a, b) => a.keyId.localeCompare(b.keyId));
+    const payload: PersistedKmsState = {
+      version: 2,
+      activeKeyId: this.activeKeyId,
+      orgActiveKeyIds: Object.fromEntries(this.orgActiveKeyIds),
+      versions,
+    };
+    const tempPath = `${this.statePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     try {
       mkdirSync(path.dirname(this.statePath), { recursive: true });
-      const versions: PersistedKeyVersion[] = Array.from(this.keys.values())
-        .map((k) => ({ keyId: k.keyId, createdAt: k.createdAt, status: k.status }))
-        .sort((a, b) => this.versionOf(a.keyId) - this.versionOf(b.keyId));
-      writeFileSync(
-        this.statePath,
-        JSON.stringify({ version: 1, versions }, null, 2),
-        { mode: 0o600 },
-      );
-    } catch {
-      // Persistence is best-effort; derivation from the master still makes any
-      // created version recoverable after a restart.
+      writeFileSync(tempPath, JSON.stringify(payload, null, 2), { mode: 0o600 });
+      renameSync(tempPath, this.statePath);
+    } catch (err) {
+      try {
+        unlinkSync(tempPath);
+      } catch {
+        // The temp file may not exist; preserve the original write failure.
+      }
+      throw new Error(`Unable to persist KMS state: ${(err as Error).message}`);
     }
   }
 
@@ -182,7 +390,7 @@ class EnterpriseKmsManager {
     }
   }
 
-  /** Active (or newly derived v1) key material for one organisation's ring. */
+  /** Active (or newly generated) key material for one organisation's ring. */
   private ensureOrgKey(orgId: string): InternalKeyMaterial {
     this.assertOrgId(orgId);
     const activeKeyId = this.orgActiveKeyIds.get(orgId);
@@ -190,14 +398,19 @@ class EnterpriseKmsManager {
       const existing = this.keys.get(activeKeyId);
       if (existing) return existing;
     }
-    const keyId = `qtrust-kms-org-${orgId}-v1`;
-    // First use of an org's ring: derive v1 as the active key (not the
-    // decrypt-only status used when lazily re-deriving an unknown version).
-    const mat = this.keys.get(keyId) ?? this.deriveKeyMaterial(keyId);
-    mat.status = "active";
+    const previousActive = this.orgActiveKeyIds.get(orgId) ?? null;
+    const keyId = `qtrust-kms-org-${orgId}-v${this.maxVersionFor(orgId) + 1}`;
+    const mat = this.generateKeyMaterial(keyId);
     this.keys.set(keyId, mat);
     this.orgActiveKeyIds.set(orgId, keyId);
-    this.persistState();
+    try {
+      this.persistState();
+    } catch (err) {
+      this.keys.delete(keyId);
+      if (previousActive) this.orgActiveKeyIds.set(orgId, previousActive);
+      else this.orgActiveKeyIds.delete(orgId);
+      throw err;
+    }
     return mat;
   }
 
@@ -213,13 +426,22 @@ class EnterpriseKmsManager {
   rotateKeyForOrg(orgId: string): ManagedKeyVersion {
     this.assertOrgId(orgId);
     const current = this.ensureOrgKey(orgId);
+    const previousActive = this.orgActiveKeyIds.get(orgId) ?? current.keyId;
+    const previousStatus = current.status;
     current.status = "decrypt-only";
     const maxVersion = this.maxVersionFor(orgId);
     const keyId = `qtrust-kms-org-${orgId}-v${maxVersion + 1}`;
-    const mat = this.deriveKeyMaterial(keyId);
+    const mat = this.generateKeyMaterial(keyId);
     this.keys.set(keyId, mat);
     this.orgActiveKeyIds.set(orgId, keyId);
-    this.persistState();
+    try {
+      this.persistState();
+    } catch (err) {
+      current.status = previousStatus;
+      this.keys.delete(keyId);
+      this.orgActiveKeyIds.set(orgId, previousActive);
+      throw err;
+    }
     return this.toPublicInfo(mat);
   }
 
@@ -241,7 +463,8 @@ class EnterpriseKmsManager {
     this.masterSeed = seed;
     this.statePath = this.stateFilePath();
 
-    const persisted = this.loadPersistedState();
+    const persistedState = this.loadPersistedState();
+    const persisted = persistedState?.versions ?? [];
     if (persisted.length === 0) {
       const v1 = this.deriveKeyMaterial("qtrust-kms-v1");
       this.keys.set(v1.keyId, v1);
@@ -250,16 +473,35 @@ class EnterpriseKmsManager {
       return;
     }
     for (const v of persisted) {
-      const mat = this.deriveKeyMaterial(v.keyId, v.createdAt, v.status);
+      let mat: InternalKeyMaterial;
+      if (v.wrapped) {
+        mat = this.unwrapKeyMaterial(v.keyId, v.createdAt, v.status, v.wrapped);
+      } else {
+        if ((persistedState?.version ?? 1) >= 2) {
+          throw new Error(`KMS state version 2 key ${v.keyId} is missing wrapped key material`);
+        }
+        mat = this.deriveKeyMaterial(v.keyId, v.createdAt, v.status);
+      }
       this.keys.set(v.keyId, mat);
       const orgId = orgOfKeyId(v.keyId);
       if (orgId && v.status === "active") this.orgActiveKeyIds.set(orgId, v.keyId);
+    }
+    for (const [orgId, keyId] of Object.entries(persistedState?.orgActiveKeyIds ?? {})) {
+      if (this.keys.has(keyId) && orgOfKeyId(keyId) === orgId) {
+        this.orgActiveKeyIds.set(orgId, keyId);
+      }
     }
     // The legacy global ring is separate from per-tenant rings: only global
     // versions may become the global active key.
     const globalPersisted = persisted.filter((v) => orgOfKeyId(v.keyId) === null);
     const active = globalPersisted.find((v) => v.status === "active");
-    this.activeKeyId = active?.keyId ?? globalPersisted[globalPersisted.length - 1]?.keyId ?? "";
+    const explicitGlobal = persistedState?.activeKeyId;
+    this.activeKeyId =
+      explicitGlobal &&
+      this.keys.has(explicitGlobal) &&
+      orgOfKeyId(explicitGlobal) === null
+        ? explicitGlobal
+        : active?.keyId ?? globalPersisted[globalPersisted.length - 1]?.keyId ?? "";
     if (!this.activeKeyId) {
       const v1 = this.deriveKeyMaterial("qtrust-kms-v1");
       this.keys.set(v1.keyId, v1);
@@ -290,13 +532,22 @@ class EnterpriseKmsManager {
 
   rotateKey(): ManagedKeyVersion {
     const prev = this.keys.get(this.activeKeyId);
+    const previousActive = this.activeKeyId;
+    const previousStatus = prev?.status;
     if (prev) prev.status = "decrypt-only";
     const maxVersion = this.maxVersionFor(null);
     const keyId = `qtrust-kms-v${maxVersion + 1}`;
     const mat = this.deriveKeyMaterial(keyId);
     this.keys.set(keyId, mat);
     this.activeKeyId = keyId;
-    this.persistState();
+    try {
+      this.persistState();
+    } catch (err) {
+      this.keys.delete(keyId);
+      this.activeKeyId = previousActive;
+      if (prev && previousStatus) prev.status = previousStatus;
+      throw err;
+    }
     return this.toPublicInfo(mat);
   }
 

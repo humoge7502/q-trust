@@ -227,3 +227,24 @@ the `session_unavailable` fallback still keeps the raw operator key in `sessionS
 
 Update this document after any architecture change or when
 the three open questions are answered.
+
+## Tenant KMS key custody (QT-64 update, 2026-12-28)
+
+- New tenant key versions (`qtrust-kms-org-<orgId>-v<n>`) use random KEK,
+  Ed25519 seed and ML-DSA seed material. Seeds are wrapped with AES-256-GCM
+  under an HKDF-SHA256 wrapping key derived from `QTRUST_KMS_MASTER_KEY`, with
+  the key id as AAD, and persisted with explicit `activeKeyId` and
+  `orgActiveKeyIds` pointers in a mode-0600 state file. The file is replaced
+  atomically via a same-directory temp file; a write failure rolls back the
+  attempted key creation/rotation and throws.
+- A fresh state directory and the same master key produce different tenant
+  key material, so tenant keys are not derivable from the key id or another
+  tenant's ring. Restart preserves active versions, historical signatures and
+  old envelopes. Legacy version-1 deterministic key files still load and are
+  wrapped on the next persistence; forged/tampered wrapped material fails
+  closed.
+- Residual boundary: `QTRUST_KMS_STATE_PATH` is a single-host file. Multiple
+  backend replicas need a shared KMS/HSM or a shared transactional key store
+  before concurrent rotation is safe; losing this file loses random tenant key
+  material (the legacy global ring remains deterministically recoverable).
+  This is an owner/deployment action, not claimed as production-verified.
