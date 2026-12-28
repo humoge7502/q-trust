@@ -35,7 +35,11 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     const key = typeof provided === "string" && provided ? provided : "dev";
     // A session inherits the issuing key's organisation binding, so minting
     // one never widens a tenant key to operator scope.
-    const session = await createSession(key, request.operatorAuth?.org);
+    // QT-50: this route is gated by requireStaticApiKey, so the issuer is
+    // always a QTRUST_API_KEYS entry. Recording that explicitly is what lets
+    // sessionIssuerStillValid kill the session when that key is rotated out,
+    // instead of falling through to "the organisation still exists".
+    const session = await createSession(key, request.operatorAuth?.org, "static");
     if (!session) {
       // Production without a ready Redis. Mapped to a typed 503 (not 500) so
       // operators can distinguish "no sessions right now" from a bug; the

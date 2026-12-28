@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { Type } from "@sinclair/typebox";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { PACKAGE_VERSION } from "../config.js";
-import { isUnboundOperatorKey, requireApiKey } from "../middleware/auth.js";
+import { isUnboundOperatorKey, requireApiKey, requireOperatorKey } from "../middleware/auth.js";
 import {
   anchorConfigured,
   readLatestAnchor,
@@ -199,7 +199,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/source", {
-    preHandler: [requireApiKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -238,7 +238,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/manifests", {
-    preHandler: [requireApiKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -277,7 +277,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/full", {
-    preHandler: [requireApiKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanFullRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -769,7 +769,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   app.get("/v1/stats", {
     // Audit M-7: only keyed target hashes are stored, never the absolute
     // resolved filesystem paths of scanned directories.
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, requireOperatorKey],
   }, async (request, reply) => {
     let totals: { totalScans: number; totalFindings: number };
     let scanHistory: ScanHistoryEntry[];
