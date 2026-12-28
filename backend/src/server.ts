@@ -212,9 +212,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   // False positive: global rate limiting is registered below; onClose is a
   // lifecycle hook, not a route handler.
   // codeql[js/missing-rate-limiting]
-  let stopEvidenceAnchorScheduler: (() => void) | null = null;
+  let stopEvidenceAnchorScheduler: (() => Promise<void>) | null = null;
   server.addHook("onClose", async () => {
-    stopEvidenceAnchorScheduler?.();
+    await stopEvidenceAnchorScheduler?.();
     try {
       await tenantStore.flush();
     } catch {
@@ -452,9 +452,13 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerWebhookRoutes(server, redis);
   await registerAuthRoutes(server);
 
-  stopEvidenceAnchorScheduler = startEvidenceAnchorScheduler({
-    onError: (err) => server.log.warn({ err }, "scheduled evidence anchor failed"),
-  });
+  // Automatic anchoring is opt-in and a long-lived process background job;
+  // serverless invocations must never start a per-instance scheduler.
+  if (!IS_SERVERLESS) {
+    stopEvidenceAnchorScheduler = startEvidenceAnchorScheduler({
+      onError: (err) => server.log.warn({ err }, "scheduled evidence anchor failed"),
+    });
+  }
 
   return server;
 }

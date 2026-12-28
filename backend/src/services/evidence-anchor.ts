@@ -55,6 +55,14 @@ export function anchorConfigured(): boolean {
  */
 export async function anchorEvidenceHead(
   store: EvidenceStore = evidenceStore,
+  options: {
+    /**
+     * Called after the local head has been read and immediately before the
+     * only on-chain commit. The scheduler uses this to prove it still owns
+     * the shared anchor lease after a potentially long RPC read.
+     */
+    beforeSubmit?: () => Promise<void>;
+  } = {},
 ): Promise<AnchorRecord | null> {
   const registry = CONTRACTS.evidenceRegistry;
   if (isZeroAddress(registry)) return null;
@@ -94,6 +102,11 @@ export async function anchorEvidenceHead(
       throw err;
     });
   if (existing) return { evidenceId, chainIndex: head.chainIndex, integrityHash: head.integrityHash, submitted: false };
+
+  // A lease renewed while the read was in flight can still be lost before the
+  // broadcast (for example after a Redis failover). Fail closed here rather
+  // than letting a stale replica submit a second anchor transaction.
+  await options.beforeSubmit?.();
 
   await withRelayerContractWrite(registry, EvidenceRegistryAbi, "registerEvidence", [
     evidenceRoot,
@@ -151,41 +164,70 @@ export async function readLatestAnchor(): Promise<AnchorHead | null> {
   };
 }
 
-export const DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS = 5 * 60 * 1000;
-/** Node's setInterval is a signed 32-bit millisecond value; larger delays wrap to 1ms. */
-export const MAX_EVIDENCE_ANCHOR_INTERVAL_MS = 2_147_483_647;
+/** Automatic anchoring is opt-in: an unset interval leaves it disabled. */
+export const DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS = 0;
+export const MIN_EVIDENCE_ANCHOR_INTERVAL_MS = 10_000;
+/** Keep timer delays inside Node's signed 32-bit millisecond range. */
+export const MAX_EVIDENCE_ANCHOR_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const MIN_EVIDENCE_ANCHOR_LEASE_MS = 60_000;
+export const MAX_EVIDENCE_ANCHOR_LEASE_MS = 10 * 60 * 1000;
 const EVIDENCE_ANCHOR_LEASE_KEY = "qtrust:evidence:anchor:lease";
+const RENEW_LEASE_SCRIPT =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then redis.call('pexpire', KEYS[1], ARGV[2]) return 1 else return 0 end";
+const RELEASE_LEASE_SCRIPT =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
-function normalizeIntervalMs(value: number): number {
+function normalizeIntervalMs(value: number, minimumMs = 1): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
-  return Math.min(Math.max(1, Math.floor(value)), MAX_EVIDENCE_ANCHOR_INTERVAL_MS);
-}
-
-/** Interval for the periodic anchor job; 0 or a non-positive value disables it. */
-export function evidenceAnchorIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS?.trim();
-  if (!raw) return DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS;
-  return normalizeIntervalMs(Number(raw));
+  const floored = Math.floor(value);
+  if (floored < minimumMs) return 0;
+  return Math.min(floored, MAX_EVIDENCE_ANCHOR_INTERVAL_MS);
 }
 
 /**
- * Without shared Redis, production must explicitly designate one scheduler
- * leader. Development/test keeps the local scheduler available by default.
+ * Interval for the periodic anchor job. Disabled when unset; values below the
+ * 10s minimum (or invalid values) are rejected rather than silently clamped up.
+ */
+export function evidenceAnchorIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS?.trim();
+  if (!raw) return 0;
+  return normalizeIntervalMs(Number(raw), MIN_EVIDENCE_ANCHOR_INTERVAL_MS);
+}
+
+/**
+ * Bound the shared lease independently of the interval. Long on-chain
+ * operations are covered by renewal, not by an unbounded TTL.
+ */
+export function evidenceAnchorLeaseTtlMs(intervalMs: number): number {
+  const scaled = Number.isFinite(intervalMs) ? Math.floor(intervalMs) * 2 : MAX_EVIDENCE_ANCHOR_LEASE_MS;
+  return Math.min(Math.max(scaled, MIN_EVIDENCE_ANCHOR_LEASE_MS), MAX_EVIDENCE_ANCHOR_LEASE_MS);
+}
+
+/**
+ * Without shared Redis, the operator must explicitly designate one scheduler
+ * leader. Automatic anchoring never assumes a process-local lock is exclusive
+ * across replicas.
  */
 export function evidenceAnchorLeaderAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
-  const flag = env.QTRUST_EVIDENCE_ANCHOR_LEADER?.trim();
-  if (flag === "1") return true;
-  if (flag === "0") return false;
-  return env.NODE_ENV !== "production";
+  return env.QTRUST_EVIDENCE_ANCHOR_LEADER?.trim() === "1";
+}
+
+export interface EvidenceAnchorLease {
+  readonly ttlMs: number;
+  /** Atomically extend the lease only if this holder still owns it. */
+  renew(): Promise<boolean>;
+  /** Throw when this holder is no longer allowed to submit an anchor. */
+  assertHeld(): Promise<void>;
+  /** Compare-and-delete; safe to call more than once. */
+  release(): Promise<void>;
 }
 
 async function acquireEvidenceAnchorLease(
-  intervalMs: number,
-): Promise<(() => Promise<void>) | null> {
+  ttlMs: number,
+): Promise<EvidenceAnchorLease | null> {
   const redis = getSharedRedis();
   if (isSharedRedisReady(redis)) {
     const token = randomUUID();
-    const ttlMs = Math.min(Math.max(intervalMs * 2, 60_000), 24 * 60 * 60 * 1000);
     const result = await redis.set(
       EVIDENCE_ANCHOR_LEASE_KEY,
       token,
@@ -194,62 +236,123 @@ async function acquireEvidenceAnchorLease(
       "NX",
     );
     if (result !== "OK") return null;
-    return async () => {
+    let released = false;
+    let held = true;
+    const renew = async (): Promise<boolean> => {
+      if (released || !held) return false;
       try {
-        await redis.eval(
-          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        const renewed = await redis.eval(
+          RENEW_LEASE_SCRIPT,
           1,
           EVIDENCE_ANCHOR_LEASE_KEY,
           token,
+          ttlMs,
         );
+        held = Number(renewed) === 1;
       } catch {
-        // The lease has a TTL; a failed release cannot hold it forever.
+        held = false;
       }
+      return held;
+    };
+    return {
+      ttlMs,
+      renew,
+      async assertHeld() {
+        if (!(await renew())) {
+          throw new Error("Evidence anchor lease lost; refusing to submit an anchor");
+        }
+      },
+      async release() {
+        if (released) return;
+        released = true;
+        held = false;
+        try {
+          await redis.eval(
+            RELEASE_LEASE_SCRIPT,
+            1,
+            EVIDENCE_ANCHOR_LEASE_KEY,
+            token,
+          );
+        } catch {
+          // The lease has a TTL; a failed release cannot hold it forever.
+        }
+      },
     };
   }
   if (configuredSharedRedisUrl() !== null) return null;
   if (!evidenceAnchorLeaderAllowed()) return null;
-  return async () => {};
+  return {
+    ttlMs,
+    async renew() {
+      return true;
+    },
+    async assertHeld() {},
+    async release() {},
+  };
 }
 
 export interface EvidenceAnchorSchedulerOptions {
   intervalMs?: number;
   store?: EvidenceStore;
-  run?: () => Promise<AnchorRecord | null>;
+  run?: (lease: EvidenceAnchorLease) => Promise<AnchorRecord | null>;
   onError?: (err: unknown) => void;
-  acquireLease?: () => Promise<(() => Promise<void>) | null>;
+  acquireLease?: (ttlMs: number) => Promise<EvidenceAnchorLease | null>;
 }
 
 /**
  * Periodically publish the current evidence-chain head. The relayer write is
- * already serialized by `withRelayerContractWrite`. With shared Redis, each
- * tick holds a compare-and-delete lease so replicas cannot anchor concurrently.
- * Without shared Redis, production requires `QTRUST_EVIDENCE_ANCHOR_LEADER=1`
- * on exactly one replica; development/test allows a local scheduler by default.
- * The returned stop function is wired to server shutdown.
+ * already serialized in-process by `withRelayerContractWrite`. With shared
+ * Redis, each tick holds a bounded lease that is renewed independently while
+ * the on-chain call is in flight; the anchor's final commit guard re-proves
+ * ownership so a replica whose lease expired cannot submit after a takeover.
+ * Without shared Redis, the operator must set QTRUST_EVIDENCE_ANCHOR_LEADER=1
+ * on exactly one replica. The returned stop function drains the active tick
+ * and is awaited by server shutdown.
  */
 export function startEvidenceAnchorScheduler(
   options: EvidenceAnchorSchedulerOptions = {},
-): () => void {
-  if (!anchorConfigured()) return () => {};
+): () => Promise<void> {
+  if (!anchorConfigured()) return async () => {};
   const intervalMs = normalizeIntervalMs(
     options.intervalMs ?? evidenceAnchorIntervalMs(),
+    MIN_EVIDENCE_ANCHOR_INTERVAL_MS,
   );
-  if (intervalMs === 0) return () => {};
+  if (intervalMs === 0) return async () => {};
 
-  const run = options.run ?? (() => anchorEvidenceHead(options.store));
+  const run =
+    options.run ??
+    ((lease: EvidenceAnchorLease) =>
+      anchorEvidenceHead(options.store, { beforeSubmit: () => lease.assertHeld() }));
   const acquireLease =
-    options.acquireLease ?? (() => acquireEvidenceAnchorLease(intervalMs));
+    options.acquireLease ??
+    ((ttlMs: number) => acquireEvidenceAnchorLease(ttlMs));
   let stopped = false;
-  let inFlight = false;
+  let activeTick: Promise<void> | null = null;
   const tick = async () => {
-    if (stopped || inFlight) return;
-    inFlight = true;
-    let releaseLease: (() => Promise<void>) | null = null;
+    if (stopped) return;
+    let lease: EvidenceAnchorLease | null = null;
+    let renewalTimer: NodeJS.Timeout | null = null;
     try {
-      releaseLease = await acquireLease();
-      if (!releaseLease || stopped) return;
-      await run();
+      lease = await acquireLease(evidenceAnchorLeaseTtlMs(intervalMs));
+      if (!lease || stopped) return;
+      let renewing = false;
+      renewalTimer = setInterval(() => {
+        if (renewing) return;
+        if (!lease) {
+          renewing = false;
+          return;
+        }
+        const heldLease = lease;
+        renewing = true;
+        void heldLease
+          .renew()
+          .catch(() => false)
+          .finally(() => {
+            renewing = false;
+          });
+      }, Math.max(1_000, Math.min(Math.floor(lease.ttlMs / 3), 60_000)));
+      renewalTimer.unref?.();
+      await run(lease);
     } catch (err) {
       try {
         options.onError?.(err);
@@ -257,21 +360,40 @@ export function startEvidenceAnchorScheduler(
         // A logger failure must not break future scheduling.
       }
     } finally {
-      try {
-        await releaseLease?.();
-      } catch {
-        // The lease expires by TTL.
+      if (renewalTimer) clearInterval(renewalTimer);
+      if (lease) {
+        try {
+          await lease.release();
+        } catch {
+          // The lease expires by TTL.
+        }
       }
-      inFlight = false;
     }
   };
 
   const timer = setInterval(() => {
-    void tick();
+    if (stopped || activeTick) return;
+    const current = tick().catch((err) => {
+      try {
+        options.onError?.(err);
+      } catch {
+        // A logger failure must not break future scheduling.
+      }
+    });
+    activeTick = current;
+    void current.then(
+      () => {
+        if (activeTick === current) activeTick = null;
+      },
+      () => {
+        if (activeTick === current) activeTick = null;
+      },
+    );
   }, intervalMs);
   timer.unref?.();
-  return () => {
+  return async () => {
     stopped = true;
     clearInterval(timer);
+    if (activeTick) await activeTick;
   };
 }

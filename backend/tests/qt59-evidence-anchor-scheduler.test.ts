@@ -9,20 +9,57 @@ const { readContract, withRelayerContractWrite } = vi.hoisted(() => ({
 }));
 
 const redis = vi.hoisted(() => {
-  const state: { lock: { token: string } | null } = { lock: null };
+  const state = {
+    token: null as string | null,
+    expiresAt: 0,
+    ready: true,
+    configuredUrl: "redis://test" as string | null,
+    rejectRenewForToken: null as string | null,
+    renewCalls: 0,
+  };
+  const clearIfExpired = () => {
+    if (state.token !== null && Date.now() >= state.expiresAt) {
+      state.token = null;
+      state.expiresAt = 0;
+    }
+  };
   const client = {
-    set: vi.fn(async (_key: string, token: string, _mode: string, _ttl: number, nx: string) => {
-      if (nx === "NX" && state.lock) return null;
-      state.lock = { token };
+    set: vi.fn(async (_key: string, token: string, _mode: string, ttl: number, nx: string) => {
+      clearIfExpired();
+      if (nx === "NX" && state.token) return null;
+      state.token = token;
+      state.expiresAt = Date.now() + Number(ttl);
       return "OK";
     }),
-    eval: vi.fn(async (_script: string, _keys: number, _key: string, token: string) => {
-      if (state.lock?.token === token) {
-        state.lock = null;
-        return 1;
-      }
-      return 0;
-    }),
+    eval: vi.fn(
+      async (
+        script: string,
+        _keys: number,
+        _key: string,
+        token: string,
+        ttl?: number,
+      ) => {
+        clearIfExpired();
+        if (script.includes("pexpire")) {
+          state.renewCalls += 1;
+          if (state.rejectRenewForToken === token) return 0;
+          if (state.token === token) {
+            state.expiresAt = Date.now() + Number(ttl);
+            return 1;
+          }
+          return 0;
+        }
+        if (script.includes("del")) {
+          if (state.token === token) {
+            state.token = null;
+            state.expiresAt = 0;
+            return 1;
+          }
+          return 0;
+        }
+        return 0;
+      },
+    ),
   };
   return { state, client };
 });
@@ -39,16 +76,20 @@ vi.mock("../src/services/attestation.js", () => ({
 }));
 
 vi.mock("../src/services/shared-redis.js", () => ({
-  configuredSharedRedisUrl: () => "redis://test",
-  getSharedRedis: () => redis.client,
-  isSharedRedisReady: () => true,
+  configuredSharedRedisUrl: () => redis.state.configuredUrl,
+  getSharedRedis: () => (redis.state.ready ? redis.client : null),
+  isSharedRedisReady: () => redis.state.ready,
 }));
 
 const {
   DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS,
   MAX_EVIDENCE_ANCHOR_INTERVAL_MS,
+  MAX_EVIDENCE_ANCHOR_LEASE_MS,
+  MIN_EVIDENCE_ANCHOR_INTERVAL_MS,
+  MIN_EVIDENCE_ANCHOR_LEASE_MS,
   evidenceAnchorLeaderAllowed,
   evidenceAnchorIntervalMs,
+  evidenceAnchorLeaseTtlMs,
   startEvidenceAnchorScheduler,
 } = await import("../src/services/evidence-anchor.js");
 
@@ -56,29 +97,66 @@ describe("QT-59 scheduled evidence anchoring", () => {
   beforeEach(() => {
     readContract.mockReset();
     withRelayerContractWrite.mockReset();
-    redis.state.lock = null;
+    redis.state.token = null;
+    redis.state.expiresAt = 0;
+    redis.state.ready = true;
+    redis.state.configuredUrl = "redis://test";
+    redis.state.rejectRenewForToken = null;
+    redis.state.renewCalls = 0;
     redis.client.set.mockClear();
     redis.client.eval.mockClear();
+    delete process.env.QTRUST_EVIDENCE_ANCHOR_LEADER;
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    delete process.env.QTRUST_EVIDENCE_ANCHOR_LEADER;
+  });
+
+  it("is explicitly opt-in and bounds interval and lease values", () => {
+    expect(DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS).toBe(0);
+    expect(evidenceAnchorIntervalMs({} as NodeJS.ProcessEnv)).toBe(0);
+    expect(
+      evidenceAnchorIntervalMs({ QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: "9999" } as NodeJS.ProcessEnv),
+    ).toBe(0);
+    expect(
+      evidenceAnchorIntervalMs({ QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: "10000" } as NodeJS.ProcessEnv),
+    ).toBe(MIN_EVIDENCE_ANCHOR_INTERVAL_MS);
+    expect(
+      evidenceAnchorIntervalMs({ QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: "60000" } as NodeJS.ProcessEnv),
+    ).toBe(60000);
+    expect(
+      evidenceAnchorIntervalMs({ QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: "0" } as NodeJS.ProcessEnv),
+    ).toBe(0);
+    expect(
+      evidenceAnchorIntervalMs({ QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: "nope" } as NodeJS.ProcessEnv),
+    ).toBe(0);
+    expect(
+      evidenceAnchorIntervalMs({
+        QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: String(Number.MAX_SAFE_INTEGER),
+      } as NodeJS.ProcessEnv),
+    ).toBe(MAX_EVIDENCE_ANCHOR_INTERVAL_MS);
+
+    expect(evidenceAnchorLeaseTtlMs(10_000)).toBe(MIN_EVIDENCE_ANCHOR_LEASE_MS);
+    expect(evidenceAnchorLeaseTtlMs(120_000)).toBe(240_000);
+    expect(evidenceAnchorLeaseTtlMs(Number.MAX_SAFE_INTEGER)).toBe(MAX_EVIDENCE_ANCHOR_LEASE_MS);
+    expect(evidenceAnchorLeaseTtlMs(Number.POSITIVE_INFINITY)).toBe(MAX_EVIDENCE_ANCHOR_LEASE_MS);
   });
 
   it("periodically publishes the chain head through the queued relayer write and stops cleanly", async () => {
     vi.useFakeTimers();
     readContract.mockRejectedValue({ shortMessage: "EvidenceNotFound" });
-    withRelayerContractWrite.mockResolvedValue({ transactionHash: "0x" + "ab".repeat(32) });
+    withRelayerContractWrite.mockResolvedValue("0x" + "ab".repeat(32));
     const head = vi.fn().mockResolvedValue({
       chainIndex: 5,
       integrityHash: "cc".repeat(32),
     });
     const store = { head } as never;
 
-    const stop = startEvidenceAnchorScheduler({ intervalMs: 1000, store });
+    const stop = startEvidenceAnchorScheduler({ intervalMs: 10_000, store });
     expect(head).not.toHaveBeenCalled();
 
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(9_999);
     expect(head).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1);
@@ -91,12 +169,12 @@ describe("QT-59 scheduled evidence anchoring", () => {
       expect.any(Array),
     );
 
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(head).toHaveBeenCalledTimes(2);
     expect(withRelayerContractWrite).toHaveBeenCalledTimes(2);
 
-    stop();
-    await vi.advanceTimersByTimeAsync(5000);
+    await stop();
+    await vi.advanceTimersByTimeAsync(50_000);
     expect(head).toHaveBeenCalledTimes(2);
   });
 
@@ -105,14 +183,14 @@ describe("QT-59 scheduled evidence anchoring", () => {
     const run = vi.fn().mockRejectedValueOnce(new Error("rpc down")).mockResolvedValue(null);
     const onError = vi.fn();
 
-    const stop = startEvidenceAnchorScheduler({ intervalMs: 1000, run, onError });
-    await vi.advanceTimersByTimeAsync(1000);
+    const stop = startEvidenceAnchorScheduler({ intervalMs: 10_000, run, onError });
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(run).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(run).toHaveBeenCalledTimes(2);
-    stop();
+    await stop();
   });
 
   it("skips a tick while the previous anchor write is still in flight", async () => {
@@ -128,43 +206,23 @@ describe("QT-59 scheduled evidence anchoring", () => {
       )
       .mockResolvedValue(null);
 
-    const stop = startEvidenceAnchorScheduler({ intervalMs: 1000, run });
-    await vi.advanceTimersByTimeAsync(3000);
+    const stop = startEvidenceAnchorScheduler({ intervalMs: 10_000, run });
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(run).toHaveBeenCalledTimes(1);
 
     resolveFirst(null);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(run).toHaveBeenCalledTimes(2);
-    stop();
-  });
-
-  it("parses the interval and treats zero/invalid values as disabled", () => {
-    expect(evidenceAnchorIntervalMs({} as NodeJS.ProcessEnv)).toBe(
-      DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS,
-    );
-    expect(
-      evidenceAnchorIntervalMs({ QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: "60000" } as NodeJS.ProcessEnv),
-    ).toBe(60000);
-    expect(
-      evidenceAnchorIntervalMs({ QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: "0" } as NodeJS.ProcessEnv),
-    ).toBe(0);
-    expect(
-      evidenceAnchorIntervalMs({ QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: "nope" } as NodeJS.ProcessEnv),
-    ).toBe(0);
-    expect(
-      evidenceAnchorIntervalMs({
-        QTRUST_EVIDENCE_ANCHOR_INTERVAL_MS: String(Number.MAX_SAFE_INTEGER),
-      } as NodeJS.ProcessEnv),
-    ).toBe(MAX_EVIDENCE_ANCHOR_INTERVAL_MS);
+    await stop();
   });
 
   it("does not schedule when the interval is disabled", async () => {
     vi.useFakeTimers();
     const run = vi.fn().mockResolvedValue(null);
     const stop = startEvidenceAnchorScheduler({ intervalMs: 0, run });
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(50_000);
     expect(run).not.toHaveBeenCalled();
-    stop();
+    await stop();
   });
 
   it("clamps an oversized explicit interval instead of creating a 1ms timer", async () => {
@@ -176,10 +234,12 @@ describe("QT-59 scheduled evidence anchoring", () => {
     });
     await vi.advanceTimersByTimeAsync(1);
     expect(run).not.toHaveBeenCalled();
-    stop();
+    await stop();
   });
 
-  it("requires an explicit leader in production when shared coordination is unavailable", () => {
+  it("requires an explicit single leader when shared Redis is unavailable", async () => {
+    expect(evidenceAnchorLeaderAllowed({} as NodeJS.ProcessEnv)).toBe(false);
+    expect(evidenceAnchorLeaderAllowed({ NODE_ENV: "test" } as NodeJS.ProcessEnv)).toBe(false);
     expect(
       evidenceAnchorLeaderAllowed({ NODE_ENV: "production" } as NodeJS.ProcessEnv),
     ).toBe(false);
@@ -195,30 +255,25 @@ describe("QT-59 scheduled evidence anchoring", () => {
         QTRUST_EVIDENCE_ANCHOR_LEADER: "0",
       } as NodeJS.ProcessEnv),
     ).toBe(false);
-    expect(evidenceAnchorLeaderAllowed({ NODE_ENV: "test" } as NodeJS.ProcessEnv)).toBe(true);
-  });
 
-  it("stops gracefully while an anchor tick is still in flight", async () => {
     vi.useFakeTimers();
-    let resolveTick!: (value: null) => void;
-    const run = vi.fn().mockImplementationOnce(
-      () =>
-        new Promise<null>((resolve) => {
-          resolveTick = resolve;
-        }),
-    );
-    const stop = startEvidenceAnchorScheduler({ intervalMs: 1000, run });
+    redis.state.ready = false;
+    redis.state.configuredUrl = null;
+    const blocked = vi.fn().mockResolvedValue(null);
+    const stopBlocked = startEvidenceAnchorScheduler({ intervalMs: 10_000, run: blocked });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(blocked).not.toHaveBeenCalled();
+    await stopBlocked();
 
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(run).toHaveBeenCalledTimes(1);
-
-    stop();
-    resolveTick(null);
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(run).toHaveBeenCalledTimes(1);
+    process.env.QTRUST_EVIDENCE_ANCHOR_LEADER = "1";
+    const allowed = vi.fn().mockResolvedValue(null);
+    const stopAllowed = startEvidenceAnchorScheduler({ intervalMs: 10_000, run: allowed });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(allowed).toHaveBeenCalledTimes(1);
+    await stopAllowed();
   });
 
-  it("uses the shared lease so concurrent ticks across instances do not both anchor", async () => {
+  it("renews a lease while a long anchor operation is paused past the lease TTL", async () => {
     vi.useFakeTimers();
     let resolveA!: (value: null) => void;
     const runA = vi
@@ -231,21 +286,101 @@ describe("QT-59 scheduled evidence anchoring", () => {
       )
       .mockResolvedValue(null);
     const runB = vi.fn().mockResolvedValue(null);
-    const stopA = startEvidenceAnchorScheduler({ intervalMs: 1000, run: runA });
-    const stopB = startEvidenceAnchorScheduler({ intervalMs: 1000, run: runB });
+    const stopA = startEvidenceAnchorScheduler({ intervalMs: 10_000, run: runA });
+    const stopB = startEvidenceAnchorScheduler({ intervalMs: 10_000, run: runB });
 
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(runA).toHaveBeenCalledTimes(1);
     expect(runB).not.toHaveBeenCalled();
-    expect(redis.client.set).toHaveBeenCalledTimes(2);
+    expect(redis.state.token).not.toBeNull();
 
-    await vi.advanceTimersByTimeAsync(1000);
+    // Twice the 60s lease TTL: periodic atomic renewal keeps A's lease alive.
+    await vi.advanceTimersByTimeAsync(130_000);
     expect(runA).toHaveBeenCalledTimes(1);
     expect(runB).not.toHaveBeenCalled();
+    expect(redis.state.renewCalls).toBeGreaterThan(0);
+    expect(redis.state.token).not.toBeNull();
 
+    const stoppingA = stopA();
     resolveA(null);
+    await stoppingA;
+    expect(redis.state.token).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(runB).toHaveBeenCalledTimes(1);
+    await stopB();
+  });
+
+  it("takes over an expired lease and rejects the stale paused holder before commit", async () => {
+    vi.useFakeTimers();
+    readContract
+      .mockImplementationOnce(
+        () =>
+          new Promise<null>((resolve) => {
+            resolveReadA = resolve;
+          }),
+      )
+      .mockRejectedValue({ shortMessage: "EvidenceNotFound" });
+    let resolveReadA!: (value: null) => void;
+    withRelayerContractWrite.mockResolvedValue("0x" + "ab".repeat(32));
+    const head = vi.fn().mockResolvedValue({
+      chainIndex: 5,
+      integrityHash: "cc".repeat(32),
+    });
+    const store = { head } as never;
+    const onError = vi.fn();
+
+    const stopA = startEvidenceAnchorScheduler({ intervalMs: 10_000, store, onError });
+    const stopB = startEvidenceAnchorScheduler({ intervalMs: 10_000, store, onError });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(readContract).toHaveBeenCalledTimes(1);
+    expect(redis.state.token).not.toBeNull();
+
+    // A's lease stops renewing and expires at t=70s. B acquires the expired key
+    // and anchors; A is still paused inside its pre-write RPC read.
+    redis.state.rejectRenewForToken = redis.state.token;
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(withRelayerContractWrite).toHaveBeenCalledTimes(1);
+
+    // A resumes. Its final ownership guard sees the expired/overwritten lease
+    // and must not submit a second transaction.
+    resolveReadA(null);
     await vi.advanceTimersByTimeAsync(0);
-    stopA();
-    stopB();
+    expect(withRelayerContractWrite).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error));
+
+    await stopA();
+    await stopB();
+  });
+
+  it("stop awaits the active tick and releases the lease only after it settles", async () => {
+    vi.useFakeTimers();
+    let resolveTick!: (value: null) => void;
+    const run = vi.fn().mockImplementationOnce(
+      () =>
+        new Promise<null>((resolve) => {
+          resolveTick = resolve;
+        }),
+    );
+    const stop = startEvidenceAnchorScheduler({ intervalMs: 10_000, run });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(redis.state.token).not.toBeNull();
+
+    let stopped = false;
+    const stopping = stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(false);
+    expect(redis.state.token).not.toBeNull();
+
+    resolveTick(null);
+    await stopping;
+    expect(stopped).toBe(true);
+    expect(redis.state.token).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });
