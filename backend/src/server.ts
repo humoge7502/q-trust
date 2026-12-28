@@ -35,6 +35,8 @@ import { registerAuditLog } from "./plugins/audit.js";
 import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
 import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
+import { verifyAccessToken } from "./services/enterprise-auth.js";
+import { resolveRateLimitMax } from "./services/rate-limit-config.js";
 
 dotenv.config({ quiet: true });
 initSentry();
@@ -100,13 +102,44 @@ export function resolveTrustProxy(): boolean | number | string {
  * probe of random URLs is still counted somewhere rather than sharing one
  * global bucket with legitimate traffic.
  */
+function verifiedBearerBucket(request: FastifyRequest): string | null {
+  const authorization = request.headers.authorization;
+  if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) return null;
+  const token = authorization.slice("Bearer ".length).trim();
+  if (!token) return null;
+  try {
+    // Signature, issuer, expiry and the process-local revocation set are
+    // verified synchronously on the request hot path. Shared-Redis revocation
+    // is still enforced by the route auth preHandler; this bucket only needs a
+    // trustworthy, stable identity, never the raw token.
+    const claims = verifyAccessToken(token);
+    if (
+      !claims ||
+      typeof claims.orgId !== "string" ||
+      claims.orgId.length === 0 ||
+      typeof claims.sub !== "string" ||
+      claims.sub.length === 0
+    ) {
+      return null;
+    }
+    return `jwt:${claims.orgId}:${claims.sub}`;
+  } catch {
+    return null;
+  }
+}
+
 export function rateLimitKey(request: FastifyRequest): string {
   const pattern = request.routeOptions?.url;
   const route =
     typeof pattern === "string" && pattern.length > 0
       ? pattern
       : (request.url.split("?")[0] ?? request.url);
-  return `${request.ip}:${route}:${presentedKeyBucket(request)}`;
+  const apiBucket = presentedKeyBucket(request);
+  const credentialBucket =
+    apiBucket !== "anon" && apiBucket !== "k?"
+      ? apiBucket
+      : (verifiedBearerBucket(request) ?? apiBucket);
+  return `${request.ip}:${route}:${credentialBucket}`;
 }
 
 /**
@@ -290,8 +323,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   await server.register(helmet, { contentSecurityPolicy: false, hsts: { maxAge: 15552000 } });
   server.register(cors, { origin: CORS_ORIGINS.includes("*") ? true : CORS_ORIGINS, methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"] });
 
+  const rateLimitMax = resolveRateLimitMax(process.env);
   const rateLimitOptions = {
-    max: Number(process.env.QTRUST_RATE_LIMIT_MAX) || 120,
+    max: rateLimitMax,
     timeWindow: "1 minute",
     // Per-route buckets. The default key is the caller IP only, which made
     // every request from the shared tunnel count against the lowest route
@@ -309,16 +343,16 @@ export async function buildServer(): Promise<FastifyInstance> {
     // the request to this generator and inherits it into every per-route
     // limit, so this one definition covers the whole surface.
     keyGenerator: (request: FastifyRequest) => rateLimitKey(request),
-    // Redis is shared across API replicas when explicitly configured. In
-    // production a Redis storage error rejects the request rather than silently
-    // disabling abuse protection; local development remains available during a
-    // laptop Redis outage.
+    // Redis is shared across API replicas when explicitly configured. A Redis
+    // storage error must never silently disable abuse protection, so limiter
+    // errors fail closed in every environment. The Redis client's error
+    // listener logs the underlying failure.
     ...(redis ? {
       redis,
-      skipOnError: process.env.NODE_ENV !== "production",
+      skipOnError: false,
     } : {}),
   };
-  if (process.env.QTRUST_RATE_LIMIT_MAX === "0") {
+  if (rateLimitMax === 0) {
     server.register(rateLimit, { global: false });
   } else {
     server.register(rateLimit, rateLimitOptions);

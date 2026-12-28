@@ -85,10 +85,10 @@ All errors return `application/json` with `ErrorResponse` (`backend/openapi.yaml
 | `401` | Unauthorized | Missing or invalid `X-Api-Key` on write/relay |
 | `404` | Not Found | Unknown `asset_id`, `migration_id`, org DID not indexed |
 | `422` | Unprocessable | On-chain revert (`NotVendor`, duplicate id, role check) |
-| `429` | Too Many Requests | Global 120/min/IP (`QTRUST_RATE_LIMIT_MAX`) or per-route 30/min on writes; relay 429 surge monitored in `ops/` alerts |
+| `429` | Too Many Requests | Global 120/min per IP + route + credential bucket (`QTRUST_RATE_LIMIT_MAX`); verified enterprise bearer JWTs use an org/user bucket; per-route limits also apply |
 | `503` | Service Unavailable | Planner down (`POST /v1/plans`), Redis down (`/v1/webhooks/*`), chain RPC unavailable |
 
-Rate limits are documented in [`PERFORMANCE.md`](PERFORMANCE.md) — 147.8 req/s @100 VUs, p95 11.3 ms; disable globally with `QTRUST_RATE_LIMIT_MAX=0` for load tests.
+Rate limits are documented in [`PERFORMANCE.md`](PERFORMANCE.md) — 147.8 req/s @100 VUs, p95 11.3 ms; `QTRUST_RATE_LIMIT_MAX=0` disables the global limiter only for non-production load tests (production startup refuses it).
 
 ---
 
