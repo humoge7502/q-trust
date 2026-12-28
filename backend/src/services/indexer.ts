@@ -36,6 +36,7 @@ import {
   AuditRegistryAbi,
 } from "../lib/abis.js";
 import { normalizeWebhookValue } from "./webhook-serialization.js";
+import { subjectAddress } from "./org-binding.js";
 
 const { Pool } = pg;
 
@@ -478,6 +479,58 @@ async function fetchSpecLogs(spec: EventSpec, fromBlock: bigint, toBlock: bigint
 }
 
 /**
+ * QT-55: resolve the organisation (or vendor) that owns an indexed event.
+ * Several registry events carry only an object id; their owner is the canonical
+ * row written by applyLog. Returning null must suppress fan-out entirely —
+ * calling fanOut with an empty orgDid would broadcast tenant events to every
+ * dynamic subscriber instead of failing safe.
+ */
+export async function resolveEventOwner(
+  specKey: string,
+  args: Record<string, unknown>,
+): Promise<string | null> {
+  let sql: string | null = null;
+  let id: unknown;
+  let column: "org_did" | "vendor_did" = "org_did";
+  switch (specKey) {
+    case "assets.updated":
+    case "assets.retired":
+      sql = "SELECT org_did FROM assets WHERE asset_id=$1";
+      id = args.assetId;
+      break;
+    case "attestations.revoked":
+      sql = "SELECT vendor_did FROM attestations WHERE attestation_id=$1";
+      column = "vendor_did";
+      id = args.attestationId;
+      break;
+    case "migrations.verified":
+      sql = "SELECT org_did FROM migrations WHERE migration_id=$1";
+      id = args.migrationId;
+      break;
+    default: {
+      const direct =
+        typeof args.orgDid === "string"
+          ? args.orgDid
+          : typeof args.vendorDid === "string"
+            ? args.vendorDid
+            : "";
+      return direct.trim() ? direct : null;
+    }
+  }
+  if (!pool || typeof id !== "string" || !id) return null;
+  try {
+    const res = await pool.query(sql, [id]);
+    const value = res.rows[0]?.[column];
+    if (typeof value !== "string") return null;
+    const owner = value.trim();
+    return owner && subjectAddress(owner) ? owner : null;
+  } catch (err) {
+    console.warn("Indexer: owner lookup failed; webhook skipped:", specKey, err);
+    return null;
+  }
+}
+
+/**
  * One poll iteration: (optionally) reorg-check, then fetch every stream over
  * [cursor, head] in chunks, merge, sort by (block, logIndex), and apply in
  * order. On the first apply failure the batch stops and the cursor advances
@@ -540,10 +593,7 @@ async function runPollIteration(gen: number): Promise<void> {
         // stall indexing (QT-09). The stable eventId lets receivers dedupe.
         if (log.blockNumber) {
           const logArgs = (log as unknown as { args?: Record<string, unknown> }).args ?? {};
-          const orgDid =
-            (logArgs.orgDid as string | undefined) ??
-            (logArgs.vendorDid as string | undefined) ??
-            "";
+          const orgDid = await resolveEventOwner(spec.key, logArgs);
           if (orgDid) {
             const eventId = `${log.transactionHash}:${log.logIndex ?? 0}`;
             const payload = {
@@ -564,6 +614,11 @@ async function runPollIteration(gen: number): Promise<void> {
                   `Indexer webhook dispatch failed for ${spec.key} (${eventId}) at block ${log.blockNumber}: ${message}`,
                 );
               });
+          } else {
+            console.warn("Indexer: webhook skipped; owner unresolved:", {
+              event: spec.key,
+              block: log.blockNumber.toString(),
+            });
           }
         }
       } catch (err) {

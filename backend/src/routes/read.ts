@@ -15,6 +15,7 @@ import {
 } from "../services/verify.js";
 import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, PROTOCOL_CONTRACT_COUNT, publicClient, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
 import { requireApiKey } from "../middleware/auth.js"; // REG-18: prevent unauthenticated compute amplification
+import { enforceUsageQuota } from "../middleware/metering.js";
 import { fetchWithRetry } from "../services/upstream.js";
 import {
   embeddedPlannerEnabled,
@@ -27,7 +28,12 @@ import { runPqcBenchmarkSuite, runPqcVerifyDemo, type PqcLabAlgorithm } from "..
 import { buildPassportFromScan, getOrgPassport, type PassportAssetInput } from "../services/passport.js";
 import { generateMigrationAdvice, type AdvisorFindingInput } from "../services/advisor.js";
 import { evidenceStore, projectLedgerEntryForPublic, verifyChainCached } from "../services/evidence-store.js";
-import { AdviseSchema, PassportCreateSchema } from "../schemas/index.js";
+import {
+  AdviseSchema,
+  PassportCreateSchema,
+  PlanRequestSchema,
+  PqcVerifySchema,
+} from "../schemas/index.js";
 import { scanHistoryStore } from "../services/scan-history-store.js";
 import {
   certificationIssuerIdentity,
@@ -39,6 +45,7 @@ import {
   SchemaRegistryAbi,
   TrustAnchorRegistryAbi,
 } from "../lib/abis.js";
+import { sanitizeErrorForLog } from "../services/error-sanitizer.js";
 import { ChainReadUnavailableError, readChainWithFreshness } from "../services/chain-read.js";
 
 function validateDid(did: string, reply: FastifyReply): string | undefined {
@@ -56,10 +63,10 @@ function sendReadFailure(
   fallbackMessage: string,
 ): unknown {
   if (err instanceof ChainReadUnavailableError) {
-    request.log.warn({ err }, "Blockchain read unavailable");
+    request.log.warn({ err: sanitizeErrorForLog(err) }, "Blockchain read unavailable");
     return reply.code(503).send({ error: err.message, code: err.code });
   }
-  request.log.warn({ err }, fallbackMessage);
+  request.log.warn({ err: sanitizeErrorForLog(err) }, fallbackMessage);
   return reply.code(400).send({ error: fallbackMessage });
 }
 
@@ -92,7 +99,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await verifyAsset((request.params as { id: string }).id);
     } catch (err) {
-      request.log.warn({ err }, "asset verify failed");
+      request.log.warn({ err: sanitizeErrorForLog(err) }, "asset verify failed");
       return reply.status(400).send({ error: "Verification failed — check asset ID format" });
     }
   });
@@ -111,7 +118,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
       }
       return res;
     } catch (err) {
-      request.log.warn({ err }, "tx verification failed");
+      request.log.warn({ err: sanitizeErrorForLog(err) }, "tx verification failed");
       return reply.status(503).send({ error: "Blockchain RPC unavailable while verifying transaction" });
     }
   });
@@ -124,7 +131,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await getOrgPassport(did as `0x${string}`);
     } catch (err) {
-      request.log.warn({ err }, "on-chain passport lookup failed");
+      request.log.warn({ err: sanitizeErrorForLog(err) }, "on-chain passport lookup failed");
       return reply.status(503).send({ error: "Failed to build on-chain passport from configured chain" });
     }
   });
@@ -181,6 +188,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/v1/pqc/verify", {
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+    schema: { body: PqcVerifySchema },
   }, async (request, reply) => {
     const body = request.body as { algorithm?: string; message?: string; tamperTest?: boolean };
     if (!body?.algorithm || !ALLOWED_PQC_LAB_ALGORITHMS.has(body.algorithm as PqcLabAlgorithm)) {
@@ -199,6 +207,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/advise", {
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: AdviseSchema },
   }, async (request) => {
@@ -302,8 +311,9 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/plans", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, enforceUsageQuota("reports")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+    schema: { body: PlanRequestSchema },
   }, async (request, reply) => {
     const body = request.body as { cbom?: Record<string, unknown>; deadline?: string };
     if (!body.cbom || !Array.isArray((body.cbom as any).assets) || !(body.cbom as any).assets.length) {
@@ -345,14 +355,17 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
         }
         request.log.warn("Remote planner unhealthy — falling back to embedded ONNX planner");
       } catch (err) {
-        request.log.warn({ err }, "Remote planner unreachable — falling back to embedded ONNX planner");
+        request.log.warn(
+          { err: sanitizeErrorForLog(err) },
+          "Remote planner unreachable — falling back to embedded ONNX planner",
+        );
       }
     }
 
     try {
       return await planEmbedded(payload);
     } catch (err) {
-      request.log.error({ err }, "Embedded planner failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Embedded planner failed");
       const mapped = plannerErrorResponse(err);
       return reply.status(mapped.status).send(mapped.body);
     }
@@ -405,7 +418,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await planObjectiveEmbedded(payload);
     } catch (err) {
-      request.log.error({ err }, "Embedded objective planner failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Embedded objective planner failed");
       const mapped = plannerErrorResponse(err);
       return reply.status(mapped.status).send(mapped.body);
     }
