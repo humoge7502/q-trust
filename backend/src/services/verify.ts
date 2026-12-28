@@ -20,7 +20,14 @@ import {
   TrustAnchorRegistryAbi,
   auditResultName,
 } from "../lib/abis.js";
-import { pool, queryAssets, queryAttestations, queryMigrations, querySummary } from "./indexer.js";
+import {
+  getIndexerStatus,
+  pool,
+  queryAssets,
+  queryAttestations,
+  queryMigrations,
+  querySummary,
+} from "./indexer.js";
 
 // ------------------------------------------------------------------
 // Types
@@ -57,7 +64,14 @@ export interface VendorAttestationInfo {
   revoked: boolean;
 }
 
-export interface MigrationProgressInfo {
+export interface ReadFreshness {
+  source: "indexer" | "rpc";
+  as_of_block: string | null;
+  indexer_lag: number | null;
+  partial: boolean;
+}
+
+export interface MigrationProgressInfo extends ReadFreshness {
   org_address: string;
   total_migrations: number;
   verified_migrations: number;
@@ -87,7 +101,7 @@ export interface LatestAuditInfo {
   timestamp: number;
 }
 
-export interface OrgSummary {
+export interface OrgSummary extends ReadFreshness {
   org: string;
   asset_count: number;
   migration_counts: {
@@ -96,14 +110,60 @@ export interface OrgSummary {
     unverified: number;
   };
   latest_audit: LatestAuditInfo | null;
-  source: "indexer" | "rpc";
 }
 
-export interface Page<T> {
+export interface Page<T> extends ReadFreshness {
   items: T[];
   total: number;
   offset: number;
   limit: number;
+}
+
+/** Hard cap on concurrent RPC fallback calls for one read request. */
+export const RPC_READ_CONCURRENCY = 8;
+
+async function mapSettledWithConcurrency<T, R>(
+  items: readonly T[],
+  worker: (item: T, index: number) => Promise<R>,
+  concurrency: number = RPC_READ_CONCURRENCY,
+): Promise<Array<PromiseSettledResult<R>>> {
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  let next = 0;
+  const workers = Array.from(
+    { length: Math.min(items.length, Math.max(1, concurrency)) },
+    async () => {
+      while (true) {
+        const index = next++;
+        if (index >= items.length) return;
+        try {
+          results[index] = { status: "fulfilled", value: await worker(items[index], index) };
+        } catch (reason) {
+          results[index] = { status: "rejected", reason };
+        }
+      }
+    },
+  );
+  await Promise.all(workers);
+  return results;
+}
+
+function indexedFreshness(): ReadFreshness {
+  const status = getIndexerStatus();
+  return {
+    source: "indexer",
+    as_of_block: status.cursorBlock,
+    indexer_lag: status.lagBlocks,
+    partial: false,
+  };
+}
+
+async function rpcFreshness(partial: boolean): Promise<ReadFreshness> {
+  try {
+    const block = await publicClient.getBlockNumber();
+    return { source: "rpc", as_of_block: block.toString(), indexer_lag: null, partial };
+  } catch {
+    return { source: "rpc", as_of_block: null, indexer_lag: null, partial };
+  }
 }
 
 // ------------------------------------------------------------------
@@ -226,17 +286,29 @@ export async function getAssetsByOrg(
       last_updated: Number(r.last_updated),
       active: r.active as boolean,
     }));
-    return { items, total: indexed.total, offset, limit };
+    return { ...indexedFreshness(), items, total: indexed.total, offset, limit };
   }
 
   const ids = (await assetRegistry.read.getAssetsByOrg([orgAddress])) as readonly `0x${string}`[];
-  // QT-39: bounded-concurrency reads (was sequential per asset ID).
-  const fetched = await Promise.allSettled(ids.slice(offset, offset + limit).map((id) => getAsset(id)));
+  // QT-39/QT-75: hard concurrency cap for RPC fan-out.
+  const fetched = await mapSettledWithConcurrency(
+    ids.slice(offset, offset + limit),
+    (id) => getAsset(id),
+  );
   const items: AssetInfo[] = [];
   for (const settled of fetched) {
     if (settled.status === "fulfilled" && settled.value) items.push(settled.value);
   }
-  return { items, total: ids.length, offset, limit };
+  const partial = fetched.some(
+    (settled) => settled.status === "rejected" || settled.value === null,
+  );
+  return {
+    ...(await rpcFreshness(partial)),
+    items,
+    total: ids.length,
+    offset,
+    limit,
+  };
 }
 
 // ------------------------------------------------------------------
@@ -265,36 +337,42 @@ export async function getVendorAttestations(
       timestamp: Number(r.timestamp),
       revoked: r.revoked as boolean,
     }));
-    return { items, total: indexed.total, offset, limit };
+    return { ...indexedFreshness(), items, total: indexed.total, offset, limit };
   }
 
   const attestationIds = (await vendorRegistry.read.getAttestationsByVendor([
     vendorAddress,
   ])) as readonly `0x${string}`[];
 
-  // QT-39: parallel bounded reads instead of one RPC round trip per ID.
   const page = attestationIds.slice(offset, offset + limit);
-  const settled = await Promise.allSettled(
-    page.map((attId) => vendorRegistry.read.getAttestation([attId])),
+  const settled = await mapSettledWithConcurrency(
+    page,
+    async (attId): Promise<VendorAttestationInfo> => {
+      const att = await vendorRegistry.read.getAttestation([attId]);
+      return {
+        attestation_id: attId,
+        vendor_did: att.vendorDid,
+        product_id: att.productId,
+        version: att.version,
+        algorithm: att.algorithm,
+        supported: att.supported,
+        evidence_uri: att.evidenceURI,
+        timestamp: Number(att.timestamp),
+        revoked: att.revoked,
+      };
+    },
   );
   const results: VendorAttestationInfo[] = [];
-  settled.forEach((outcome, idx) => {
-    if (outcome.status !== "fulfilled") return; // skip unfetchable attestation
-    const att = outcome.value;
-    const attId = page[idx];
-    results.push({
-      attestation_id: attId,
-      vendor_did: att.vendorDid,
-      product_id: att.productId,
-      version: att.version,
-      algorithm: att.algorithm,
-      supported: att.supported,
-      evidence_uri: att.evidenceURI,
-      timestamp: Number(att.timestamp),
-      revoked: att.revoked,
-    });
-  });
-  return { items: results, total: attestationIds.length, offset, limit };
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled") results.push(outcome.value);
+  }
+  return {
+    ...(await rpcFreshness(settled.some((outcome) => outcome.status === "rejected"))),
+    items: results,
+    total: attestationIds.length,
+    offset,
+    limit,
+  };
 }
 
 /**
@@ -349,6 +427,7 @@ export async function getMigrationProgress(
     const total = Number(r.total_migrations);
     const verified = Number(r.verified_migrations);
     return {
+      ...indexedFreshness(),
       org_address: orgAddress,
       total_migrations: total,
       verified_migrations: verified,
@@ -362,16 +441,16 @@ export async function getMigrationProgress(
   const migrationIds = (await migrationRegistry.read.getMigrationsByOrg([orgAddress])) as
     readonly `0x${string}`[];
 
-  // RPC fallback: batch all migration lookups concurrently instead of
-  // fetching them sequentially.
-  const settled = await Promise.allSettled(
-    migrationIds.map((migId) => migrationRegistry.read.getMigration([migId])),
+  const settled = await mapSettledWithConcurrency(
+    migrationIds,
+    (migId) => migrationRegistry.read.getMigration([migId]),
   );
   let verified = 0;
   for (const outcome of settled) {
     if (outcome.status === "fulfilled" && outcome.value.verified) verified += 1;
   }
   return {
+    ...(await rpcFreshness(settled.some((outcome) => outcome.status === "rejected"))),
     org_address: orgAddress,
     total_migrations: migrationIds.length,
     verified_migrations: verified,
@@ -401,17 +480,17 @@ export async function getMigrationsByOrg(
       timestamp: Number(r.timestamp),
       verified: r.verified as boolean,
     }));
-    return { items, total: indexed.total, offset, limit };
+    return { ...indexedFreshness(), items, total: indexed.total, offset, limit };
   }
 
   const migrationIds = (await migrationRegistry.read.getMigrationsByOrg([orgAddress])) as
     readonly `0x${string}`[];
 
-  const results: MigrationInfo[] = [];
-  for (const migId of migrationIds.slice(offset, offset + limit)) {
-    try {
+  const settled = await mapSettledWithConcurrency(
+    migrationIds.slice(offset, offset + limit),
+    async (migId): Promise<MigrationInfo> => {
       const m = await migrationRegistry.read.getMigration([migId]);
-      results.push({
+      return {
         migration_id: migId,
         asset_id: m.assetId,
         org_did: m.orgDid,
@@ -421,12 +500,20 @@ export async function getMigrationsByOrg(
         evidence_uri: m.evidenceURI,
         timestamp: Number(m.timestamp),
         verified: m.verified,
-      });
-    } catch {
-      continue;
-    }
+      };
+    },
+  );
+  const results: MigrationInfo[] = [];
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled") results.push(outcome.value);
   }
-  return { items: results, total: migrationIds.length, offset, limit };
+  return {
+    ...(await rpcFreshness(settled.some((outcome) => outcome.status === "rejected"))),
+    items: results,
+    total: migrationIds.length,
+    offset,
+    limit,
+  };
 }
 
 /**
@@ -484,6 +571,7 @@ export async function getOrgSummary(orgAddress: Address): Promise<OrgSummary> {
   if (indexed) {
     const auditRow = indexed.latest_audit as { result: number; timestamp: string } | null;
     return {
+      ...indexedFreshness(),
       org: orgAddress,
       asset_count: indexed.asset_count,
       migration_counts: {
@@ -500,7 +588,6 @@ export async function getOrgSummary(orgAddress: Address): Promise<OrgSummary> {
             timestamp: Number(auditRow.timestamp),
           }
         : null,
-      source: "indexer",
     };
   }
 
@@ -510,6 +597,10 @@ export async function getOrgSummary(orgAddress: Address): Promise<OrgSummary> {
     getLatestAudit(orgAddress),
   ]);
   return {
+    source: "rpc",
+    as_of_block: progress.as_of_block,
+    indexer_lag: progress.indexer_lag,
+    partial: assets.partial || progress.partial,
     org: orgAddress,
     asset_count: assets.total,
     migration_counts: {
@@ -518,7 +609,6 @@ export async function getOrgSummary(orgAddress: Address): Promise<OrgSummary> {
       unverified: progress.unverified_migrations,
     },
     latest_audit: latestAudit.exists ? latestAudit : null,
-    source: "rpc",
   };
 }
 
