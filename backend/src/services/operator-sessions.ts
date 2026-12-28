@@ -171,10 +171,39 @@ function getRedis(): Redis | null {
 // index. Expiry is lazy: dead entries are swept when touched rather than by a
 // timer, which keeps the fallback dependency-free.
 
+/**
+ * QT-50: which class of credential minted a session.
+ *
+ * The two classes are revoked by different mechanisms, and conflating them is
+ * what let an org-bound static key's sessions survive its rotation:
+ *
+ *  - `static`   — minted from a `QTRUST_API_KEYS` entry. Its fingerprint DOES
+ *                 match a configured key, so removing that key must kill the
+ *                 session on the next request.
+ *  - `tenant-key` — minted from a customer `qt_ent_` key. Its fingerprint
+ *                 matches no static entry by design; revocation is handled by
+ *                 `revokeSessionsForKey`, and the org binding is what scopes it.
+ *
+ * Records written before this field existed carry no `issuer` and are treated
+ * as `static`: that is the fail-closed reading, since a static session whose
+ * key is gone must die rather than linger.
+ */
+export type SessionIssuer = "static" | "tenant-key";
+
+/** A validated session record, as returned by `validateSession`. */
+export interface StoredSession {
+  keyFingerprint: string;
+  org?: OrgBinding;
+  issuer: SessionIssuer;
+  issuedAtMs?: number;
+}
+
 interface MemorySession {
   keyFingerprint: string;
   /** Organisation binding of the issuing key, when it is a tenant key. */
   org?: OrgBinding;
+  /** QT-50: which class of credential minted this session. */
+  issuer: SessionIssuer;
   issuedAt: string;
   /** Epoch ms after which the session is dead (sliding — refreshed on use). */
   expiresAt: number;
@@ -183,10 +212,17 @@ interface MemorySession {
 const memorySessions = new Map<string, MemorySession>();
 const memoryIndex = new Map<string, Set<string>>();
 
-function memorySet(tokenHash: string, fingerprint: string, ttlSeconds: number, org?: OrgBinding): void {
+function memorySet(
+  tokenHash: string,
+  fingerprint: string,
+  ttlSeconds: number,
+  org?: OrgBinding,
+  issuer: SessionIssuer = "static",
+): void {
   memorySessions.set(tokenHash, {
     keyFingerprint: fingerprint,
     ...(org ? { org } : {}),
+    issuer,
     issuedAt: new Date().toISOString(),
     expiresAt: Date.now() + ttlSeconds * 1000,
   });
@@ -211,7 +247,7 @@ function memoryDrop(tokenHash: string): MemorySession | null {
   return entry;
 }
 
-function memoryValidate(tokenHash: string): { keyFingerprint: string } | null {
+function memoryValidate(tokenHash: string): StoredSession | null {
   const entry = memorySessions.get(tokenHash);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now() || sessionExceededMaxAge(Date.parse(entry.issuedAt))) {
@@ -220,7 +256,11 @@ function memoryValidate(tokenHash: string): { keyFingerprint: string } | null {
   }
   // Sliding window — the same refresh the Redis path performs.
   entry.expiresAt = Date.now() + operatorSessionTtlSeconds() * 1000;
-  return { keyFingerprint: entry.keyFingerprint, ...(entry.org ? { org: entry.org } : {}) };
+  return {
+    keyFingerprint: entry.keyFingerprint,
+    ...(entry.org ? { org: entry.org } : {}),
+    issuer: entry.issuer,
+  };
 }
 
 function memoryRevoke(tokenHash: string): boolean {
@@ -242,21 +282,33 @@ function memoryRevokeForKey(fingerprint: string): number {
 
 function parseStoredSession(
   raw: string,
-): { keyFingerprint: string; org?: OrgBinding; issuedAtMs?: number } | null {
+): StoredSession | null {
   try {
-    const parsed = JSON.parse(raw) as { keyFingerprint?: unknown; org?: unknown; issuedAt?: unknown };
+    const parsed = JSON.parse(raw) as {
+      keyFingerprint?: unknown;
+      org?: unknown;
+      issuedAt?: unknown;
+      issuer?: unknown;
+    };
     if (typeof parsed?.keyFingerprint !== "string" || !parsed.keyFingerprint) {
       return null;
     }
     const issuedAtMs =
       typeof parsed.issuedAt === "string" ? Date.parse(parsed.issuedAt) : Number.NaN;
     const issued = Number.isFinite(issuedAtMs) ? { issuedAtMs } : {};
+    // QT-50: records written before this field existed are treated as "static".
+    // That is the fail-closed reading — a static session whose key has been
+    // rotated out must die, and assuming "tenant-key" would keep exactly the
+    // hole this fix closes alive until the token expired on its own.
+    const issuer: SessionIssuer = parsed.issuer === "tenant-key" ? "tenant-key" : "static";
     // Records written before tenant keys existed carry no binding.
-    if (parsed.org === undefined) return { keyFingerprint: parsed.keyFingerprint, ...issued };
+    if (parsed.org === undefined) {
+      return { keyFingerprint: parsed.keyFingerprint, issuer, ...issued };
+    }
     // A stored binding that no longer parses is a corrupt record, not an
     // unbound session: accepting it would widen a tenant token to operator scope.
     const org = parseOrgBinding(parsed.org);
-    return org ? { keyFingerprint: parsed.keyFingerprint, org, ...issued } : null;
+    return org ? { keyFingerprint: parsed.keyFingerprint, org, issuer, ...issued } : null;
   } catch {
     return null;
   }
@@ -281,6 +333,7 @@ function isoIn(seconds: number): string {
 export async function createSession(
   key: string,
   org?: OrgBinding,
+  issuer: SessionIssuer = "static",
 ): Promise<{ token: string; expiresAt: string; ttlSeconds: number } | null> {
   const ttl = operatorSessionTtlSeconds();
   const fingerprint = await keyFingerprintAsync(key);
@@ -299,6 +352,7 @@ export async function createSession(
   const tokenHash = sha256Hex(token);
   const payload = JSON.stringify({
     keyFingerprint: fingerprint,
+    issuer,
     issuedAt: new Date().toISOString(),
     ...(org ? { org: bindingLabel(org) } : {}),
   });
@@ -328,7 +382,7 @@ export async function createSession(
     }
   }
 
-  memorySet(tokenHash, fingerprint, ttl, org);
+  memorySet(tokenHash, fingerprint, ttl, org, issuer);
   return { token, expiresAt: isoIn(ttl), ttlSeconds: ttl };
 }
 
@@ -340,7 +394,7 @@ export async function createSession(
  */
 export async function validateSession(
   token: string,
-): Promise<{ keyFingerprint: string; org?: OrgBinding } | null> {
+): Promise<StoredSession | null> {
   if (!token) return null;
   const tokenHash = sha256Hex(token);
   const redis = getRedis();
