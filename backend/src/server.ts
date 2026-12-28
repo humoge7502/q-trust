@@ -33,10 +33,9 @@ import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerJsonBodyParser } from "./plugins/json-body-parser.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
-import { CORS_ORIGINS, PG_URL, allContractsConfigured } from "./config.js";
+import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
 import { assertRuntimeConfig } from "./services/runtime-config.js";
-import { runMigrations, runMigrationsFromUrl } from "./db/migrate.js";
 import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
 
 dotenv.config({ quiet: true });
@@ -458,20 +457,6 @@ const isStandalone = !IS_SERVERLESS && process.env.QTRUST_STANDALONE !== "0";
 if (isStandalone) {
   const start = async () => {
     assertEnterpriseConfig();
-    const migrationUrl = process.env.QTRUST_MIGRATION_DB_URL?.trim();
-    if (migrationUrl || PG_URL) {
-      const result = migrationUrl
-        ? await runMigrationsFromUrl(migrationUrl)
-        : pgPool
-          ? await runMigrations(pgPool)
-          : null;
-      if (!result) {
-        throw new Error("PostgreSQL migration pool is unavailable");
-      }
-      if (result.applied.length > 0) {
-        console.info(`[migrations] applied ${result.applied.length} database migration(s)`);
-      }
-    }
     const server = await buildServer();
     try {
       if (process.env.NODE_ENV === "production" && !process.env.QTRUST_SCAN_ALLOWED_ROOTS) {

@@ -29,7 +29,7 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 |---|---|---|
 | `NODE_ENV` | `api`, `frontend` | `production` |
 | `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI (non-superuser role, SSL enabled) |
-| `QTRUST_MIGRATION_DB_URL` | `api` / deploy | Optional owner/admin PostgreSQL URI for versioned SQL migrations; defaults to `QTRUST_PG_URL`. Compose passes the bootstrap owner role here while `QTRUST_PG_URL` carries the runtime role. |
+| `QTRUST_MIGRATION_DB_URL` | `migrate` / deploy | Owner/admin PostgreSQL URI for versioned SQL migrations. Compose passes it only to the one-shot `migrate` container; the API runtime receives `QTRUST_PG_URL` only. |
 | `QTRUST_REDIS_URL` | `api`, `planner` | Authenticated Redis 7 URI (`rediss://...`) |
 | `QTRUST_JWT_SECRET` | `api` | Random high-entropy secret (`>= 32` characters) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |
@@ -55,10 +55,15 @@ All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.y
 
 ### Versioned Migration Runner (QT-85)
 
-Standalone API boot applies pending migrations before building/serving the server, using
-`QTRUST_MIGRATION_DB_URL` when set and `QTRUST_PG_URL` otherwise. Each file is applied under a
-PostgreSQL advisory lock, recorded in `schema_migrations` with its SHA-256 checksum, and rolled
-back atomically on failure; a changed previously-applied file fails with a checksum mismatch.
+The migration runner uses immutable numbered files (`migrations/000_baseline.sql` plus the
+numbered migrations); `schema.sql` is no longer checksum-locked. Compose runs a one-shot `migrate`
+container with the owner connection before the API starts, so the API runtime never receives the
+administrative credential. Each file is applied under a PostgreSQL advisory lock, recorded in
+`schema_migrations` with its SHA-256 checksum, and rolled back atomically on failure; a changed
+previously-applied file fails with a checksum mismatch. Existing pre-versioned databases (for
+example old Compose volumes initialized by `schema.sql` + `001`–`004`) are baselined by inserting
+the five historical version/checksum rows without replaying DDL; a partially initialized
+unversioned database is refused.
 
 ```bash
 # Development/source checkout
@@ -71,7 +76,7 @@ node backend/dist/db/migrate.js
 
 `backend` `npm run build` copies `schema.sql` and `migrations/` into `dist/db/`, so the compiled
 runner works without the source tree. Serverless deployments must run the migration command as a
-deploy step (or point `QTRUST_MIGRATION_DB_URL` at an owner/admin role for boot migrations).
+deploy step before starting the new API revision.
 
 ### Backup & Restore Verification Procedure
 ```bash
