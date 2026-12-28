@@ -1,6 +1,7 @@
 /**
  * Verifiable Credentials service — real Ed25519 issuance + fail-closed
- * cryptographic verification (W3C VC Data Model v2.0, Ed25519Signature2020).
+ * cryptographic verification (W3C VC Data Model v1.1 context,
+ * QTrustEd25519Signature canonical-JSON proof).
  *
  * Addresses the principal-audit P0: /v1/credentials/verify previously returned
  * `signature_verification_unavailable_in_backend` (structural checks only) and
@@ -11,7 +12,7 @@
  *   - canonical signing payload: the VC JSON with sorted keys and compact
  *     separators (`json.dumps(sort_keys=True, separators=(",", ":"))` in the
  *     SDK) WITHOUT the proof field;
- *   - proof: { type: "Ed25519Signature2020", created, verificationMethod,
+ *   - proof: { type: "QTrustEd25519Signature", created, verificationMethod,
  *     proofPurpose: "assertionMethod", proofValue: hex(ed25519 sig) };
  *   - verification is FAIL-CLOSED: valid only when the proof is present, the
  *     issuer DID resolves to an Ed25519 key, the signature verifies, and the
@@ -83,6 +84,35 @@ export interface VerifyResult {
   expired?: boolean;
   checked: VerificationChecklist;
   timestamp: string;
+}
+
+/** Current, honest proof declaration for canonical-JSON Ed25519 signatures. */
+export const QTRUST_PROOF_TYPE = "QTrustEd25519Signature";
+/** Legacy proof type emitted before QT-89; accepted only for v2-context VCs. */
+export const LEGACY_PROOF_TYPE = "Ed25519Signature2020";
+export const VC_CONTEXT_V1 = "https://www.w3.org/2018/credentials/v1";
+export const VC_CONTEXT_V2 = "https://www.w3.org/ns/credentials/v2";
+const SUPPORTED_VC_CONTEXTS = new Set([VC_CONTEXT_V1, VC_CONTEXT_V2]);
+const MAX_CREDENTIAL_DEPTH = 32;
+const MAX_CREDENTIAL_NODES = 20_000;
+
+/** Bounded, iterative traversal used before canonicalizing untrusted input. */
+function credentialInputLimit(value: unknown): "input_too_deep" | "input_too_large" | null {
+  const stack: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
+  let nodes = 0;
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.value === null || typeof current.value !== "object") continue;
+    nodes += 1;
+    if (current.depth > MAX_CREDENTIAL_DEPTH) return "input_too_deep";
+    if (nodes > MAX_CREDENTIAL_NODES) return "input_too_large";
+    const nextDepth = current.depth + 1;
+    const children = Array.isArray(current.value)
+      ? current.value
+      : Object.values(current.value as Record<string, unknown>);
+    for (const child of children) stack.push({ value: child, depth: nextDepth });
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -472,7 +502,7 @@ export async function resolveIssuerKey(
 // Issuance
 // ---------------------------------------------------------------------------
 
-/** Sign a VC payload with Ed25519, attaching an Ed25519Signature2020 proof. */
+/** Sign a VC payload with Ed25519, attaching a QTrust canonical-JSON proof. */
 export function signCredential(vc: VerifiableCredential, privateKey: Uint8Array, publicKey: Uint8Array): VerifiableCredential {
   const payload = { ...vc };
   delete payload.proof;
@@ -482,7 +512,7 @@ export function signCredential(vc: VerifiableCredential, privateKey: Uint8Array,
   return {
     ...vc,
     proof: {
-      type: "Ed25519Signature2020",
+      type: QTRUST_PROOF_TYPE,
       created: new Date().toISOString(),
       verificationMethod: `${did}#key-1`,
       proofPurpose: "assertionMethod",
@@ -497,20 +527,23 @@ export function signCredential(vc: VerifiableCredential, privateKey: Uint8Array,
  * callers cannot forge issuance under an arbitrary DID they don't control.
  */
 export function issueCredential(options: IssueOptions): VerifiableCredential {
+  if (credentialInputLimit(options.claims ?? {})) {
+    throw new Error("Credential claims exceed the maximum input depth/size");
+  }
   const { privateKey, publicKey, did } = issuerKeyPair();
   const now = new Date().toISOString();
   const vc: VerifiableCredential = {
     "@context": [
-      "https://www.w3.org/ns/credentials/v2",
-      "https://www.w3.org/ns/credentials/credentials/v2",
+      VC_CONTEXT_V1,
     ],
     id: `urn:uuid:${randomUUID()}`,
     type: ["VerifiableCredential"],
     issuer: did,
     issuanceDate: now,
     credentialSubject: {
-      id: options.subject_did,
       ...(options.claims ?? {}),
+      // Protected: caller claims may never replace the bound subject id.
+      id: options.subject_did,
     },
   };
   if (options.schema_id) {
@@ -535,12 +568,42 @@ export async function verifyCredential(raw: Record<string, unknown>): Promise<Ve
   const timestamp = new Date().toISOString();
   const vc = raw as VerifiableCredential;
 
+  const inputLimit = credentialInputLimit(raw);
+  if (inputLimit) {
+    return {
+      valid: false,
+      reason: inputLimit,
+      detail: "Credential input exceeds the maximum depth/size",
+      checked: { structure: false, expiration: false, signature: false },
+      timestamp,
+    };
+  }
+
   // 1. Structure
-  if (!vc.issuer || !vc.credentialSubject) {
+  if (
+    typeof vc.issuer !== "string" ||
+    !vc.issuer ||
+    !vc.credentialSubject ||
+    typeof vc.credentialSubject !== "object" ||
+    Array.isArray(vc.credentialSubject)
+  ) {
     return {
       valid: false,
       reason: "missing_required_fields",
       detail: "Missing required fields: issuer, credentialSubject",
+      checked: { structure: false, expiration: false, signature: false },
+      timestamp,
+    };
+  }
+  const rawContext = (vc as unknown as Record<string, unknown>)["@context"];
+  const contexts = Array.isArray(rawContext)
+    ? rawContext.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  if (!contexts.some((entry) => SUPPORTED_VC_CONTEXTS.has(entry))) {
+    return {
+      valid: false,
+      reason: "invalid_context",
+      detail: "Credential @context must include a supported W3C VC context",
       checked: { structure: false, expiration: false, signature: false },
       timestamp,
     };
@@ -591,6 +654,38 @@ export async function verifyCredential(raw: Record<string, unknown>): Promise<Ve
       issuer_did: vc.issuer,
       subject_did: (vc.credentialSubject.id as string) ?? undefined,
       has_proof: false,
+      checked: { structure: true, expiration: true, signature: false },
+      timestamp,
+    };
+  }
+  const proofType = proof!.type;
+  const legacyProof = proofType === LEGACY_PROOF_TYPE;
+  if (proofType !== QTRUST_PROOF_TYPE && !legacyProof) {
+    return {
+      valid: false,
+      reason: "unsupported_proof_type",
+      detail: "Unsupported credential proof type",
+      has_proof: true,
+      checked: { structure: true, expiration: true, signature: false },
+      timestamp,
+    };
+  }
+  if (legacyProof && !contexts.includes(VC_CONTEXT_V2)) {
+    return {
+      valid: false,
+      reason: "unsupported_proof_type",
+      detail: "Legacy Ed25519Signature2020 proof requires the VC v2 context",
+      has_proof: true,
+      checked: { structure: true, expiration: true, signature: false },
+      timestamp,
+    };
+  }
+  if (proof!.proofPurpose !== "assertionMethod") {
+    return {
+      valid: false,
+      reason: "invalid_proof_purpose",
+      detail: "Credential proofPurpose must be assertionMethod",
+      has_proof: true,
       checked: { structure: true, expiration: true, signature: false },
       timestamp,
     };
