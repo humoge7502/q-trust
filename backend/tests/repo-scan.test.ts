@@ -406,4 +406,37 @@ describe("POST /v1/scan/repo", () => {
     expect(failed.json().error).toBe("hosted scanner service failed");
     await app2.close();
   });
+
+  it.each([
+    ["HTTPS to HTTP downgrade", "http://scanner.example/api/scan"],
+    ["cross-origin HTTPS redirect", "https://evil.example/api/scan"],
+  ])("refuses a hosted-scanner %s without forwarding the archive", async (_kind, location) => {
+    const archive = Buffer.from("bytes");
+    const resolvedSha = "f".repeat(40);
+    stubFetch((url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
+      if (url.startsWith("https://codeload.github.com/")) {
+        return new Response(new Uint8Array(archive), { status: 200 });
+      }
+      if (url === "https://scanner.example/api/scan") {
+        return new Response(null, { status: 307, headers: { location } });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    const app = await scannerApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/scan/repo",
+      headers: { "x-api-key": API_KEY },
+      payload: { repo: "octocat/Spoon-Knife" },
+    });
+    expect(res.statusCode).toBe(503);
+    expect(res.json().error).toBe("hosted scanner service redirected the scan request");
+    const scannerCalls = fetchCalls.filter((call) => call.url.endsWith("/api/scan"));
+    expect(scannerCalls).toHaveLength(1);
+    expect(scannerCalls[0]?.init?.redirect).toBe("manual");
+    await app.close();
+  });
 });

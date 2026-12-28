@@ -275,6 +275,7 @@ async function scanArchive(
     try {
       response = await fetch(`${SCANNER_SERVICE_URL}/api/scan`, {
         method: "POST",
+        redirect: "manual",
         headers: {
           "content-type": "application/json",
           ...(SCANNER_SERVICE_API_KEY ? { "x-api-key": SCANNER_SERVICE_API_KEY } : {}),
@@ -285,6 +286,10 @@ async function scanArchive(
     } catch (err) {
       log.warn({ err }, "Hosted scanner service unreachable");
       throw new RepoScanError("hosted scanner service is unreachable", 503);
+    }
+    if (response.status >= 300 && response.status < 400) {
+      log.warn({ status: response.status }, "Hosted scanner redirected the archive scan");
+      throw new RepoScanError("hosted scanner service redirected the scan request", 503);
     }
     if (!response.ok) {
       const detail = (await response.json().catch(() => null)) as { detail?: unknown } | null;
