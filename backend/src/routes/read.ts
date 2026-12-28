@@ -39,6 +39,7 @@ import {
   SchemaRegistryAbi,
   TrustAnchorRegistryAbi,
 } from "../lib/abis.js";
+import { readChainWithFreshness } from "../services/chain-read.js";
 
 function validateDid(did: string, reply: FastifyReply): string | undefined {
   if (!isValidAddress(did)) {
@@ -495,81 +496,146 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     if (isZeroAddress(CONTRACTS.revocationAnchor)) {
       return { issuer, current_root: null, configured: false, note: "RevocationAnchor contract not configured" };
     }
-    try {
-      const root = await publicClient.readContract({
+    const outcome = await readChainWithFreshness((blockNumber) =>
+      publicClient.readContract({
         address: CONTRACTS.revocationAnchor,
         abi: RevocationAnchorAbi,
-        functionName: "getRevocationRoot",
+        functionName: "getIssuer",
         args: [issuer as `0x${string}`],
+        blockNumber,
+      }),
+    );
+    if (!outcome.ok) {
+      request.log.warn({ chainRead: outcome.kind }, "Revocation read failed");
+      if (outcome.kind === "contract_revert" && outcome.errorName === "IssuerNotRegistered") {
+        return reply.status(404).send({
+          issuer,
+          error: "Issuer not registered",
+          code: "issuer_not_registered",
+        });
+      }
+      return reply.status(503).send({
+        error: "Blockchain read unavailable",
+        code: "chain_read_unavailable",
       });
-      return { issuer, current_root: root, configured: true };
-    } catch {
-      return { issuer, current_root: "0x" + "0".repeat(64), configured: true, note: "Issuer not registered or query failed" };
     }
+    return {
+      issuer,
+      current_root: outcome.value.currentRoot,
+      configured: true,
+      as_of_block: outcome.asOfBlock,
+    };
   });
 
-  app.get("/v1/policies/:policyId/versions/:version", async (request, _reply) => {
+  app.get("/v1/policies/:policyId/versions/:version", async (request, reply) => {
     const { policyId, version } = request.params as { policyId: string; version: string };
     if (isZeroAddress(CONTRACTS.policyCommitment)) {
       return { policy_id: policyId, version: Number(version), configured: false, note: "PolicyCommitment contract not configured" };
     }
-    try {
-      const pv = await publicClient.readContract({
+    const versionNumber = Number(version);
+    if (!/^\d+$/.test(version) || !Number.isSafeInteger(versionNumber)) {
+      return reply.status(400).send({ error: "version must be a non-negative integer" });
+    }
+    const versionBigInt = BigInt(version);
+    const outcome = await readChainWithFreshness((blockNumber) =>
+      publicClient.readContract({
         address: CONTRACTS.policyCommitment,
         abi: PolicyCommitmentAbi,
         functionName: "getPolicyVersion",
-        args: [policyId, BigInt(version)],
+        args: [policyId, versionBigInt],
+        blockNumber,
+      }),
+    );
+    if (!outcome.ok) {
+      request.log.warn({ chainRead: outcome.kind }, "Policy version read failed");
+      if (outcome.kind === "contract_revert" && outcome.errorName === "PolicyNotFound") {
+        return reply.status(404).send({
+          policy_id: policyId,
+          version: versionNumber,
+          error: "Policy version not found",
+          code: "policy_not_found",
+        });
+      }
+      return reply.status(503).send({
+        error: "Blockchain read unavailable",
+        code: "chain_read_unavailable",
       });
-      return {
-        policy_id: pv.policyId,
-        version: Number(pv.version),
-        policy_hash: pv.policyHash,
-        policy_uri: pv.policyURI,
-        committed_by: pv.committedBy,
-        timestamp: Number(pv.timestamp),
-        active: pv.active,
-        configured: true,
-      };
-    } catch {
-      return { policy_id: policyId, version: Number(version), configured: true, note: "Policy version not found" };
     }
+    const pv = outcome.value;
+    return {
+      policy_id: pv.policyId,
+      version: Number(pv.version),
+      policy_hash: pv.policyHash,
+      policy_uri: pv.policyURI,
+      committed_by: pv.committedBy,
+      timestamp: Number(pv.timestamp),
+      active: pv.active,
+      configured: true,
+      as_of_block: outcome.asOfBlock,
+    };
   });
 
-  app.get("/v1/schemas/:schemaId", async (request, _reply) => {
+  app.get("/v1/schemas/:schemaId", async (request, reply) => {
     const schemaId = (request.params as { schemaId: string }).schemaId;
     if (isZeroAddress(CONTRACTS.schemaRegistry)) {
       return { schema_id: schemaId, configured: false, note: "SchemaRegistry contract not configured" };
     }
-    try {
+    const outcome = await readChainWithFreshness(async (blockNumber) => {
       const entry = await publicClient.readContract({
         address: CONTRACTS.schemaRegistry,
         abi: SchemaRegistryAbi,
         functionName: "getSchemaEntry",
         args: [schemaId],
+        blockNumber,
       });
-      if (!entry.exists) {
-        return { schema_id: schemaId, configured: true, exists: false };
-      }
+      if (!entry.exists) return { found: false as const };
       const sv = await publicClient.readContract({
         address: CONTRACTS.schemaRegistry,
         abi: SchemaRegistryAbi,
         functionName: "getSchema",
         args: [schemaId, entry.latestVersion],
+        blockNumber,
       });
-      return {
-        schema_id: sv.schemaId,
-        version: Number(sv.version),
-        schema_hash: sv.schemaHash,
-        schema_uri: sv.schemaURI,
-        schema_type: sv.schemaType,
-        registered_by: sv.registeredBy,
-        timestamp: Number(sv.timestamp),
-        active: sv.active,
-        configured: true,
-      };
-    } catch {
-      return { schema_id: schemaId, configured: true, note: "Schema not found or query failed" };
+      return { found: true as const, sv };
+    });
+    if (!outcome.ok) {
+      request.log.warn({ chainRead: outcome.kind }, "Schema read failed");
+      if (outcome.kind === "contract_revert" && outcome.errorName === "SchemaNotFound") {
+        return reply.status(404).send({
+          schema_id: schemaId,
+          configured: true,
+          error: "Schema not found",
+          code: "schema_not_found",
+        });
+      }
+      return reply.status(503).send({
+        error: "Blockchain read unavailable",
+        code: "chain_read_unavailable",
+      });
     }
+    if (!outcome.value.found) {
+      return reply.status(404).send({
+        schema_id: schemaId,
+        configured: true,
+        exists: false,
+        error: "Schema not found",
+        code: "schema_not_found",
+        as_of_block: outcome.asOfBlock,
+      });
+    }
+    const sv = outcome.value.sv;
+    return {
+      schema_id: sv.schemaId,
+      version: Number(sv.version),
+      schema_hash: sv.schemaHash,
+      schema_uri: sv.schemaURI,
+      schema_type: sv.schemaType,
+      registered_by: sv.registeredBy,
+      timestamp: Number(sv.timestamp),
+      active: sv.active,
+      configured: true,
+      as_of_block: outcome.asOfBlock,
+    };
   });
 
   app.get("/v1/trust-anchors/:issuer", async (request, reply) => {
@@ -580,17 +646,28 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     if (isZeroAddress(CONTRACTS.trustAnchorRegistry)) {
       return { issuer, accredited: false, configured: false, note: "TrustAnchorRegistry contract not configured" };
     }
-    try {
-      const result = await publicClient.readContract({
+    const outcome = await readChainWithFreshness((blockNumber) =>
+      publicClient.readContract({
         address: CONTRACTS.trustAnchorRegistry,
         abi: TrustAnchorRegistryAbi,
         functionName: "isIssuerAccredited",
         args: [issuer as `0x${string}`],
+        blockNumber,
+      }),
+    );
+    if (!outcome.ok) {
+      request.log.warn({ chainRead: outcome.kind }, "Trust-anchor read failed");
+      return reply.status(503).send({
+        error: "Blockchain read unavailable",
+        code: "chain_read_unavailable",
       });
-      return { issuer, accredited: result, configured: true };
-    } catch {
-      return { issuer, accredited: false, configured: true, note: "Issuer not found or query failed" };
     }
+    return {
+      issuer,
+      accredited: outcome.value,
+      configured: true,
+      as_of_block: outcome.asOfBlock,
+    };
   });
 
   // legacy aliases
