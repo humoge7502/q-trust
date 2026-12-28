@@ -322,7 +322,7 @@ function parseRequirementsTxt(content: string, manifestFile: string): Discovered
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.split("#")[0].trim();
     if (!line || line.startsWith("-") || line.startsWith("git+") || line.startsWith("http")) continue;
-    const match = /^([A-Za-z0-9._-]+)(?:\[[^\]]+\])?\s*([=<>!~]=?.*)?$/.exec(line);
+    const match = /^([A-Za-z0-9._-]+)(?:\[[^\]]+\])?[ \t]*([=<>!~]=?.*)?$/.exec(line);
     if (!match) continue;
     const name = match[1];
     const version = (match[2] ?? "unspecified").split(";")[0].trim() || "unspecified";
@@ -351,7 +351,7 @@ function parsePyprojectToml(content: string, manifestFile: string): DiscoveredDe
     const items = content.slice(bracketIdx + 1, closeIdx).match(/["']([^"']+)["']/g) ?? [];
     for (const quoted of items) {
       const spec = quoted.slice(1, -1).trim();
-      const parsed = /^([A-Za-z0-9._-]+)(?:\[[^\]]+\])?\s*([=<>!~]=?.*)?$/.exec(spec);
+    const parsed = /^([A-Za-z0-9._-]+)(?:\[[^\]]+\])?[ \t]*([=<>!~]=?.*)?$/.exec(spec);
       if (!parsed) continue;
       deps.push(makeDep({
         name: parsed[1],
@@ -434,8 +434,8 @@ function parseCargoLock(content: string, manifestFile: string): DiscoveredDepend
   const deps: DiscoveredDependency[] = [];
   const blocks = content.split(/\[\[package\]\]/);
   for (const block of blocks.slice(1)) {
-    const name = /name\s*=\s*"([^"]+)"/.exec(block)?.[1];
-    const version = /version\s*=\s*"([^"]+)"/.exec(block)?.[1] ?? "unspecified";
+    const name = /name[ \t]*=[ \t]*"([^"]+)"/.exec(block)?.[1];
+    const version = /version[ \t]*=[ \t]*"([^"]+)"/.exec(block)?.[1] ?? "unspecified";
     if (!name) continue;
     deps.push(makeDep({ name, version, ecosystem: "cargo", manifestFile, direct: false, scope: "runtime" }));
   }
@@ -448,7 +448,7 @@ function parseGoMod(content: string, manifestFile: string): DiscoveredDependency
   for (const rawLine of content.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("//")) continue;
-    if (/^require\s*\($/.test(trimmed)) {
+    if (/^require[ \t]*\($/.test(trimmed)) {
       inRequireBlock = true;
       continue;
     }
@@ -456,11 +456,11 @@ function parseGoMod(content: string, manifestFile: string): DiscoveredDependency
       inRequireBlock = false;
       continue;
     }
-    const isIndirect = /\/\/\s*indirect\b/.test(trimmed);
+    const isIndirect = /\/\/[ \t]*indirect\b/.test(trimmed);
     const body = trimmed.split("//")[0].trim();
     const match = inRequireBlock
-      ? /^([^\s]+)\s+([^\s]+)$/.exec(body)
-      : /^require\s+([^\s]+)\s+([^\s]+)$/.exec(body);
+      ? /^([^ \t]+)[ \t]+([^ \t]+)$/.exec(body)
+      : /^require[ \t]+([^ \t]+)[ \t]+([^ \t]+)$/.exec(body);
     if (!match) continue;
     deps.push(makeDep({
       name: match[1],
@@ -474,26 +474,56 @@ function parseGoMod(content: string, manifestFile: string): DiscoveredDependency
   return deps;
 }
 
+function xmlTagValue(block: string, tag: string): string | undefined {
+  const lower = block.toLowerCase();
+  const normalized = tag.toLowerCase();
+  const open = `<${normalized}>`;
+  const start = lower.indexOf(open);
+  if (start === -1) return undefined;
+  const contentStart = start + open.length;
+  const end = lower.indexOf(`</${normalized}>`, contentStart);
+  if (end === -1) return undefined;
+  const token = /^([^ \t\r\n<]+)/.exec(block.slice(contentStart, end).trim());
+  return token?.[1];
+}
+
 function parsePomXml(content: string, manifestFile: string): DiscoveredDependency[] {
   const deps: DiscoveredDependency[] = [];
-  const blockRe = /<dependency\b[^>]*>([\s\S]*?)<\/dependency>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = blockRe.exec(content)) !== null) {
-    const block = m[1];
-    const groupId = /<groupId>\s*([^<\s]+)\s*<\/groupId>/i.exec(block)?.[1];
-    const artifactId = /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/i.exec(block)?.[1];
-    if (!groupId || !artifactId) continue;
-    const version = /<version>\s*([^<\s]+)\s*<\/version>/i.exec(block)?.[1] ?? "unspecified";
-    const scopeRaw = /<scope>\s*([^<\s]+)\s*<\/scope>/i.exec(block)?.[1]?.toLowerCase();
-    const scope: DiscoveredDependency["scope"] = scopeRaw === "test" ? "dev" : "runtime";
-    deps.push(makeDep({
-      name: `${groupId}:${artifactId}`,
-      version,
-      ecosystem: "maven",
-      manifestFile,
-      direct: true,
-      scope,
-    }));
+  const lower = content.toLowerCase();
+  let pos = 0;
+  // QT-62: linear index scanner — no lazy [\s\S]*? over a malformed document.
+  while (pos < content.length) {
+    const start = lower.indexOf("<dependency", pos);
+    if (start === -1) break;
+    const nameEnd = start + "<dependency".length;
+    const next = content[nameEnd] ?? "";
+    // Match the old \b boundary: a word char immediately after the tag name
+    // means this is a different element (e.g. <dependencyManagement>).
+    if (next && /[A-Za-z0-9_]/.test(next)) {
+      pos = nameEnd;
+      continue;
+    }
+    const tagEnd = content.indexOf(">", nameEnd);
+    if (tagEnd === -1) break;
+    const closeStart = lower.indexOf("</dependency>", tagEnd + 1);
+    if (closeStart === -1) break;
+    const block = content.slice(tagEnd + 1, closeStart);
+    const groupId = xmlTagValue(block, "groupId");
+    const artifactId = xmlTagValue(block, "artifactId");
+    if (groupId && artifactId) {
+      const version = xmlTagValue(block, "version") ?? "unspecified";
+      const scopeRaw = xmlTagValue(block, "scope")?.toLowerCase();
+      const scope: DiscoveredDependency["scope"] = scopeRaw === "test" ? "dev" : "runtime";
+      deps.push(makeDep({
+        name: `${groupId}:${artifactId}`,
+        version,
+        ecosystem: "maven",
+        manifestFile,
+        direct: true,
+        scope,
+      }));
+    }
+    pos = closeStart + "</dependency>".length;
   }
   return deps;
 }
@@ -518,36 +548,42 @@ function parseGradle(content: string, manifestFile: string): DiscoveredDependenc
 
 function parseGemfile(content: string, manifestFile: string): DiscoveredDependency[] {
   const deps: DiscoveredDependency[] = [];
-  const gemRe = /^\s*gem\s+["']([^"']+)["'](?:\s*,\s*["']([^"']+)["'])?/gm;
-  let m: RegExpExecArray | null;
-  while ((m = gemRe.exec(content)) !== null) {
-    deps.push(makeDep({
-      name: m[1],
-      version: m[2] ?? "unspecified",
-      ecosystem: "rubygems",
-      manifestFile,
-      direct: true,
-      scope: "runtime",
-    }));
+  for (const line of content.split(/\r?\n/)) {
+    const m = /^[ \t]*gem[ \t]+["']([^"']+)["'](?:[ \t]*,[ \t]*["']([^"']+)["'])?/.exec(line);
+    if (m) {
+      deps.push(makeDep({
+        name: m[1],
+        version: m[2] ?? "unspecified",
+        ecosystem: "rubygems",
+        manifestFile,
+        direct: true,
+        scope: "runtime",
+      }));
+    }
   }
   return deps;
 }
 
 function parseGemfileLock(content: string, manifestFile: string): DiscoveredDependency[] {
   const deps: DiscoveredDependency[] = [];
-  const specsMatch = /specs:\r?\n([\s\S]*?)(?:\r?\n\r?\n|$)/.exec(content);
-  if (!specsMatch) return deps;
-  for (const line of specsMatch[1].split(/\r?\n/)) {
-    const m = /^ {4}([A-Za-z0-9._-]+)\s+\(([^)]+)\)/.exec(line);
-    if (!m) continue;
-    deps.push(makeDep({
-      name: m[1],
-      version: m[2],
-      ecosystem: "rubygems",
-      manifestFile,
-      direct: false,
-      scope: "runtime",
-    }));
+  let inSpecs = false;
+  for (const line of content.split(/\r?\n/)) {
+    if (!inSpecs) {
+      if (/^[ \t]*specs:[ \t]*$/.test(line)) inSpecs = true;
+      continue;
+    }
+    if (line.trim() === "") break;
+    const m = /^ {4}([A-Za-z0-9._-]+)[ \t]+\(([^)]+)\)/.exec(line);
+    if (m) {
+      deps.push(makeDep({
+        name: m[1],
+        version: m[2],
+        ecosystem: "rubygems",
+        manifestFile,
+        direct: false,
+        scope: "runtime",
+      }));
+    }
   }
   return deps;
 }
@@ -583,6 +619,32 @@ export function discoverDependencies(params: {
   files: ManifestInput[];
   projectName?: string;
 }): DependencyDiscoveryResult {
+  // QT-62: enforce the documented bundle bounds inside the service too, so
+  // internal callers cannot feed unbounded documents to the parsers.
+  if (!Array.isArray(params.files)) {
+    throw new Error("Manifest bundle must be an array");
+  }
+  if (params.files.length > MAX_DEPENDENCY_FILES) {
+    throw new Error(`At most ${MAX_DEPENDENCY_FILES} manifest files are allowed`);
+  }
+  let totalBytes = 0;
+  for (const input of params.files) {
+    if (!input || typeof input.filename !== "string" || typeof input.content !== "string") {
+      throw new Error("Each manifest must have a filename and string content");
+    }
+    const size = Buffer.byteLength(input.content, "utf8");
+    if (size > MAX_SINGLE_MANIFEST_BYTES) {
+      throw new Error(
+        `Manifest '${input.filename}' exceeds ${MAX_SINGLE_MANIFEST_BYTES} byte limit`,
+      );
+    }
+    totalBytes += size;
+  }
+  if (totalBytes > MAX_DEPENDENCY_BUNDLE_BYTES) {
+    throw new Error(
+      `Total manifest payload exceeds ${MAX_DEPENDENCY_BUNDLE_BYTES} byte limit`,
+    );
+  }
   const timestamp = new Date().toISOString();
   const target = params.projectName?.trim() || "dependency-bundle";
   const warnings: string[] = [];
