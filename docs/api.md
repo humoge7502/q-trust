@@ -249,7 +249,7 @@ cd backend && npm run certify:issuer   # same value, read from the local config
 The bundle commits evidence with a per-record `digest = sha256(canonical_json(record))` and a sorted-pair Merkle root, so dropping, reordering or editing any record fails verification. The Ed25519 signature covers the canonical bundle (everything except `proof`; `digest` covers everything except `digest`/`proof`). `check_chain: true` is the only path that touches the network and re-compares the anchored block hash.
 
 Verification trusts the deployment's platform issuer and non-compromised key history by default;
-`issuer_trusted` is reported separately from the cryptographic `checked.signature` result. Callers can pin a specific issuer with `trust_anchor_did`, or explicitly opt into any self-consistent issuer with `allow_any_issuer: true`. Read `GET /v1/certify/issuer` for the deployment identity. Rotation is an out-of-band event: see [`docs/runbook/issuer-key-rotation.md`](runbook/issuer-key-rotation.md).
+`issuer_trusted` and `trust_scope` (`platform` | `pinned` | `signature_only`) are reported separately from the cryptographic `checked.signature` result. Callers can pin a specific issuer with `trust_anchor_did`; `allow_any_issuer: true` only opts into a signature-only result for an arbitrary issuer and never makes it platform-trusted or `valid: true`. Read `GET /v1/certify/issuer` for the deployment identity. Rotation is an out-of-band event: see [`docs/runbook/issuer-key-rotation.md`](runbook/issuer-key-rotation.md).
 
 ### Relay (EIP-712 gasless)
 

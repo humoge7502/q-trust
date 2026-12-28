@@ -456,8 +456,12 @@ export interface VerifyBundleOptions {
   /** Pin a set of acceptable issuer DIDs (e.g. during a key rotation overlap window, TD-16). */
   trust_anchor_dids?: string[];
   /**
-   * Explicit opt-in to verify a signature from an arbitrary self-consistent
-   * issuer. Explicit trust_anchor_did(s) take precedence when both are supplied.
+   * Explicit opt-in to report signature-only verification for an arbitrary
+   * self-consistent issuer. It never makes an untrusted issuer count as
+   * platform-trusted: `issuer_trusted` stays tied to the platform policy or
+   * explicit pins, and an arbitrary issuer is reported with
+   * `trust_scope: "signature_only"` and `valid: false`. Explicit
+   * trust_anchor_did(s) take precedence when both are supplied.
    */
   allow_any_issuer?: boolean;
 }
@@ -489,6 +493,12 @@ export interface BundleVerification {
     | "ANCHOR_MISMATCH";
   checked: VerificationChecklist;
   issuer_trusted: boolean;
+  /**
+   * Trust policy behind `issuer_trusted`: the platform issuer set (`platform`),
+   * caller-supplied pins (`pinned`), or an explicitly requested signature-only
+   * check of an otherwise untrusted issuer (`signature_only`).
+   */
+  trust_scope: "platform" | "pinned" | "signature_only";
   chain_anchor: "verified" | "mismatch" | "unavailable" | "skipped";
   timestamp: string;
 }
@@ -499,15 +509,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function trustedIssuerDids(options: VerifyBundleOptions): Set<string> | null {
+function trustedIssuerDids(options: VerifyBundleOptions): Set<string> {
   if (options.trust_anchor_did !== undefined || options.trust_anchor_dids !== undefined) {
     const pins = new Set<string>();
     if (options.trust_anchor_did !== undefined) pins.add(options.trust_anchor_did);
     for (const did of options.trust_anchor_dids ?? []) pins.add(did);
     return pins;
   }
-  if (options.allow_any_issuer === true) return null;
-
   try {
     const identity = certificationIssuerIdentity();
     const trusted = new Set<string>();
@@ -548,6 +556,7 @@ export async function verifyCertificationBundle(
     lifecycle_state: "INVALID",
     checked: { structure: false, digest: false, merkle: false, signature: false, validity: false },
     issuer_trusted: false,
+    trust_scope: "platform",
     chain_anchor: "skipped",
     timestamp: now.toISOString(),
   };
@@ -633,13 +642,18 @@ export async function verifyCertificationBundle(
 
   // 4. Signature over the canonical bundle without `proof`
   const trustedIssuers = trustedIssuerDids(options);
-  const issuerTrusted = trustedIssuers === null || trustedIssuers.has(bundle.issuer);
+  const issuerTrusted = trustedIssuers.has(bundle.issuer);
   const explicitPins =
     options.trust_anchor_did !== undefined || options.trust_anchor_dids !== undefined;
+  const signatureOnly =
+    options.allow_any_issuer === true && !explicitPins && !issuerTrusted;
   result.issuer_trusted = issuerTrusted;
+  result.trust_scope = explicitPins ? "pinned" : signatureOnly ? "signature_only" : "platform";
   const issuerTrustReason = !issuerTrusted
     ? explicitPins
       ? "issuer does not match the pinned trust anchor"
+      : signatureOnly
+        ? "issuer is not trusted by the platform; signature-only verification does not establish platform trust"
       : "issuer is not trusted by the platform"
     : null;
 

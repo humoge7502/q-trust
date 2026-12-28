@@ -452,6 +452,7 @@ describe("certification bundle verification (fail-closed)", () => {
     });
     expect(pinned.valid).toBe(true);
     expect(pinned.issuer_trusted).toBe(true);
+    expect(pinned.trust_scope).toBe("pinned");
 
     // The signature is still cryptographically valid; the pin is what makes it
     // inadmissible, so `signature` must be false rather than merely reasoned.
@@ -462,6 +463,7 @@ describe("certification bundle verification (fail-closed)", () => {
     expect(substituted.valid).toBe(false);
     expect(substituted.checked.signature).toBe(true);
     expect(substituted.issuer_trusted).toBe(false);
+    expect(substituted.trust_scope).toBe("pinned");
     expect(substituted.reasons.join(" ")).toMatch(/pinned trust anchor/);
   });
 
