@@ -201,6 +201,29 @@ describe("QT-53 — audit chain survives key reordering in JSONB", () => {
     expect(rehydrated.getAuditLogs(org.id).chainVerified).toBe(true);
   });
 
+  it("rejects an unknown hash version instead of treating every version >= 2 as v2", () => {
+    const store = new TenantStore();
+    const org = store.createOrganization("QT53 Unknown Version Corp");
+    store.appendAuditLog({
+      orgId: org.id,
+      actorUserId: null,
+      actorEmail: "owner@qt53.example",
+      action: "project.created",
+      resourceType: "project",
+      resourceId: "proj-v3",
+      metadata: { severity: "info", category: "lifecycle" },
+    });
+    const snapshot = JSON.parse(JSON.stringify(store.exportState())) as {
+      auditLogsByOrg: Record<string, Array<Record<string, unknown>>>;
+    };
+    // Keeping the v2 digest but claiming version 3 must not pass as v2.
+    snapshot.auditLogsByOrg[org.id]![0]!.hashVersion = 3;
+
+    const rehydrated = new TenantStore();
+    rehydrated.importState(snapshot as unknown as TenantStoreSnapshot);
+    expect(rehydrated.getAuditLogs(org.id).chainVerified).toBe(false);
+  });
+
   it("does not lose a __proto__ metadata key from the digest", () => {
     // With a plain `{}` accumulator, `out[key] = ...` for the own key
     // "__proto__" invokes the inherited setter instead of storing data, so the

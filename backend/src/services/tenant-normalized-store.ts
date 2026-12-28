@@ -42,6 +42,16 @@ async function tableExists(client: Queryable, table: string): Promise<boolean> {
   return Boolean(res.rows[0] && res.rows[0].reg);
 }
 
+async function ensureAuditHashVersionColumn(client: Queryable): Promise<void> {
+  if (await columnExists(client, "enterprise_audit_logs", "hash_version")) return;
+  // Upgrade path for deployments that have the normalized schema but have not
+  // yet run migration 005. New v2 entries must not silently lose their digest
+  // version on an older table shape.
+  await client.query(
+    "ALTER TABLE enterprise_audit_logs ADD COLUMN IF NOT EXISTS hash_version INTEGER NOT NULL DEFAULT 1",
+  );
+}
+
 async function setOrgGuc(client: Queryable, orgId: string): Promise<void> {
   await client.query("SELECT set_config('app.current_org_id', $1, true)", [orgId]);
 }
@@ -81,6 +91,7 @@ export async function syncNormalizedState(
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
   const refreshTokensTable = await tableExists(client, "enterprise_refresh_tokens");
+  await ensureAuditHashVersionColumn(client);
 
   // Base tables (no RLS): upsert current owners first so scoped FKs resolve.
   for (const org of state.orgs ?? []) {
@@ -248,8 +259,8 @@ export async function syncNormalizedState(
     for (const log of audits) {
       await client.query(
         "INSERT INTO enterprise_audit_logs (id, org_id, actor_id, actor_email, action, resource_type, " +
-          "resource_id, metadata, previous_hash, entry_hash, created_at) " +
-          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11) ON CONFLICT (id) DO NOTHING",
+          "resource_id, metadata, previous_hash, entry_hash, created_at, hash_version) " +
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12) ON CONFLICT (id) DO NOTHING",
         [
           log.id,
           log.orgId,
@@ -262,6 +273,7 @@ export async function syncNormalizedState(
           log.prevHash,
           log.entryHash,
           log.createdAt,
+          log.hashVersion ?? 1,
         ],
       );
     }
@@ -406,6 +418,11 @@ export async function hydrateNormalizedState(
   const subscriptionsByOrg: TenantStoreSnapshot["subscriptionsByOrg"] = {};
   const refreshTokens: NonNullable<TenantStoreSnapshot["refreshTokens"]> = [];
   const refreshTokensTable = await tableExists(pool, "enterprise_refresh_tokens");
+  const auditLogsHaveHashVersion = await columnExists(
+    pool,
+    "enterprise_audit_logs",
+    "hash_version",
+  );
 
   for (const org of orgs) {
     const client = await pool.connect();
@@ -474,8 +491,11 @@ export async function hydrateNormalizedState(
         });
       }
       const l = await client.query(
-        "SELECT id, org_id, actor_id, actor_email, action, resource_type, resource_id, metadata, previous_hash, entry_hash, created_at " +
-          "FROM enterprise_audit_logs ORDER BY created_at",
+        auditLogsHaveHashVersion
+          ? "SELECT id, org_id, actor_id, actor_email, action, resource_type, resource_id, metadata, previous_hash, entry_hash, created_at, hash_version " +
+              "FROM enterprise_audit_logs ORDER BY created_at"
+          : "SELECT id, org_id, actor_id, actor_email, action, resource_type, resource_id, metadata, previous_hash, entry_hash, created_at " +
+              "FROM enterprise_audit_logs ORDER BY created_at",
       );
       auditLogsByOrg[org.id] = l.rows.map((r) => ({
         id: String(r.id),
@@ -491,7 +511,15 @@ export async function hydrateNormalizedState(
             : {},
         prevHash: String(r.previous_hash),
         entryHash: String(r.entry_hash),
-        createdAt: new Date(String(r.created_at)).toISOString(),
+        // pg parses TIMESTAMPTZ into a Date. String(date) drops milliseconds,
+        // which would change the digest input (createdAt) on hydration.
+        createdAt:
+          r.created_at instanceof Date
+            ? r.created_at.toISOString()
+            : new Date(String(r.created_at)).toISOString(),
+        ...(auditLogsHaveHashVersion
+          ? { hashVersion: Number(r.hash_version ?? 1) }
+          : {}),
       }));
       const s = await client.query(
         "SELECT org_id, plan_id, status, billing_cycle, provider_customer_id, provider_subscription_id, " +

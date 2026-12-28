@@ -193,6 +193,8 @@ describe("F-06 normalized RLS persistence", () => {
     expect(byTable("projects")).toHaveLength(1);
     expect(byTable("crypto_assets")).toHaveLength(1);
     expect(byTable("enterprise_audit_logs")).toHaveLength(1);
+    expect(byTable("enterprise_audit_logs")[0].sql).toContain("hash_version");
+    expect(byTable("enterprise_audit_logs")[0].params[11]).toBe(1);
     expect(byTable("subscriptions")).toHaveLength(1);
     expect(byTable("usage_records")).toHaveLength(1);
     expect(byTable("enterprise_refresh_tokens")).toHaveLength(1);
@@ -293,6 +295,21 @@ describe("F-06 normalized RLS persistence", () => {
             previous_hash: "0".repeat(64),
             entry_hash: "1".repeat(64),
             created_at: now,
+            hash_version: 2,
+          },
+          {
+            id: "l2",
+            org_id: UUID_ORG,
+            actor_id: UUID_USER,
+            actor_email: "owner@alpha.example",
+            action: "member.added",
+            resource_type: "member",
+            resource_id: "m2",
+            metadata: { category: "lifecycle", severity: "info" },
+            previous_hash: "1".repeat(64),
+            entry_hash: "2".repeat(64),
+            created_at: now,
+            hash_version: 1,
           },
         ]);
       }
@@ -358,7 +375,8 @@ describe("F-06 normalized RLS persistence", () => {
     expect(state!.projects[0]).toMatchObject({ id: UUID_PROJECT, repositoryRef: "repo" });
     expect(state!.assets[0]).toMatchObject({ id: "a1", keySize: 2048 });
     expect(state!.apiKeys[0].keyHash).toBe("hmac-digest");
-    expect(state!.auditLogsByOrg[UUID_ORG]).toHaveLength(1);
+    expect(state!.auditLogsByOrg[UUID_ORG]).toHaveLength(2);
+    expect(state!.auditLogsByOrg[UUID_ORG].map((l) => l.hashVersion)).toEqual([2, 1]);
     expect(state!.subscriptionsByOrg[UUID_ORG].planTier).toBe("free");
     expect(state!.usageRecords[0]).toMatchObject({ metric: "scans", quantity: 2 });
     expect(state!.refreshTokens?.[0].tokenHash).toBe("token-hash");
@@ -368,6 +386,55 @@ describe("F-06 normalized RLS persistence", () => {
     expect(guc?.params[0]).toBe(UUID_ORG);
     expect(client.calls.some((c) => c.sql === "BEGIN")).toBe(true);
     expect(client.calls.some((c) => c.sql === "COMMIT")).toBe(true);
+  });
+
+  it("persists legacy rows as hash_version 1 and v2 rows as 2", async () => {
+    const state = sampleState();
+    const baseLog = state.auditLogsByOrg[UUID_ORG][0]!;
+    state.auditLogsByOrg[UUID_ORG] = [
+      { ...baseLog, id: "legacy", hashVersion: undefined },
+      { ...baseLog, id: "v2", entryHash: "2".repeat(64), hashVersion: 2 },
+    ];
+    const client = new RecordingClient((sql) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (sql.includes("information_schema.columns")) return result([{ ok: 1 }]);
+      return undefined;
+    });
+    await expect(syncNormalizedState(client, state)).resolves.toBe(true);
+    const inserts = client.calls.filter((c) =>
+      c.sql.toLowerCase().startsWith("insert into enterprise_audit_logs"),
+    );
+    expect(inserts).toHaveLength(2);
+    expect(inserts[0].sql).toContain("hash_version");
+    expect(inserts[0].params[11]).toBe(1);
+    expect(inserts[1].params[11]).toBe(2);
+  });
+
+  it("adds the hash_version column before writing on an older normalized schema", async () => {
+    const client = new RecordingClient((sql, params) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (
+        sql.includes("information_schema.columns") &&
+        params[0] === "enterprise_audit_logs" &&
+        params[1] === "hash_version"
+      ) {
+        return result([]);
+      }
+      if (sql.includes("information_schema.columns")) return result([{ ok: 1 }]);
+      return undefined;
+    });
+    await expect(syncNormalizedState(client, sampleState())).resolves.toBe(true);
+    const alter = client.calls.find((c) =>
+      /ALTER TABLE enterprise_audit_logs ADD COLUMN IF NOT EXISTS hash_version/i.test(c.sql),
+    );
+    expect(alter).toBeDefined();
+    expect(
+      client.calls.some(
+        (c) =>
+          c.sql.toLowerCase().startsWith("insert into enterprise_audit_logs") &&
+          c.sql.includes("hash_version"),
+      ),
+    ).toBe(true);
   });
 
   it("returns null when normalized tables have no organizations", async () => {

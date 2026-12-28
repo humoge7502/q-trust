@@ -278,6 +278,7 @@ function canonicalizeForHash<T>(value: T): T {
 }
 
 /** Digest algorithm version stamped on newly appended entries. */
+const LEGACY_AUDIT_HASH_VERSION = 1;
 const CURRENT_AUDIT_HASH_VERSION = 2;
 
 /**
@@ -356,7 +357,10 @@ function hashAuditEntryForVersion(
   version: number | undefined,
   entry: Parameters<typeof hashAuditEntry>[0],
 ): string {
-  return (version ?? 1) >= 2 ? hashAuditEntry(entry) : hashAuditEntryV1(entry);
+  const resolved = version ?? LEGACY_AUDIT_HASH_VERSION;
+  if (resolved === LEGACY_AUDIT_HASH_VERSION) return hashAuditEntryV1(entry);
+  if (resolved === CURRENT_AUDIT_HASH_VERSION) return hashAuditEntry(entry);
+  throw new Error(`Unsupported audit hash version: ${String(version)}`);
 }
 
 export interface TenantStoreSnapshot {
@@ -1096,16 +1100,23 @@ export class TenantStore {
       // metadata; re-hashing them under the canonical form would invalidate
       // every stored digest and turn a genuine tamper into indistinguishable
       // noise.
-      const recomputed = hashAuditEntryForVersion(e.hashVersion, {
-        orgId: e.orgId,
-        actorEmail: e.actorEmail,
-        action: e.action,
-        resourceType: e.resourceType,
-        resourceId: e.resourceId,
-        metadata: e.metadata,
-        prevHash: e.prevHash,
-        createdAt: e.createdAt,
-      });
+      let recomputed: string;
+      try {
+        recomputed = hashAuditEntryForVersion(e.hashVersion, {
+          orgId: e.orgId,
+          actorEmail: e.actorEmail,
+          action: e.action,
+          resourceType: e.resourceType,
+          resourceId: e.resourceId,
+          metadata: e.metadata,
+          prevHash: e.prevHash,
+          createdAt: e.createdAt,
+        });
+      } catch {
+        // Unknown digest versions are rejected, never interpreted as v2.
+        chainVerified = false;
+        break;
+      }
       if (recomputed !== e.entryHash) {
         chainVerified = false;
         break;
