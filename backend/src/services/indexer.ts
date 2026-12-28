@@ -24,6 +24,7 @@
  *   - If Postgres is unavailable, the API degrades gracefully to direct RPC
  *     reads (see services/verify.ts).
  */
+import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { parseAbiItem, type AbiEvent, type Address, type Log } from "viem";
 import { CONTRACTS, INDEXER_FROM_BLOCK, isZeroAddress, PG_URL } from "../config.js";
@@ -65,12 +66,30 @@ pool?.on("error", (err) => {
   console.error(`[pg] idle client error, recycled by the pool: ${err.message}`);
 });
 
+/** Transaction-scoped lock serializing idempotent schema DDL across replicas. */
+const INDEXER_SCHEMA_LOCK_KEY = 7_326_011;
+
 export async function initSchema(): Promise<void> {
   if (!pool) return;
   const sql = await import("node:fs/promises").then((fs) =>
     fs.readFile(new URL("../db/schema.sql", import.meta.url), "utf-8"),
   );
-  await pool.query(sql);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    // Concurrent initSchema() calls otherwise deadlock on ALTER TABLE /
+    // CREATE INDEX locks when multiple replicas boot at once.
+    await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+      INDEXER_SCHEMA_LOCK_KEY,
+    ]);
+    await client.query(sql);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 // QT-07: every upsert carries (block_number, log_index) and only applies
@@ -218,47 +237,46 @@ interface EventSpec {
   upsert: string;
 }
 
-async function applyLog(spec: EventSpec, log: Log): Promise<void> {
-  if (!pool) return;
+async function applyLog(spec: EventSpec, log: Log, client: pg.PoolClient): Promise<void> {
   const args = (log as any).args as Record<string, unknown>;
   const row = [log.transactionHash, log.blockNumber?.toString() ?? "0", String(log.logIndex ?? 0)];
 
   switch (spec.key) {
     case "assets":
-      await pool.query(spec.upsert, [
+      await client.query(spec.upsert, [
         args.assetId, args.orgDid, args.cbomHash, args.metadataURI,
         Number(args.timestamp), ...row,
       ]);
       break;
     case "assets.updated":
-      await pool.query(spec.upsert, [
+      await client.query(spec.upsert, [
         args.assetId, args.newCbomHash, args.newMetadataURI, Number(args.timestamp), ...row,
       ]);
       break;
     case "assets.retired":
-      await pool.query(spec.upsert, [args.assetId, Number(args.timestamp), ...row]);
+      await client.query(spec.upsert, [args.assetId, Number(args.timestamp), ...row]);
       break;
     case "attestations":
-      await pool.query(spec.upsert, [
+      await client.query(spec.upsert, [
         args.attestationId, args.vendorDid, args.productId, args.version,
         args.algorithm, args.supported, args.evidenceURI, Number(args.timestamp), ...row,
       ]);
       break;
     case "attestations.revoked":
-      await pool.query(spec.upsert, [args.attestationId, Number(args.timestamp), ...row]);
+      await client.query(spec.upsert, [args.attestationId, Number(args.timestamp), ...row]);
       break;
     case "migrations":
-      await pool.query(spec.upsert, [
+      await client.query(spec.upsert, [
         args.migrationId, args.assetId, args.orgDid, args.fromAlgorithm,
         args.toAlgorithm, args.evidenceHash, args.evidenceURI,
         Number(args.timestamp), ...row,
       ]);
       break;
     case "migrations.verified":
-      await pool.query(spec.upsert, [args.migrationId, ...row]);
+      await client.query(spec.upsert, [args.migrationId, ...row]);
       break;
     case "audits":
-      await pool.query(spec.upsert, [
+      await client.query(spec.upsert, [
         args.auditId, args.orgDid, args.auditorDid, Number(args.result),
         Number(args.assetsReviewed), Number(args.assetsMigrated),
         args.reportHash, args.reportURI, Number(args.timestamp), ...row,
@@ -292,9 +310,13 @@ export async function setCursor(key: string, block: bigint, blockHash = ""): Pro
 const REORG_CHECK_DEPTH = Number(process.env.QTRUST_INDEXER_REORG_DEPTH ?? 12);
 
 /** Record a processed block number + hash so forks can be detected later. */
-async function recordProcessedBlock(blockNumber: bigint, blockHash: string): Promise<void> {
-  if (!pool || !blockNumber || !blockHash) return;
-  await pool.query(
+async function recordProcessedBlock(
+  blockNumber: bigint,
+  blockHash: string,
+  client: pg.PoolClient,
+): Promise<void> {
+  if (!blockNumber || !blockHash) return;
+  await client.query(
     `INSERT INTO processed_blocks (block_number, block_hash) VALUES ($1,$2)
      ON CONFLICT (block_number) DO UPDATE SET block_hash=EXCLUDED.block_hash`,
     [blockNumber.toString(), blockHash],
@@ -326,13 +348,10 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
       console.warn(
         `Indexer: reorg detected at block ${storedNumber} (stored ${row.block_hash}, canonical ${canonical.hash}) — rewinding ${spec.key}`,
       );
-      // B-5 remediation: pool.query("BEGIN") does NOT pin a connection — each
-      // statement may land on a different pooled connection and autocommit,
-      // leaving a partially-purged read model. Pin one client for the whole
-      // transaction instead.
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
+      // QT-58: run the purge under the leader lease fence. The lease row lock
+      // serializes a takeover against this transaction, and the epoch check
+      // rejects a stale leader before it can delete canonical rows.
+      await withLeaderLease(async (client) => {
         await client.query("DELETE FROM assets WHERE block_number >= $1", [storedNumber]);
         await client.query("DELETE FROM attestations WHERE block_number >= $1", [storedNumber]);
         await client.query("DELETE FROM migrations WHERE block_number >= $1", [storedNumber]);
@@ -349,16 +368,8 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
             [s.key, storedNumber.toString()],
           );
         }
-        await client.query("COMMIT");
-      } catch (err) {
-        await client.query("ROLLBACK").catch(() => {});
-        throw err;
-      } finally {
-        client.release();
-      }
-      for (const s of EVENTS as unknown as EventSpec[]) {
-        await setCursor(s.key, storedNumber);
-      }
+      });
+      lastCursorBlock = storedNumber;
       return storedNumber;
     }
   }
@@ -381,38 +392,227 @@ export function sortLogsByChainOrder<T extends { blockNumber?: bigint | null; lo
   });
 }
 
-/** Distinct advisory-lock key (evidence chain uses 7_326_001/2, scan history 7_326_003). */
-const INDEXER_LOCK_KEY = 7_326_010;
+const INDEXER_LEASE_NAME = "primary";
 
-let leaderClient: pg.PoolClient | null = null;
+function boundedMsEnv(name: string, fallback: number, min: number, max: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0
+    ? Math.min(max, Math.max(min, Math.floor(raw)))
+    : fallback;
+}
+
+const INDEXER_LEASE_TTL_MS = boundedMsEnv(
+  "QTRUST_INDEXER_LEASE_TTL_MS",
+  15_000,
+  500,
+  300_000,
+);
+const INDEXER_HEARTBEAT_MS = boundedMsEnv(
+  "QTRUST_INDEXER_HEARTBEAT_MS",
+  Math.max(100, Math.floor(INDEXER_LEASE_TTL_MS / 3)),
+  50,
+  100_000,
+);
+const INDEXER_FOLLOWER_RETRY_MS = boundedMsEnv(
+  "QTRUST_INDEXER_FOLLOWER_RETRY_MS",
+  2_000,
+  25,
+  60_000,
+);
+
+let leaseToken: string | null = null;
+let leaseEpoch: bigint | null = null;
+let leaseExpiresAt = 0;
+let heartbeatTimer: NodeJS.Timeout | null = null;
+let wakeLeadershipLoop: (() => void) | null = null;
 let leaderHeld = false;
 let indexerGeneration = 0;
 let lastCursorBlock: bigint | null = null;
 let lastLagBlocks: number | null = null;
 
-async function acquireLeader(): Promise<boolean> {
-  if (!pool) return false;
-  leaderClient = await pool.connect();
-  const res = await leaderClient.query("SELECT pg_try_advisory_lock($1) AS locked", [INDEXER_LOCK_KEY]);
-  leaderHeld = res.rows[0]?.locked === true;
-  if (!leaderHeld) {
-    leaderClient.release();
-    leaderClient = null;
+class LostIndexerLeaseError extends Error {
+  constructor(message = "Indexer leader lease is no longer held") {
+    super(message);
+    this.name = "LostIndexerLeaseError";
   }
-  return leaderHeld;
+}
+
+function waitForNextTick(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (wakeLeadershipLoop === finish) wakeLeadershipLoop = null;
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    timer.unref?.();
+    wakeLeadershipLoop = finish;
+  });
+}
+
+function clearHeartbeat(): void {
+  if (heartbeatTimer) {
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
+async function releaseLease(token: string, epoch: bigint): Promise<void> {
+  if (!pool) return;
+  try {
+    await pool.query(
+      "UPDATE indexer_leader_lease SET expires_at=now(), updated_at=now() " +
+        "WHERE lease_name=$1 AND holder_id=$2 AND lease_epoch=$3",
+      [INDEXER_LEASE_NAME, token, epoch.toString()],
+    );
+  } catch {
+    // best-effort: the lease expires on its own if this connection is gone
+  }
+}
+
+function demoteLeader(reason: string): void {
+  if (!leaderHeld) return;
+  const token = leaseToken;
+  const epoch = leaseEpoch;
+  leaderHeld = false;
+  leaseToken = null;
+  leaseEpoch = null;
+  leaseExpiresAt = 0;
+  clearHeartbeat();
+  wakeLeadershipLoop?.();
+  console.warn(`Indexer: lost leadership (${reason}) — retrying as follower`);
+  if (token && epoch !== null) void releaseLease(token, epoch);
+}
+
+function scheduleHeartbeat(gen: number, token: string, epoch: bigint): void {
+  clearHeartbeat();
+  const tick = () => {
+    void (async () => {
+      if (
+        !pool ||
+        !started ||
+        gen !== indexerGeneration ||
+        !leaderHeld ||
+        leaseToken !== token
+      ) {
+        return;
+      }
+      try {
+        const res = await pool.query(
+          "UPDATE indexer_leader_lease SET expires_at=now() + ($4::bigint * interval '1 millisecond'), " +
+            "updated_at=now() WHERE lease_name=$1 AND holder_id=$2 AND lease_epoch=$3 " +
+            "AND expires_at > now() RETURNING lease_epoch",
+          [INDEXER_LEASE_NAME, token, epoch.toString(), INDEXER_LEASE_TTL_MS],
+        );
+        if (!res.rowCount) {
+          demoteLeader("lease expired or was taken over");
+          return;
+        }
+        leaseExpiresAt = Date.now() + INDEXER_LEASE_TTL_MS;
+      } catch (err) {
+        if (Date.now() >= leaseExpiresAt) {
+          demoteLeader("heartbeat failed beyond lease expiry");
+          return;
+        }
+        console.warn("Indexer: leader lease heartbeat failed (will retry):", err);
+      }
+      if (started && gen === indexerGeneration && leaderHeld && leaseToken === token) {
+        heartbeatTimer = setTimeout(tick, INDEXER_HEARTBEAT_MS);
+        heartbeatTimer.unref?.();
+      }
+    })();
+  };
+  heartbeatTimer = setTimeout(tick, INDEXER_HEARTBEAT_MS);
+  heartbeatTimer.unref?.();
+}
+
+async function acquireLeader(gen: number): Promise<boolean> {
+  if (!pool || !started || gen !== indexerGeneration) return false;
+  const token = randomUUID();
+  const res = await pool.query(
+    "INSERT INTO indexer_leader_lease (lease_name, holder_id, lease_epoch, expires_at, updated_at) " +
+      "VALUES ($1, $2, 1, now() + ($3::bigint * interval '1 millisecond'), now()) " +
+      "ON CONFLICT (lease_name) DO UPDATE SET " +
+      "holder_id=EXCLUDED.holder_id, lease_epoch=indexer_leader_lease.lease_epoch + 1, " +
+      "expires_at=EXCLUDED.expires_at, updated_at=now() " +
+      "WHERE indexer_leader_lease.expires_at <= now() " +
+      "RETURNING lease_epoch",
+    [INDEXER_LEASE_NAME, token, INDEXER_LEASE_TTL_MS],
+  );
+  if (!res.rowCount) return false;
+  const epoch = BigInt(res.rows[0]?.lease_epoch ?? 1);
+  if (!started || gen !== indexerGeneration) {
+    await releaseLease(token, epoch);
+    return false;
+  }
+  leaseToken = token;
+  leaseEpoch = epoch;
+  leaseExpiresAt = Date.now() + INDEXER_LEASE_TTL_MS;
+  leaderHeld = true;
+  scheduleHeartbeat(gen, token, epoch);
+  return true;
 }
 
 async function releaseLeader(): Promise<void> {
-  if (!leaderClient) return;
-  const client = leaderClient;
-  leaderClient = null;
+  const token = leaseToken;
+  const epoch = leaseEpoch;
   leaderHeld = false;
-  try {
-    await client.query("SELECT pg_advisory_unlock($1)", [INDEXER_LOCK_KEY]);
-  } catch {
-    // best-effort: session end releases the lock anyway
+  leaseToken = null;
+  leaseEpoch = null;
+  leaseExpiresAt = 0;
+  clearHeartbeat();
+  if (token && epoch !== null) await releaseLease(token, epoch);
+}
+
+/**
+ * QT-58 fencing: every read-model write transaction locks the lease row and
+ * verifies this instance still owns the current epoch and it has not expired.
+ * A paused/stale leader therefore cannot write after a follower takes over.
+ */
+async function withLeaderLease<T>(
+  work: (client: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  const activePool = pool;
+  const token = leaseToken;
+  const epoch = leaseEpoch;
+  if (!activePool || !leaderHeld || !token || epoch === null) {
+    throw new LostIndexerLeaseError();
   }
-  client.release();
+  const client = await activePool.connect();
+  try {
+    await client.query("BEGIN");
+    const held = await client.query(
+      "SELECT lease_epoch FROM indexer_leader_lease WHERE lease_name=$1 " +
+        "AND holder_id=$2 AND lease_epoch=$3 AND expires_at > now() FOR UPDATE",
+      [INDEXER_LEASE_NAME, token, epoch.toString()],
+    );
+    if (!held.rowCount) throw new LostIndexerLeaseError("lease expired before write");
+    const result = await work(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // preserve the original failure
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** Cluster readiness: true when any replica currently owns an unexpired lease. */
+export async function checkIndexerLeaseAlive(): Promise<boolean> {
+  if (!pool) return false;
+  const res = await pool.query(
+    "SELECT 1 FROM indexer_leader_lease WHERE lease_name=$1 AND expires_at > now()",
+    [INDEXER_LEASE_NAME],
+  );
+  return Boolean(res.rowCount);
 }
 
 /**
@@ -431,11 +631,16 @@ async function getUnifiedCursor(): Promise<{ cursor: bigint; hasStored: boolean 
   return { cursor: BigInt(res.rows[0]?.min_block ?? 0), hasStored: true };
 }
 
-async function setAllCursors(block: bigint): Promise<void> {
+async function setAllCursors(block: bigint, client?: pg.PoolClient): Promise<void> {
+  const db = client ?? pool;
+  if (!db) return;
   for (const s of EVENTS as unknown as EventSpec[]) {
-    await setCursor(s.key, block);
+    await db.query(
+      `INSERT INTO indexer_state (key, block, block_hash, updated_at) VALUES ($1,$2,'',now())
+       ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash, updated_at=now()`,
+      [s.key, block.toString()],
+    );
   }
-  lastCursorBlock = block;
 }
 
 /** Minimum interval between reorg checks in the poll loop (ms). */
@@ -447,12 +652,97 @@ async function pruneProcessedBlocks(head: bigint): Promise<void> {
   if (!pool) return;
   const keepFrom = head > BigInt(REORG_CHECK_DEPTH + 1000) ? head - BigInt(REORG_CHECK_DEPTH + 1000) : 0n;
   if (keepFrom === 0n) return;
-  await pool.query("DELETE FROM processed_blocks WHERE block_number < $1", [keepFrom.toString()]);
+  await withLeaderLease(async (client) => {
+    await client.query("DELETE FROM processed_blocks WHERE block_number < $1", [keepFrom.toString()]);
+  });
 }
 
 interface SpecLog {
   spec: EventSpec;
   log: Log;
+}
+
+function dispatchIndexerWebhook(spec: EventSpec, log: Log): void {
+  if (!log.blockNumber) return;
+  const logArgs = (log as unknown as { args?: Record<string, unknown> }).args ?? {};
+  const orgDid =
+    (logArgs.orgDid as string | undefined) ??
+    (logArgs.vendorDid as string | undefined) ??
+    "";
+  if (!orgDid) return;
+  const eventId = `${log.transactionHash}:${log.logIndex ?? 0}`;
+  const payload = {
+    event: spec.key,
+    eventId,
+    blockNumber: Number(log.blockNumber),
+    txHash: log.transactionHash,
+    // QT-54: viem decodes uint256 values as bigint. Normalize them
+    // at the indexing boundary so webhook JSON is lossless and the
+    // stable event id can be computed without throwing.
+    args: normalizeWebhookValue(logArgs) as Record<string, unknown>,
+  };
+  void import("./webhook.js")
+    .then((m) => m.fanOut(orgDid, spec.key, payload))
+    .catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : "unknown error";
+      console.error(
+        `Indexer webhook dispatch failed for ${spec.key} (${eventId}) at block ${log.blockNumber}: ${message}`,
+      );
+    });
+}
+
+async function applyOrderedChunk(
+  ordered: SpecLog[],
+  startCursor: bigint,
+  chunkEnd: bigint,
+  gen: number,
+): Promise<{ failed: boolean; cursor: bigint; applied: SpecLog[] }> {
+  const result = await withLeaderLease(async (client) => {
+    let lastGoodBlock: bigint | null = null;
+    let failed = false;
+    const applied: SpecLog[] = [];
+    for (const entry of ordered) {
+      if (gen !== indexerGeneration || !started || !leaderHeld) {
+        throw new LostIndexerLeaseError();
+      }
+      await client.query("SAVEPOINT qt_indexer_log");
+      try {
+        await applyLog(entry.spec, entry.log, client);
+        if (entry.log.blockNumber && entry.log.blockHash) {
+          await recordProcessedBlock(entry.log.blockNumber, entry.log.blockHash, client);
+        }
+        await client.query("RELEASE SAVEPOINT qt_indexer_log");
+        lastGoodBlock = entry.log.blockNumber ?? lastGoodBlock;
+        applied.push(entry);
+      } catch (err) {
+        await client.query("ROLLBACK TO SAVEPOINT qt_indexer_log");
+        await client.query("RELEASE SAVEPOINT qt_indexer_log");
+        console.error(
+          "Indexer applyLog failed for",
+          entry.spec.key,
+          "at block",
+          entry.log.blockNumber,
+          ":",
+          err,
+        );
+        failed = true;
+        break;
+      }
+    }
+    let nextCursor: bigint;
+    if (failed) {
+      nextCursor = lastGoodBlock ?? startCursor;
+      if (nextCursor !== startCursor) await setAllCursors(nextCursor, client);
+    } else {
+      nextCursor = chunkEnd + 1n;
+      await setAllCursors(nextCursor, client);
+    }
+    return { failed, cursor: nextCursor, applied };
+  });
+  // Fan-out is fire-and-forget and only after the read-model transaction
+  // committed, so a rolled-back write cannot emit a webhook.
+  for (const entry of result.applied) dispatchIndexerWebhook(entry.spec, entry.log);
+  return result;
 }
 
 async function fetchSpecLogs(spec: EventSpec, fromBlock: bigint, toBlock: bigint): Promise<Log[]> {
@@ -476,7 +766,7 @@ async function fetchSpecLogs(spec: EventSpec, fromBlock: bigint, toBlock: bigint
  * upserts are idempotent), so a failed log is never skipped past.
  */
 async function runPollIteration(gen: number): Promise<void> {
-  if (!pool) return;
+  if (!pool || !leaderHeld) return;
   const firstSpec = EVENTS[0] as unknown as EventSpec;
 
   let head: bigint;
@@ -486,6 +776,7 @@ async function runPollIteration(gen: number): Promise<void> {
     console.warn("Indexer: chain head read failed:", err);
     return;
   }
+  if (gen !== indexerGeneration || !started || !leaderHeld) return;
 
   const now = Date.now();
   if (now - lastReorgCheckAt >= REORG_CHECK_INTERVAL_MS) {
@@ -494,6 +785,7 @@ async function runPollIteration(gen: number): Promise<void> {
       await detectAndHandleReorg(firstSpec);
       await pruneProcessedBlocks(head);
     } catch (err) {
+      if (err instanceof LostIndexerLeaseError) throw err;
       console.warn("Indexer: reorg check failed:", err);
     }
   }
@@ -502,13 +794,13 @@ async function runPollIteration(gen: number): Promise<void> {
   lastCursorBlock = cursor;
   const CHUNK = 2000n;
 
-  while (cursor <= head && gen === indexerGeneration && started) {
+  while (cursor <= head && gen === indexerGeneration && started && leaderHeld) {
     const chunkEnd = cursor + CHUNK - 1n > head ? head : cursor + CHUNK - 1n;
     const merged: SpecLog[] = [];
     for (const spec of EVENTS as unknown as EventSpec[]) {
       const logs = await fetchSpecLogs(spec, cursor, chunkEnd);
       for (const log of logs) merged.push({ spec, log });
-      if (gen !== indexerGeneration || !started) return;
+      if (gen !== indexerGeneration || !started || !leaderHeld) return;
     }
     const ordered = sortLogsByChainOrder(merged.map((m) => m.log)).map((log) => {
       // find() is O(n) per log — fine for chunk sizes, and keeps the sort a
@@ -517,63 +809,16 @@ async function runPollIteration(gen: number): Promise<void> {
       return merged.find((m) => m.log === log) as SpecLog;
     });
 
-    let lastGoodBlock: bigint | null = null;
-    let failed = false;
-    for (const { spec, log } of ordered) {
-      if (gen !== indexerGeneration || !started) return;
-      try {
-        await applyLog(spec, log);
-        if (log.blockNumber && log.blockHash) {
-          await recordProcessedBlock(log.blockNumber, log.blockHash);
-        }
-        lastGoodBlock = log.blockNumber ?? lastGoodBlock;
-        // Webhook fan-out is fire-and-forget: delivery latency must never
-        // stall indexing (QT-09). The stable eventId lets receivers dedupe.
-        if (log.blockNumber) {
-          const logArgs = (log as unknown as { args?: Record<string, unknown> }).args ?? {};
-          const orgDid =
-            (logArgs.orgDid as string | undefined) ??
-            (logArgs.vendorDid as string | undefined) ??
-            "";
-          if (orgDid) {
-            const eventId = `${log.transactionHash}:${log.logIndex ?? 0}`;
-            const payload = {
-              event: spec.key,
-              eventId,
-              blockNumber: Number(log.blockNumber),
-              txHash: log.transactionHash,
-              // QT-54: viem decodes uint256 values as bigint. Normalize them
-              // at the indexing boundary so webhook JSON is lossless and the
-              // stable event id can be computed without throwing.
-              args: normalizeWebhookValue(logArgs) as Record<string, unknown>,
-            };
-            void import("./webhook.js")
-              .then((m) => m.fanOut(orgDid, spec.key, payload))
-              .catch((err: unknown) => {
-                const message = err instanceof Error ? err.message : "unknown error";
-                console.error(
-                  `Indexer webhook dispatch failed for ${spec.key} (${eventId}) at block ${log.blockNumber}: ${message}`,
-                );
-              });
-          }
-        }
-      } catch (err) {
-        console.error("Indexer applyLog failed for", spec.key, "at block", log.blockNumber, ":", err);
-        failed = true;
-        break;
-      }
-    }
-
-    if (failed) {
-      const advanceTo = lastGoodBlock ?? cursor;
-      if (advanceTo !== cursor) await setAllCursors(advanceTo);
+    const outcome = await applyOrderedChunk(ordered, cursor, chunkEnd, gen);
+    lastCursorBlock = outcome.cursor;
+    if (outcome.failed) {
+      const advanceTo = outcome.cursor;
       lastLagBlocks = Number(head - advanceTo > 0n ? head - advanceTo : 0n);
       setIndexerLag(lastLagBlocks);
       return;
     }
 
-    cursor = chunkEnd + 1n;
-    await setAllCursors(cursor);
+    cursor = outcome.cursor;
     lastLagBlocks = cursor > head ? 0 : Number(head - cursor);
     setIndexerLag(lastLagBlocks);
   }
@@ -590,14 +835,38 @@ function pollIntervalMs(): number {
   return Number.isFinite(raw) && raw >= 250 ? Math.floor(raw) : 4000;
 }
 
-async function indexerLoop(gen: number): Promise<void> {
-  while (started && gen === indexerGeneration && leaderHeld) {
+async function indexerLoop(gen: number, waitBeforeFirstPoll = false): Promise<void> {
+  let waitBefore = waitBeforeFirstPoll;
+  while (started && gen === indexerGeneration) {
+    if (waitBefore) {
+      await waitForNextTick(leaderHeld ? pollIntervalMs() : INDEXER_FOLLOWER_RETRY_MS);
+      waitBefore = false;
+      continue;
+    }
+    if (!leaderHeld) {
+      try {
+        if (await acquireLeader(gen)) {
+          console.log("Indexer: acquired leader lease");
+        } else {
+          await waitForNextTick(INDEXER_FOLLOWER_RETRY_MS);
+          continue;
+        }
+      } catch (err) {
+        console.warn("Indexer: leader lease acquisition failed (will retry):", err);
+        await waitForNextTick(INDEXER_FOLLOWER_RETRY_MS);
+        continue;
+      }
+    }
     try {
       await runPollIteration(gen);
     } catch (err) {
+      if (err instanceof LostIndexerLeaseError) {
+        demoteLeader(err.message);
+        continue;
+      }
       console.warn("Indexer poll iteration failed (will retry):", err);
     }
-    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs()));
+    await waitForNextTick(leaderHeld ? pollIntervalMs() : INDEXER_FOLLOWER_RETRY_MS);
   }
 }
 
@@ -607,20 +876,23 @@ export function getIndexerStatus(): {
   leader: boolean;
   cursorBlock: string | null;
   lagBlocks: number | null;
+  leaseEpoch: string | null;
 } {
   return {
     running: started,
     leader: leaderHeld,
     cursorBlock: lastCursorBlock !== null ? lastCursorBlock.toString() : null,
     lagBlocks: lastLagBlocks,
+    leaseEpoch: leaseEpoch !== null ? leaseEpoch.toString() : null,
   };
 }
 
 /** Stop the poll loop and release leader election (graceful shutdown). */
-export function stopIndexer(): void {
+export async function stopIndexer(): Promise<void> {
   started = false;
   indexerGeneration += 1;
-  void releaseLeader();
+  wakeLeadershipLoop?.();
+  await releaseLeader();
 }
 
 /** Start the indexer (idempotent). Call once at server boot. */
@@ -644,16 +916,16 @@ export async function startIndexer(): Promise<void> {
       started = false;
       return;
     }
-    if (!(await acquireLeader())) {
-      console.warn("Indexer: leader lock held by another replica — this instance will not index");
-      started = false;
+    if (!(await acquireLeader(gen))) {
+      console.warn("Indexer: leader lease held by another replica — standing by and retrying");
+      void indexerLoop(gen, true);
       return;
     }
     // Initial catch-up is awaited (parity with the old backfill-before-listen
     // boot), then the poll loop continues in the background.
     await runPollIteration(gen);
     console.log("Indexer started (chain-ordered poll loop, leader-elected)");
-    void indexerLoop(gen);
+    void indexerLoop(gen, true);
   } catch (err) {
     // A transient Postgres/RPC failure must not permanently disable indexing.
     // Release the lock and allow the next supervised retry or explicit

@@ -105,4 +105,45 @@ describe("GET /ready (QT-16)", () => {
       await app.close();
     }
   });
+
+  it("is not ready when contracts require indexing but no leader lease is active", async () => {
+    const app = await readyApp(
+      fakeDeps({
+        indexerRequired: () => true,
+        checkIndexerLease: async () => false,
+        indexerStatus: () => ({ running: true, leader: false, lagBlocks: null }),
+      }),
+    );
+    try {
+      const res = await app.inject({ method: "GET", url: "/ready" });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().checks.indexer).toMatchObject({
+        status: "down",
+        cluster_lease_active: false,
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps a follower ready when another replica owns the indexer lease", async () => {
+    const app = await readyApp(
+      fakeDeps({
+        indexerRequired: () => true,
+        checkIndexerLease: async () => true,
+        indexerStatus: () => ({ running: true, leader: false, lagBlocks: null }),
+      }),
+    );
+    try {
+      const res = await app.inject({ method: "GET", url: "/ready" });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().checks.indexer).toMatchObject({
+        status: "ok",
+        leader_here: false,
+        cluster_lease_active: true,
+      });
+    } finally {
+      await app.close();
+    }
+  });
 });

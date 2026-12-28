@@ -17,6 +17,10 @@ import { fanOut } from "../src/services/webhook.js";
 const hoisted = vi.hoisted(() => ({
   calls: [] as { sql: string; params: unknown[] }[],
   lockGranted: true,
+  leaseHeld: false,
+  leaseLost: false,
+  leaseEpoch: 0,
+  leaseHolder: "",
   cursor: "100",
   cursorStored: true,
   failOnBlock: -1,
@@ -30,8 +34,43 @@ vi.mock("pg", () => {
     const text = String(sql);
     const recordedParams = (params ?? []) as unknown[];
     hoisted.calls.push({ sql: text, params: recordedParams });
-    if (text.includes("pg_try_advisory_lock")) {
-      return { rows: [{ locked: hoisted.lockGranted }], rowCount: 1 };
+    if (text.includes("INSERT INTO indexer_leader_lease")) {
+      if (!hoisted.lockGranted || hoisted.leaseLost) return { rows: [], rowCount: 0 };
+      hoisted.lockGranted = false;
+      hoisted.leaseHeld = true;
+      hoisted.leaseEpoch += 1;
+      hoisted.leaseHolder = String(recordedParams[1]);
+      return { rows: [{ lease_epoch: String(hoisted.leaseEpoch) }], rowCount: 1 };
+    }
+    if (text.includes("UPDATE indexer_leader_lease")) {
+      if (text.includes("RETURNING lease_epoch")) {
+        if (
+          !hoisted.leaseHeld ||
+          hoisted.leaseLost ||
+          hoisted.leaseHolder !== String(recordedParams[1])
+        ) {
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [{ lease_epoch: String(hoisted.leaseEpoch) }], rowCount: 1 };
+      }
+      if (
+        hoisted.leaseHeld &&
+        !hoisted.leaseLost &&
+        hoisted.leaseHolder === String(recordedParams[1]) &&
+        String(hoisted.leaseEpoch) === String(recordedParams[2])
+      ) {
+        hoisted.leaseHeld = false;
+        hoisted.lockGranted = true;
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (text.includes("SELECT lease_epoch FROM indexer_leader_lease")) {
+      if (!hoisted.leaseHeld || hoisted.leaseLost) return { rows: [], rowCount: 0 };
+      return { rows: [{ lease_epoch: String(hoisted.leaseEpoch) }], rowCount: 1 };
+    }
+    if (text.includes("SELECT 1 FROM indexer_leader_lease")) {
+      const alive = hoisted.leaseHeld && !hoisted.leaseLost;
+      return { rows: alive ? [{ "?column?": 1 }] : [], rowCount: alive ? 1 : 0 };
     }
     if (text.includes("MIN(block)")) {
       return {
@@ -103,8 +142,13 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     process.env.QTRUST_AUDIT_REGISTRY_ADDRESS = "0x4444444444444444444444444444444444444444";
     process.env.QTRUST_INDEXER_FROM_BLOCK = "100";
     process.env.QTRUST_INDEXER_POLL_MS = "1000";
+    process.env.QTRUST_INDEXER_FOLLOWER_RETRY_MS = "60000";
     hoisted.calls.length = 0;
     hoisted.lockGranted = true;
+    hoisted.leaseHeld = false;
+    hoisted.leaseLost = false;
+    hoisted.leaseEpoch = 0;
+    hoisted.leaseHolder = "";
     hoisted.cursor = "100";
     hoisted.cursorStored = true;
     hoisted.failOnBlock = -1;
@@ -117,10 +161,11 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
 
   afterEach(async () => {
     try {
-      indexer?.stopIndexer();
+      await indexer?.stopIndexer();
     } catch {
       // not started in this test
     }
+    await new Promise((resolve) => setImmediate(resolve));
     process.env = originalEnv;
     vi.resetModules();
   });
@@ -223,11 +268,55 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     expect(idx.getIndexerStatus().lagBlocks).toBe(5);
   });
 
-  it("does not index when another replica holds the leader lock", async () => {
+  it("does not index while another replica holds the leader lease", async () => {
     hoisted.lockGranted = false;
     const idx = await start();
     expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO attestations"))).toBe(false);
-    expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+    expect(idx.getIndexerStatus()).toMatchObject({ running: true, leader: false });
+  });
+
+  it("retries as a follower and takes over when the leader lease becomes free", async () => {
+    hoisted.lockGranted = false;
+    process.env.QTRUST_INDEXER_FOLLOWER_RETRY_MS = "20";
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    const idx = await start();
+    expect(idx.getIndexerStatus()).toMatchObject({ running: true, leader: false });
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_state"))).toBe(false);
+
+    hoisted.lockGranted = true;
+    await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(true), {
+      timeout: 1500,
+      interval: 10,
+    });
+    expect(
+      hoisted.calls.some(
+        (c) => c.sql.includes("INSERT INTO indexer_state") && String(c.params[1]) === "106",
+      ),
+    ).toBe(true);
+  });
+
+  it("demotes a leader whose lease heartbeat is lost and reacquires it", async () => {
+    process.env.QTRUST_INDEXER_HEARTBEAT_MS = "20";
+    process.env.QTRUST_INDEXER_LEASE_TTL_MS = "1000";
+    process.env.QTRUST_INDEXER_FOLLOWER_RETRY_MS = "20";
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    const idx = await start();
+    expect(idx.getIndexerStatus().leader).toBe(true);
+
+    hoisted.leaseLost = true;
+    hoisted.leaseHeld = false;
+    hoisted.lockGranted = false;
+    await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(false), {
+      timeout: 1500,
+      interval: 10,
+    });
+
+    hoisted.leaseLost = false;
+    hoisted.lockGranted = true;
+    await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(true), {
+      timeout: 1500,
+      interval: 10,
+    });
   });
 
   it("is idempotent, and a transient startup failure permits retry", async () => {
@@ -243,7 +332,7 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     const callsAfterSecond = hoisted.calls.filter((c) => c.sql.includes("INSERT INTO indexer_state")).length;
     expect(callsAfterSecond).toBe(callsAfterStart);
 
-    idx.stopIndexer();
+    await idx.stopIndexer();
     expect(idx.getIndexerStatus().running).toBe(false);
   });
 
