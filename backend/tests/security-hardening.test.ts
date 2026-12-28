@@ -202,6 +202,8 @@ describe("Security hardening — billing plan activation & trusted keys", () => 
       QTRUST_JWT_SECRET: "j".repeat(40),
       QTRUST_KMS_MASTER_KEY: "a".repeat(64),
       QTRUST_BILLING_WEBHOOK_SECRET: "b".repeat(32),
+      QTRUST_TENANT_KEY_PEPPER: "t".repeat(32),
+      QTRUST_SCAN_TARGET_PEPPER: "s".repeat(32),
     } as NodeJS.ProcessEnv);
     expect(ok).toEqual([]);
   });

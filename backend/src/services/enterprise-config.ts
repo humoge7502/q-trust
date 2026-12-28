@@ -17,6 +17,7 @@ export const LOCAL_DEV_ENV = "QTRUST_LOCAL_DEV";
 export const DEV_JWT_SECRET = "qtrust-enterprise-dev-jwt-secret-change-in-prod-v1";
 export const DEV_BILLING_WEBHOOK_SECRET = "qtrust-dev-billing-webhook-secret";
 export const DEV_TENANT_KEY_PEPPER = "qtrust-tenant-key-pepper-dev-only";
+export const DEV_SCAN_TARGET_PEPPER = "qtrust-scan-target-pepper-dev-only";
 export const DEV_KMS_MASTER_KEY = createHash("sha256")
   .update("qtrust-enterprise-kms-dev-v1")
   .digest("hex");
@@ -68,9 +69,21 @@ export function enterpriseConfigIssues(env: NodeJS.ProcessEnv = process.env): st
     issues.push("QTRUST_BILLING_WEBHOOK_SECRET must not use the known development placeholder");
   }
 
-  const pepper = env.QTRUST_TENANT_KEY_PEPPER?.trim() ?? "";
-  if (pepper === DEV_TENANT_KEY_PEPPER) {
+  const tenantPepper = env.QTRUST_TENANT_KEY_PEPPER?.trim() ?? "";
+  if (tenantPepper.length < 16) {
+    issues.push(
+      `QTRUST_TENANT_KEY_PEPPER must be set to at least 16 characters outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+    );
+  } else if (tenantPepper === DEV_TENANT_KEY_PEPPER) {
     issues.push("QTRUST_TENANT_KEY_PEPPER must not use the known development placeholder");
+  }
+  const scanPepper = env.QTRUST_SCAN_TARGET_PEPPER?.trim() ?? "";
+  if (scanPepper.length < 16) {
+    issues.push(
+      `QTRUST_SCAN_TARGET_PEPPER must be set to at least 16 characters outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+    );
+  } else if (scanPepper === DEV_SCAN_TARGET_PEPPER) {
+    issues.push("QTRUST_SCAN_TARGET_PEPPER must not use the known development placeholder");
   }
 
   return issues;

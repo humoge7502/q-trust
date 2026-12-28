@@ -15,6 +15,11 @@
 import { createHmac } from "node:crypto";
 import pg from "pg";
 import { PG_URL } from "../config.js";
+import {
+  DEV_SCAN_TARGET_PEPPER,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 const { Pool } = pg;
 
@@ -26,11 +31,22 @@ const { Pool } = pg;
  * restart of the module.
  */
 function scanTargetPepper(): string {
+  const localDev = isExplicitLocalDevelopment();
   const dedicated = process.env.QTRUST_SCAN_TARGET_PEPPER?.trim();
-  if (dedicated && dedicated.length >= 16) return dedicated;
-  const jwt = process.env.QTRUST_JWT_SECRET?.trim();
-  if (jwt && jwt.length >= 16) return jwt;
-  return "qtrust-scan-target-pepper-dev-only";
+  if (dedicated && dedicated.length >= 16) {
+    if (!localDev && dedicated === DEV_SCAN_TARGET_PEPPER) {
+      throw new Error("QTRUST_SCAN_TARGET_PEPPER must not use the known development placeholder");
+    }
+    return dedicated;
+  }
+  if (localDev) {
+    const jwt = process.env.QTRUST_JWT_SECRET?.trim();
+    if (jwt && jwt.length >= 16) return jwt;
+    return DEV_SCAN_TARGET_PEPPER;
+  }
+  throw new Error(
+    `QTRUST_SCAN_TARGET_PEPPER (>= 16 chars) must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+  );
 }
 
 /**

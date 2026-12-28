@@ -66,8 +66,10 @@ Additional production settings to pin explicitly:
 - Email verification delivery (CTO-J, optional): `QTRUST_EMAIL_WEBHOOK_URL`
   (+ optional `QTRUST_EMAIL_WEBHOOK_TOKEN`); absent → `delivered: false`,
   `providerConfigured: false` (no fake success)
-- `QTRUST_TENANT_KEY_PEPPER` (>=16 chars) — HMAC pepper for `qt_ent_` tenant
-  API-key digests; falls back to `QTRUST_JWT_SECRET`
+- `QTRUST_TENANT_KEY_PEPPER` and `QTRUST_SCAN_TARGET_PEPPER` (both >=16 chars)
+  — separate purpose-scoped HMAC peppers required outside explicit local
+  development (staging/production). Known development placeholders are rejected
+  outside `QTRUST_LOCAL_DEV=1`; local dev may use the deterministic fallback.
 
 `.env.example` documents secret tiers and placeholders; it contains no real
 secrets. `.gitignore` excludes `.env`, local caches, and build output.

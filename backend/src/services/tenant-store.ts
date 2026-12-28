@@ -7,7 +7,6 @@ import {
   syncNormalizedState,
 } from "./tenant-normalized-store.js";
 import {
-  DEV_JWT_SECRET,
   DEV_TENANT_KEY_PEPPER,
   LOCAL_DEV_ENV,
   isExplicitLocalDevelopment,
@@ -244,16 +243,13 @@ function tenantKeyPepper(): string {
     }
     return p;
   }
-  const jwt = process.env.QTRUST_JWT_SECRET?.trim();
-  if (jwt && jwt.length >= 16) {
-    if (!localDev && jwt === DEV_JWT_SECRET) {
-      throw new Error("QTRUST_JWT_SECRET must not use the known development placeholder");
-    }
-    return jwt;
+  if (localDev) {
+    const jwt = process.env.QTRUST_JWT_SECRET?.trim();
+    if (jwt && jwt.length >= 16) return jwt;
+    return DEV_TENANT_KEY_PEPPER;
   }
-  if (localDev) return DEV_TENANT_KEY_PEPPER;
   throw new Error(
-    `QTRUST_TENANT_KEY_PEPPER (>= 16 chars) or QTRUST_JWT_SECRET must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+    `QTRUST_TENANT_KEY_PEPPER (>= 16 chars) must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
   );
 }
 
