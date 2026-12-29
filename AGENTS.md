@@ -35,7 +35,7 @@ Independent Verification → Revocation/Supersession → Updated Trust Passport`
 ## Build & test commands
 
 ```bash
-# Backend (857 passed, 2 skipped expected)
+# Backend (861 passed, 7 skipped expected; set QTRUST_TEST_PG_URL for 5 PostgreSQL KMS tests)
 npm --prefix backend test
 # Frontend (348 passed expected)
 npm --prefix frontend test
