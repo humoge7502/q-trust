@@ -35,3 +35,5 @@ jobs:
         run: python -m unittest discover -s tests -p test_component_boundaries.py
       - name: Check component entry points and integration paths
         run: python scripts/check_component_boundaries.py
+      - name: Test Dependabot manifest coverage
+        run: python -m unittest discover -s tests -p test_dependabot_coverage.py
