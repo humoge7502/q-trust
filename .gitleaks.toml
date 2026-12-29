@@ -69,4 +69,8 @@ regexes = [
   # names the in-process QTRUST_API_KEYS fixture only, never a real credential.
   # Allowlist the exact value rather than the whole test file.
   '''qt104-operator-key''',
+  # QT-48 synthetic test pepper from earlier branch commit f7d5972 line 454:
+  # a throwaway value used only to exercise tenant API-key digest indexing.
+  # Match the exact value so real secrets in the test file remain detectable.
+  '''qt48-test-pepper-0123456789''',
 ]
