@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const { checkOpenApiDrift, mergeOpenApi } = await import("../scripts/openapi-merge.mjs");
+const { checkOpenApiDrift, checkRequestSchemaContract, mergeOpenApi } = await import(
+  "../scripts/openapi-merge.mjs"
+);
 
 const HEALTH_PATH = [
   "  /health:",
@@ -114,5 +116,154 @@ describe("QT-93 OpenAPI drift gate", () => {
     expect(ids).toHaveLength(2);
     expect(ids.every(Boolean)).toBe(true);
     expect(new Set(ids).size).toBe(2);
+  });
+});
+
+const SCHEMA_DOC = [
+  "openapi: 3.0.3",
+  "info:",
+  "  title: Fixture API",
+  '  version: "1.0.0"',
+  "paths:",
+  "  /v1/items:",
+  "    post:",
+  "      operationId: createItem",
+  "      requestBody:",
+  "        required: true",
+  "        content:",
+  "          application/json:",
+  "            schema:",
+  "              type: object",
+  "              required: [name]",
+  "              properties:",
+  "                name:",
+  "                  type: string",
+  "                count:",
+  "                  type: integer",
+  "      responses:",
+  '        "200":',
+  "          description: ok",
+  "components:",
+  "  schemas:",
+  "    Item:",
+  "      type: object",
+  "      required: [name]",
+  "      properties:",
+  "        name: { type: string }",
+  "        count: { type: integer }",
+  "",
+].join("\n");
+
+const LIVE_ITEM = {
+  paths: {
+    "/v1/items": {
+      post: {
+        operationId: "createItem",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["name"],
+                properties: {
+                  name: { type: "string" },
+                  count: { type: "integer" },
+                },
+              },
+            },
+          },
+        },
+        responses: { "200": { description: "Default Response" } },
+      },
+    },
+  },
+};
+
+describe("QT-93 request-schema contract check", () => {
+  it("passes when the documented request schema matches the live shape", () => {
+    const result = checkRequestSchemaContract(SCHEMA_DOC, LIVE_ITEM, {});
+    expect(result).toEqual({ ok: true, drifts: [], newDrifts: [], staleBaseline: [] });
+  });
+
+  it("fails a changed live request schema (new required property) as new drift", () => {
+    const live = {
+      paths: {
+        "/v1/items": {
+          post: {
+            operationId: "createItem",
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["name", "sku"],
+                    properties: {
+                      name: { type: "string" },
+                      count: { type: "integer" },
+                      sku: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "Default Response" } },
+          },
+        },
+      },
+    };
+    const result = checkRequestSchemaContract(SCHEMA_DOC, live, {});
+    expect(result.ok).toBe(false);
+    expect(result.newDrifts.map((drift: { operation: string }) => drift.operation)).toEqual([
+      "POST /v1/items",
+    ]);
+  });
+
+  it("accepts a pre-existing divergence only when pinned by baseline digest", () => {
+    const live = structuredClone(LIVE_ITEM);
+    live.paths["/v1/items"].post.requestBody.content["application/json"].schema.properties.count.type = "string";
+    const first = checkRequestSchemaContract(SCHEMA_DOC, live, {});
+    expect(first.ok).toBe(false);
+    const digest = first.drifts[0].digest;
+    const pinned = checkRequestSchemaContract(SCHEMA_DOC, live, {
+      "POST /v1/items": digest,
+    });
+    expect(pinned.ok).toBe(true);
+    const stale = checkRequestSchemaContract(SCHEMA_DOC, live, {
+      "POST /v1/items": digest,
+      "POST /v1/gone": "0000000000000000",
+    });
+    expect(stale.ok).toBe(false);
+    expect(stale.staleBaseline).toEqual(["POST /v1/gone"]);
+  });
+
+  it("resolves documented $ref request schemas against components", () => {
+    const refDoc = SCHEMA_DOC.replace(
+      [
+        "            schema:",
+        "              type: object",
+        "              required: [name]",
+        "              properties:",
+        "                name:",
+        "                  type: string",
+        "                count:",
+        "                  type: integer",
+      ].join("\n"),
+      "            schema: { $ref: '#/components/schemas/Item' }",
+    );
+    const result = checkRequestSchemaContract(refDoc, LIVE_ITEM, {});
+    expect(result.ok).toBe(true);
+  });
+
+  it("fails when a live JSON request body is undocumented", () => {
+    const noBodyDoc = document(
+      ["  /v1/items:", "    post:", "      operationId: createItem", "      responses:", '        "200":', "          description: ok"].join(
+        "\n",
+      ),
+    );
+    const result = checkRequestSchemaContract(noBodyDoc, LIVE_ITEM, {});
+    expect(result.ok).toBe(false);
+    expect(result.drifts[0].operation).toBe("POST /v1/items");
   });
 });

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { parse, stringify } from "yaml";
 
 /**
@@ -79,10 +80,11 @@ export function mergeOpenApi(existingYaml, liveSpec) {
 }
 
 /**
- * Strict drift check: every live operation must be documented and every
- * documented operation must still exist in the live route table. Deliberate
- * mismatches must fail; callers decide when the integrated schema is ready to
- * regenerate and gate.
+ * Strict route-table drift check: every live operation must be documented and
+ * every documented operation must still exist in the live route table, with
+ * matching operationIds. This intentionally checks the route table only —
+ * request/response schema drift is covered separately by
+ * `checkRequestSchemaContract` (QT-93 review).
  */
 export function checkOpenApiDrift(existingYaml, liveSpec) {
   const { added, removed } = mergeOpenApi(existingYaml, liveSpec);
@@ -114,5 +116,132 @@ export function checkOpenApiDrift(existingYaml, liveSpec) {
     added,
     removed,
     unexpected,
+  };
+}
+
+/* ── Request-schema contract check (QT-93 review) ───────────────────────── */
+
+function resolveSchemaRef(node, root, seen = new Set()) {
+  if (!node || typeof node !== "object") return node;
+  if (typeof node.$ref === "string") {
+    const match = /^#\/components\/schemas\/(.+)$/.exec(node.$ref);
+    if (match && !seen.has(node.$ref)) {
+      seen.add(node.$ref);
+      return resolveSchemaRef(root.components?.schemas?.[match[1]], root, seen);
+    }
+    return {};
+  }
+  return node;
+}
+
+/**
+ * Structural request-schema shape: type, required list and property names/types
+ * (recursively). Nullable unions collapse to the non-null member so nullable
+ * style differences do not create noise; annotations (description, examples,
+ * patterns) are ignored — the contract is the request's structural shape.
+ */
+function schemaShape(schema, root, depth = 0) {
+  const resolved = resolveSchemaRef(schema, root);
+  if (!resolved || typeof resolved !== "object" || depth > 8) return { t: "unknown" };
+  const union = Array.isArray(resolved.anyOf)
+    ? resolved.anyOf
+    : Array.isArray(resolved.oneOf)
+      ? resolved.oneOf
+      : null;
+  if (union) {
+    const nonNull = union.filter((member) => {
+      const resolvedMember = resolveSchemaRef(member, root);
+      return !(resolvedMember && resolvedMember.type === "null");
+    });
+    if (nonNull.length === 1) return schemaShape(nonNull[0], root, depth + 1);
+    return {
+      t: "union",
+      of: nonNull
+        .map((member) => schemaShape(member, root, depth + 1))
+        .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+    };
+  }
+  const types = Array.isArray(resolved.type)
+    ? [...resolved.type].sort()
+    : resolved.type
+      ? [resolved.type]
+      : resolved.properties
+        ? ["object"]
+        : ["unknown"];
+  const shape = { t: types.join("|") };
+  if (Array.isArray(resolved.required) && resolved.required.length > 0) {
+    shape.req = [...resolved.required].sort();
+  }
+  if (resolved.properties && typeof resolved.properties === "object") {
+    shape.props = {};
+    for (const key of Object.keys(resolved.properties).sort()) {
+      shape.props[key] = schemaShape(resolved.properties[key], root, depth + 1);
+    }
+  }
+  if (resolved.items) shape.items = schemaShape(resolved.items, root, depth + 1);
+  return shape;
+}
+
+function jsonRequestSchema(operation) {
+  return operation?.requestBody?.content?.["application/json"]?.schema ?? null;
+}
+
+function schemaDigest(value) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
+}
+
+/**
+ * Request-schema contract check, separate from the route-table drift check.
+ * For every live operation that declares a JSON request body, compare the
+ * structural request shape (type / required / property names / nested types)
+ * with the documented operation. Pre-existing documented gaps are pinned by
+ * digest in the baseline (`openapi-schema-baseline.json`): the baseline is an
+ * explicit override list that must shrink — a new or changed divergence fails
+ * (`newDrifts`), and a pinned entry that no longer drifts fails as stale.
+ * Response schemas are not compared because Fastify does not emit response
+ * JSON schemas for these routes; the hand-authored document owns those.
+ */
+export function checkRequestSchemaContract(existingYaml, liveSpec, baseline = {}) {
+  const existing = parse(existingYaml) ?? {};
+  const known = baseline && typeof baseline === "object" ? baseline : {};
+  const drifts = [];
+  for (const [path, liveOps] of Object.entries(liveSpec.paths ?? {})) {
+    for (const [method, liveOp] of Object.entries(liveOps ?? {})) {
+      const liveSchema = jsonRequestSchema(liveOp);
+      if (!liveSchema) continue;
+      const operation = `${method.toUpperCase()} ${path}`;
+      const documentedOp = existing.paths?.[path]?.[method];
+      const documentedSchema = jsonRequestSchema(documentedOp);
+      const liveShape = schemaShape(liveSchema, liveSpec);
+      const documentedShape = documentedOp
+        ? documentedSchema
+          ? schemaShape(documentedSchema, existing)
+          : { missing: "documented request body" }
+        : { missing: "documented operation" };
+      if (JSON.stringify(liveShape) !== JSON.stringify(documentedShape)) {
+        drifts.push({
+          operation,
+          digest: schemaDigest({ live: liveShape, documented: documentedShape }),
+          live: liveShape,
+          documented: documentedShape,
+        });
+      }
+    }
+  }
+  const driftByOperation = new Map(drifts.map((drift) => [drift.operation, drift]));
+  const newDrifts = drifts
+    .filter((drift) => known[drift.operation] !== drift.digest)
+    .map(({ operation, digest }) => ({ operation, digest }));
+  const staleBaseline = Object.keys(known)
+    .filter((operation) => {
+      const drift = driftByOperation.get(operation);
+      return !drift || drift.digest !== known[operation];
+    })
+    .sort();
+  return {
+    ok: newDrifts.length === 0 && staleBaseline.length === 0,
+    drifts: drifts.map(({ operation, digest }) => ({ operation, digest })),
+    newDrifts,
+    staleBaseline,
   };
 }

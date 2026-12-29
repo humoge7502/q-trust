@@ -233,11 +233,15 @@ exports the same day; every fix ships with a regression test.
   existing legacy warnings are tracked in `backend/eslint-warnings-baseline.json`
   with a non-growth ratchet (errors are never baselined, and warnings are not
   proof of type safety). `tsconfig.test.json` includes tests in `npm run
-  typecheck`. The strict OpenAPI drift checker rejects missing documented
-  operations, undocumented live operations, and operationId mismatches; it is
+  typecheck`. The strict OpenAPI route-table drift checker rejects missing
+  documented operations, undocumented live operations, and operationId
+  mismatches; a separate request-schema contract check rejects new or changed
+  live request shapes, with pre-existing documented gaps pinned by digest in
+  `backend/openapi-schema-baseline.json` (a ratchet that must shrink). Both are
   fixture-tested in `backend/tests/openapi-drift.test.ts`. `backend/openapi.yaml`
   stays on the pre-integration baseline until #379/#358/#393 land, then run
-  `npm run openapi:generate` and wire `npm run openapi:check` into CI.
+  `npm run openapi:generate`, refresh the baseline with
+  `--update-schema-baseline`, and wire `npm run openapi:check` into CI.
 - **OPS-1**: relayer financial guardrails (`relayer-guard.ts`) — minimum
   balance, rolling-24h gas-spend cap fed by receipt costs, EIP-1559 base-fee
   ceiling; wired into every broadcast path; 12 unit tests. Env:
