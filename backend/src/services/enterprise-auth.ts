@@ -1,5 +1,4 @@
 import {
-  createHash,
   createHmac,
   randomBytes,
   randomUUID,
@@ -510,7 +509,7 @@ export interface PasswordResetTokenPayload {
 }
 
 export function passwordResetFingerprint(passwordHash: string): string {
-  return createHash("sha256")
+  return createHmac("sha256", jwtSecret())
     .update(`qtrust-password-reset:${passwordHash}`)
     .digest("hex");
 }
