@@ -195,8 +195,18 @@ The following GitHub-native protections are configured on this repository:
 
 - Secret scanning: enabled.
 - Secret scanning push protection: enabled.
-- Dependabot security updates: disabled (automated security fixes off).
-- Dependabot version updates: disabled (no `.github/dependabot.yml`).
+- Dependabot security updates: enabled (automated security fixes on).
+- Dependabot version updates: enabled via `.github/dependabot.yml`; weekly
+  grouped minor/patch updates cover GitHub Actions, npm, pip, and Docker
+  manifests, capped at 3 open PRs per entry with majors left individual.
+  `tests/test_dependabot_coverage.py` fails if a first-party manifest loses
+  coverage. Covered directories: npm (`backend`, `frontend`, `docs-v2`,
+  `deploy/demo-estate`), pip (`deploy/demo-estate`, `inspector`, `planner`,
+  `planner-service`, `scanner-service`, `sdk`, `services/ml-inference`),
+  Docker (`backend`, `frontend`, `planner`, `services/ml-inference`), and
+  root GitHub Actions. Foundry (`contracts/foundry.lock`) is not a Dependabot
+  ecosystem, `benchmarks/external/**` is vendored benchmark fixture data, and
+  `brag-output/**/package.json` declares no dependencies.
 - Private vulnerability reporting: enabled; see
   [`SECURITY.md`](https://github.com/humoge7502/q-trust/blob/main/SECURITY.md).
 - Workflow token default: read-only (`default_workflow_permissions: read`).
@@ -204,8 +214,8 @@ The following GitHub-native protections are configured on this repository:
   triggered by a first-time contributor require maintainer approval before
   they run. Separately, `can_approve_pull_request_reviews` is false, so the
   workflow token cannot approve pull requests.
-- GitHub Actions are SHA-pinned in workflows; the trailing version comments
-  are updated manually (Dependabot is disabled).
+- GitHub Actions are SHA-pinned in workflows; trailing version comments
+  document the pinned release and are updated with the action refs.
 - Pull-request dependency review runs in `.github/workflows/dependency-review.yml`.
 
 - Actions SHA-pinning policy: **enforced** (`sha_pinning_required=true`,
