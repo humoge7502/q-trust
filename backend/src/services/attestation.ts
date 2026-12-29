@@ -855,10 +855,10 @@ export async function relaySignedAudit(
   payload: SignedAuditPayload,
 ): Promise<RelayAuditResult> {
   if (!isValidBytes32(payload.reportHash)) {
-    throw new Error("reportHash must be a 0x-prefixed 66-char hex string");
+    throw new RelayValidationError("reportHash must be a 0x-prefixed 66-char hex string");
   }
   if (!isValidAddress(payload.orgDid)) {
-    throw new Error("orgDid must be a valid address");
+    throw new RelayValidationError("orgDid must be a valid address");
   }
   if (normalizeRelayNonce(payload.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
     throw new RelayValidationError("Signature expired: deadline has already passed");
