@@ -117,3 +117,43 @@
   #242, #243, #244, #245, #246, #247, #253, #278, #281, #283, #284. Do not duplicate existing open
   PRs #297, #302, #303, #316, #318, #319, #321, #322, #328, #329, #330, #331, #332, #334, #336,
   #337, #338, #342, #343, #344, #345, #346, #347, #349, #352.
+## Continuation round — 2026-12-29 20:37 UTC (snapshot `0fe9665`)
+
+- Live inventory at this round: **31 open issues** (parent #227 + 30 QT findings) and **34 open
+  pull requests** (30 remediation + 4 Dependabot #407–#410); 158 merged PRs, 46 closed issues.
+  Tracker disposition: 36 CI_VERIFIED, 30 PR_OPEN, 1 INVESTIGATING, 0 NOT_STARTED.
+- Owner merges since the tracker snapshot: #349 (647db12), #371 (22c4a0b), #333 (3c1ddf8),
+  #394 (544140d), #405 (0fe9665), #406 (fb098f2), #403 (38bbbba), #390 (e8f2ab4).
+- Review-driven fixes pushed to existing PR branches (no force-push, no merges):
+  - **#354 (QT-56)** commits `5abd003`, `c12fb19`, `f08b88f`: value-scoped gitleaks allowlist for the
+    historical test fixture; replaced the literal with a runtime-composed non-secret value; merged
+    concurrent branch commits. Verified: 4 webhook suites 23 passed / 5 skipped; disposable-PG
+    qt56-webhook-outbox-pg 6 passed; typecheck passed; CI at `2f731b1` 42 success / 0 fail.
+  - **#392 (QT-57)** commit `72abcb0`: moved `created_block_number` DDL into append-only migration
+    016, reverted schema.sql change, added fail-closed indexer startup guard when columns are
+    missing, updated real-PG test to apply migration, added missing-migration regression. Verified:
+    indexer.test 13 passed; qt57 real-PG 1 passed; typecheck passed; migration idempotent and
+    backfills `created_block_number=block_number`. CI at `72abcb0`: 41 success / 0 fail.
+  - **#385 (QT-58)** commit `04eb9a7`: moved `indexer_leader_lease` DDL into append-only migration
+    017, reverted schema.sql change, added fail-closed guard, updated multi-replica PG test to apply
+    migration, added missing-migration regression. Verified: indexer.test 14 passed; qt58 real-PG
+    1 passed; typecheck passed; migration applied twice on base schema.
+  - **#373 (QT-98)** commits `47c7e6a`, `0932a45`: merged advancing parent #377 branch twice and
+    resolved `.env.example`, `DEPLOYMENT_GUIDE.md`, `docker-compose.yml` and
+    `qt85-migration-runner.test.ts` conflicts preserving restricted-role provisioning and the
+    parent's credential-separation/legacy-adoption text. Verified after merge: qt85 migration runner
+    + qt98 hydration + tenant-normalized store 20 passed with disposable PG; typecheck passed.
+  - **#379 (QT-75)** commit `a783ad0`: merged advancing parent #369 branch; resolved `verify.ts`
+    conflict keeping block-pinned snapshot reads. Verified: qt75/qt102/rpc-pool 30 passed.
+  - **#398 (QT-84)** exploratory fix (migration 018 + safe-head/dead-letter semantics) was tested
+    locally but **not pushed**: concurrent commit `f60b5a8` landed an equivalent, broader fix on the
+    same PR branch; local work discarded to avoid duplication.
+  - **#406** re-ran the infrastructure-cancelled `Verify .pt Checkpoint Manifest` workflow run
+    (52542799127); failure was a fetch cancellation, not a code failure.
+- Sibling agents concurrently pushed follow-up commits to #354/#373/#385/#397/#398 etc.; current PR
+  heads are newer than the commits above. No duplicate PRs were opened.
+- Deliverables: added `reports/remediation/FINAL_ENGINEERING_REPORT.md` (this docs branch). Tracker
+  remains the authoritative dated snapshot; this round's live counts are recorded in the report and
+  above.
+- Next actions: owner review/merge of the 30 remediation PRs (migration runner #377 first),
+  Dependabot #407–#410 review, staging migration + restricted-role rollout, external validation.
