@@ -1,4 +1,5 @@
 import pg from "pg";
+import { readFile } from "node:fs/promises";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 const rpcState = vi.hoisted(() => ({ head: 100n }));
@@ -86,6 +87,14 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
     testUrl.pathname = `/${databaseName}`;
     databaseUrl = testUrl.toString();
     databasePool = new pg.Pool({ connectionString: databaseUrl });
+
+    // QT-58 review: the lease table is migration-owned (017), not schema.sql.
+    await databasePool.query(
+      await readFile(
+        new URL("../src/db/migrations/017_indexer_leader_lease.sql", import.meta.url),
+        "utf-8",
+      ),
+    );
 
     const leaderA = await loadReplica();
     await leaderA.startIndexer();

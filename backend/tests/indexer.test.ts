@@ -33,6 +33,7 @@ const hoisted = vi.hoisted(() => ({
   logsByEvent: {} as Record<string, unknown[]>,
   fanOut: vi.fn().mockResolvedValue(undefined),
   owners: new Map<string, string>(),
+  leaseSchemaReady: true,
 }));
 
 vi.mock("pg", () => {
@@ -40,6 +41,12 @@ vi.mock("pg", () => {
     const text = String(sql);
     const recordedParams = (params ?? []) as unknown[];
     hoisted.calls.push({ sql: text, params: recordedParams });
+    if (text.includes("FROM indexer_leader_lease LIMIT 0")) {
+      if (!hoisted.leaseSchemaReady) {
+        throw new Error('relation "indexer_leader_lease" does not exist');
+      }
+      return { rows: [], rowCount: 0 };
+    }
     if (text.includes("INSERT INTO indexer_leader_lease")) {
       if (!hoisted.lockGranted || hoisted.leaseLost) return { rows: [], rowCount: 0 };
       hoisted.lockGranted = false;
@@ -164,6 +171,7 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     hoisted.leaseLost = false;
     hoisted.leaseEpoch = 0;
     hoisted.leaseHolder = "";
+    hoisted.leaseSchemaReady = true;
     hoisted.cursor = "100";
     hoisted.cursorStored = true;
     hoisted.failOnBlock = -1;
@@ -467,6 +475,15 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
         (c) => c.sql.includes("INSERT INTO indexer_state") && String(c.params[1]) === "106",
       ),
     ).toBe(true);
+  });
+
+  it("fails closed when the leader lease migration table is missing", async () => {
+    hoisted.leaseSchemaReady = false;
+    const idx = await start();
+
+    expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO assets"))).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_leader_lease"))).toBe(false);
   });
 
   it("demotes a leader whose lease heartbeat is lost and reacquires it", async () => {

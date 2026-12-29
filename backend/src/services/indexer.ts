@@ -972,6 +972,22 @@ export async function startIndexer(): Promise<void> {
   const gen = ++indexerGeneration;
   try {
     await initSchema();
+    // QT-58 review: the leader lease table lives in an append-only migration
+    // applied by the versioned runner (QT-85). A legacy or partially migrated
+    // volume must not resume indexing without it; disable the indexer here and
+    // let readers fall back to direct RPC.
+    try {
+      await pool.query(
+        "SELECT lease_name, holder_id, lease_epoch, expires_at FROM indexer_leader_lease LIMIT 0",
+      );
+    } catch (err) {
+      console.warn(
+        "Indexer disabled: indexer_leader_lease table is missing; apply migration 017_indexer_leader_lease.sql (QT-58). API reads will use direct RPC:",
+        err,
+      );
+      started = false;
+      return;
+    }
     const { hasStored } = await getUnifiedCursor();
     // QT-08: in production a fresh indexer must declare its start block —
     // silently scanning from genesis can take days and hammer the RPC.
