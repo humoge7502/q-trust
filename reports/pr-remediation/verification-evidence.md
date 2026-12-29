@@ -29,6 +29,8 @@ Postgres-gated tests were run against disposable `postgres:16-alpine` containers
 | #368 | fix/qt63-explicit-local-dev-mode | `1baf68c2a920ba8d05cbf844b7a9b87641fcc58a` | qt63 11 passed; qt63+qt76 14 passed during earlier check | full backend 824 passed / 2 skipped / 1 failed (old security-hardening fixture); fixture updated, security-hardening 9/9 passed afterward. **Full suite not rerun after that test-only change.** |
 | #369 | fix/qt102-indexer-readiness | `8fec1fc342377b658e2bfee7e7493275b79f9412` | qt102 + indexer + migration-progress 24 passed | full backend 77 files, 752 passed / 2 skipped; typecheck/lint/build clean |
 | #371 | fix/qt103-webhook-redis-durability | `7543444feaae03993331752a2738091847db1143` (fix `a6b850e`) | qt103 5/5 | full backend 91 files, 830 passed / 2 skipped; typecheck/lint/build clean |
+| #373 | fix/qt98-normalized-hydration | `03f219d06e1d9ab4d3234dcae6f52756f9cdbec0` (on concurrent `18b8d72`, includes `aec3aa5`/`db44f3d`) | qt98 6 passed / 2 skipped without PG; **8/8 on disposable Postgres** (two-org RLS isolation, pre-005 snapshot upgrade, restricted-role DML-only); buildServer rejects when hydration fails | full backend 95 files, 853 passed / 9 skipped; typecheck clean; lint 0 errors / 11 pre-existing warnings; PR CI mostly green with some jobs still pending when checked |
+| #376 | fix/qt99-checkout-idempotency | verified head `f7aedddb2368e427323f52aca333c8178496a091` (fix `045dd2b`) | qt99 checkout-idempotency + normalized-claim 10/10; **real PG 3/3** (concurrent replica claim, plan/cycle replacement + stale-write fencing, missing migration fail-closed) | typecheck clean; lint 0 errors / 11 pre-existing warnings. Remote later advanced to `31c2e75` by another agent for QT-100 integration/outbox reconciliation — not reverified by this agent |
 
 ## Additional prior evidence (handoff)
 
@@ -41,3 +43,4 @@ Earlier fixed commits in the mission trail include #303 `bc6e839`, #321 `3d3077b
 - Full suite for #368 was not rerun after updating the one stale test fixture; focused security-hardening passed.
 - Local full-suite timings can be affected by concurrent agents; transient timeouts are not reported as passes unless the affected file was rerun successfully.
 - No production deployment, production secret change, or external testnet transaction was performed.
+- Reports updated later on 2026-12-29 after a concurrent agent pushed QT-98/QT-99 integration commits; statuses for those branches reflect the exact heads listed above. Other PR branches continued to advance concurrently.

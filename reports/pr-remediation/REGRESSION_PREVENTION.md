@@ -46,3 +46,10 @@ Checkpoint: 2026-12-29.
 - Several fixed PRs are behind or conflicting with newer main; they need merge + CI rerun before integration.
 - Production configuration/migration verification is an owner action; local tests do not prove production deployment.
 - Reviewers may still request changes; a pushed fix is not owner approval.
+
+## Additional findings after the first checkpoint (2026-12-29)
+
+- **QT-98 fail-open startup path**: `buildServer()` caught `tenantStore.hydrateFromPostgres()` errors and continued with an empty in-memory store. The store itself failed closed on an unsafe RLS role, but the server entry point swallowed the error; tests had exercised the store helpers directly and did not cover startup. Fixed in `03f219d` by propagating the error, with a regression test that spies on `tenantStore.hydrateFromPostgres()` and asserts `buildServer()` rejects. Lesson: fail-closed logic must be verified at every caller/entry point, not only inside the service method.
+- **QT-99 verification drift**: verification at `f7aeddd` proved the authoritative checkout claim and real-PostgreSQL concurrency/fencing tests; another agent subsequently advanced the branch to `31c2e75` integrating QT-100. Evidence must always name the exact head SHA and must not be generalized to later commits without rerunning.
+- **Shared test artifact contamination**: a full backend run failed `hackathon-features` because the shared `C:\var\lib\qtrust\evidence_chain.jsonl` file was corrupt from earlier/concurrent runs; the file passed with an isolated `QTRUST_EVIDENCE_DB_PATH`. This is an environment test-isolation hazard, not a code regression, and was not "fixed" by editing production code.
+- **gitleaks history**: once a fixture literal is committed, fixing only the tip does not clear branch-range scanning; #401 used a value-scoped allowlist for the exact historical placeholder. Prefer runtime-composed fixtures before committing so no allowlist is needed.

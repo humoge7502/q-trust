@@ -102,3 +102,12 @@ Prior-trail fix commits referenced in session notes: #303 `bc6e839`, #321 `3d307
 ## 18. Remaining owner actions
 
 See `owner-decisions-required.md`: merge authorization and order, duplicate/overlap disposition, conflict resolution approval, production pepper/secret provisioning, schema rollout approval, branch-protection configuration and release/dependency decisions. **The full objective is not complete.**
+
+## 19. Later checkpoint addendum (2026-12-29, after concurrent agent pushes)
+
+- **Open inventory grew** beyond the original 30-row snapshot (later observed ~40 open PRs including #392/#393/#395/#397/#398/#399/#401 and this reports PR #394). The snapshot table is preserved; this addendum does not claim those new PRs are complete.
+- **#373 (QT-98)** was advanced concurrently by another agent (`aec3aa5`, `db44f3d`, merges of main/#377) to `18b8d72`. This agent audited the result and fixed the remaining fail-open startup path in `03f219d06e1d9ab4d3234dcae6f52756f9cdbec0` (buildServer now rejects when tenant hydration rejects; added regression test). Verification: qt98 focused 6 passed / 2 skipped without PG; **8/8 on disposable Postgres** (two-org RLS isolation, pre-005 snapshot upgrade); full backend **95 files, 853 passed / 9 skipped**; typecheck clean; lint 0 errors / 11 pre-existing warnings. PR CI showed backend/build/security checks passing with a number of jobs still pending at check time. Remote branch confirmed at `03f219d`.
+- **#376 (QT-99)** was verified at head `f7aeddd` (including `045dd2b`): focused 10/10, real-Postgres 3/3, typecheck/lint clean. Another agent subsequently pushed `31c2e75`/`0e85272` integrating QT-100 and snapshot reconciliation; those newer commits were not reverified by this agent and require their own evidence.
+- **#373/#376 rendered report rows updated** in `MASTER_PR_AUDIT.md`, `reviewed-comments.md`, `verification-evidence.md`, `REGRESSION_PREVENTION.md`, and `config-gap-report.md`.
+- **#401 (QT-48 bounded persistence)** was observed with gitleaks and CodeQL failures; another agent fixed gitleaks with a value-scoped allowlist (`4041079`) and the latest CodeQL analysis on that head was successful/neutral. No changes were made by this agent on #401.
+- **No merges, closures, force-pushes, approvals or production changes** were performed by this agent. Reviewer re-review, merge authorization, schema/role rollout and branch protection remain owner actions. The full mission objective remains **in progress**.

@@ -21,3 +21,9 @@ Checkpoint: 2026-12-29. This lists configuration introduced or required by the v
 - Branch-level env/docs changes are not on `main` until owner merges; operations must not assume `.env.example` on main contains new peppers.
 - No production environment was inspected or modified. Confirm actual secret-manager wiring, service role grants (RLS where applicable), Redis persistence/failover and PostgreSQL backup/restore.
 - Verify `/ready` and startup behavior in staging, including Redis absent, RPC wrong-chain, and missing pepper cases, after all relevant PRs are merged in order.
+
+## Normalized persistence and role provisioning (later checkpoint)
+
+| Area / PR(s) | Required configuration or deployment action | Gap / status | Failure behavior |
+|---|---|---|---|
+| Normalized persistence roles/migrations — #373 / #377 | `POSTGRES_APP_USER`/`POSTGRES_APP_PASSWORD` must be distinct from bootstrap `POSTGRES_USER`/`POSTGRES_PASSWORD`; runtime `QTRUST_PG_URL` uses the restricted role; `QTRUST_MIGRATION_DB_URL` and admin password go only to one-shot migrate/db-role services (cleared from `api` env); existing volumes must run pending migrations (baseline, 005 snapshot version) and role provisioning before starting API | Compose has one-shot migrate, db-role, and postgres-provision services; `api` depends on their completion. Docs describe existing-volume upgrade. Runtime DB role must not own tables and lacks schema CREATE/DDL privileges | If normalized tables exist under superuser/BYPASSRLS/owner or without FORCE RLS, hydration/sync throws and `buildServer()` fails startup; missing migration 005/table causes fail-closed error rather than global snapshot fallback |
