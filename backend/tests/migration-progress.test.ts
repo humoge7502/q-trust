@@ -14,6 +14,10 @@ vi.mock("pg", () => {
   return { default: { Pool } };
 });
 
+vi.mock("../src/services/rpc-pool.js", () => ({
+  getPublicClient: () => ({ getBlockNumber: vi.fn(async () => 99n) }),
+}));
+
 const ORG = "0xE610569aE0352DC3262419bb051a86145f52875c" as const;
 
 describe("getMigrationProgress read model", () => {
@@ -31,8 +35,17 @@ describe("getMigrationProgress read model", () => {
     query.mockReset();
     query.mockImplementation(async (sql: string, params?: unknown[]) => {
       if (String(sql).includes("FROM indexer_state")) {
+        const { CHAIN_ID } = await import("../src/config.js");
         const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
-        return { rows: keys.map((key) => ({ key, block: "100" })), rowCount: keys.length };
+        return {
+          rows: keys.map((key) => ({
+            key,
+            block: "100",
+            chain_id: CHAIN_ID,
+            scan_complete: true,
+          })),
+          rowCount: keys.length,
+        };
       }
       return {
         rows: [

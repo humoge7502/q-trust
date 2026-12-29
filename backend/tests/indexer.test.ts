@@ -23,6 +23,7 @@ const hoisted = vi.hoisted(() => ({
   lockGranted: true,
   cursor: "100",
   cursorStored: true,
+  schemaReady: true,
   failOnBlock: -1,
   head: 105n,
   getLogsThrows: false,
@@ -44,6 +45,12 @@ vi.mock("pg", () => {
         rows: [{ min_block: hoisted.cursor, n: hoisted.cursorStored ? 1 : 0 }],
         rowCount: 1,
       };
+    }
+    if (text.includes("SELECT key, chain_id, scan_complete FROM indexer_state LIMIT 0")) {
+      if (!hoisted.schemaReady) {
+        throw new Error('column "chain_id" does not exist');
+      }
+      return { rows: [], rowCount: 0 };
     }
     const ownerLookup = /^SELECT (org_did|vendor_did) FROM (assets|attestations|migrations) WHERE (?:asset_id|attestation_id|migration_id)=\$1$/.exec(
       text.trim(),
@@ -122,6 +129,7 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     hoisted.lockGranted = true;
     hoisted.cursor = "100";
     hoisted.cursorStored = true;
+    hoisted.schemaReady = true;
     hoisted.failOnBlock = -1;
     hoisted.head = 105n;
     hoisted.getLogsThrows = false;
@@ -402,6 +410,15 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     const idx = await start();
     expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO attestations"))).toBe(false);
     expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+  });
+
+  it("fails closed when the readiness migration columns are missing or partial", async () => {
+    hoisted.schemaReady = false;
+    const idx = await start();
+
+    expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_state"))).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.includes("pg_try_advisory_lock"))).toBe(false);
   });
 
   it("is idempotent, and a transient startup failure permits retry", async () => {

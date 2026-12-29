@@ -97,15 +97,11 @@ ALTER TABLE audits ADD COLUMN IF NOT EXISTS log_index BIGINT NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS indexer_state (
     key        TEXT PRIMARY KEY,
     block      BIGINT NOT NULL,
-    chain_id   INTEGER NOT NULL DEFAULT 0,
-    scan_complete BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Reorg support: block_hash may be added to existing deployments.
 ALTER TABLE indexer_state ADD COLUMN IF NOT EXISTS block_hash TEXT NOT NULL DEFAULT '';
-ALTER TABLE indexer_state ADD COLUMN IF NOT EXISTS chain_id INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE indexer_state ADD COLUMN IF NOT EXISTS scan_complete BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- Blocks whose events have been indexed (block hash recorded so a later
 -- poll can detect chain reorganizations by comparing canonical hashes).

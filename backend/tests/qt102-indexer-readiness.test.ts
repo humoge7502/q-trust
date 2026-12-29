@@ -4,6 +4,7 @@ import type { Address } from "viem";
 const hoisted = vi.hoisted(() => ({
   query: vi.fn(),
   readContract: vi.fn(),
+  getBlockNumber: vi.fn(),
 }));
 
 vi.mock("pg", () => {
@@ -34,6 +35,10 @@ vi.mock("../src/config.js", async (importOriginal) => {
     },
   };
 });
+
+vi.mock("../src/services/rpc-pool.js", () => ({
+  getPublicClient: () => ({ getBlockNumber: hoisted.getBlockNumber }),
+}));
 
 const ORG: Address = `0x${"aa".repeat(20)}`;
 const ASSET_A = `0x${"a1".repeat(32)}`;
@@ -107,6 +112,7 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
     };
     hoisted.query.mockReset();
     hoisted.readContract.mockReset();
+    hoisted.getBlockNumber.mockReset().mockResolvedValue(99n);
   });
 
   afterEach(() => {
@@ -114,50 +120,265 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
     vi.resetModules();
   });
 
-  it("requires every stream for the read model, the selected chain and a completed initial scan", async () => {
-    const { isIndexerReadable, INDEXER_STREAM_KEYS } = await import(
+  it("requires every stream, the selected chain, completed scan and a fresh cursor against head", async () => {
+    const { getIndexerReadiness, isIndexerReadable, INDEXER_STREAM_KEYS } = await import(
       "../src/services/indexer.js"
     );
     const { CHAIN_ID } = await import("../src/config.js");
     type StateRow = { key: string; block: string; chain_id: number; scan_complete: boolean };
     const rows: StateRow[] = INDEXER_STREAM_KEYS.assets.map((key) => ({
       key,
-      block: "100",
+      block: "101",
       chain_id: CHAIN_ID,
       scan_complete: true,
     }));
     hoisted.query.mockImplementation(async (sql: string, params?: unknown[]) => {
       if (!String(sql).includes("FROM indexer_state")) throw new Error(`unexpected query: ${sql}`);
       const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
-      const chainId = params?.[1];
-      const matched = rows.filter(
-        (row) => keys.includes(row.key) && row.chain_id === chainId && row.scan_complete,
-      );
-      return { rows: matched.map((row) => ({ key: row.key, block: row.block })), rowCount: matched.length };
+      const matched = rows.filter((row) => keys.includes(row.key));
+      return { rows: matched.map((row) => ({ ...row })), rowCount: matched.length };
     });
+    hoisted.getBlockNumber.mockResolvedValue(100n);
 
     expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(true);
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toEqual({
+      complete: true,
+      fresh: true,
+      stale: false,
+      observedCursor: "101",
+      currentHead: "100",
+      lagBlocks: 0,
+      reason: "fresh",
+    });
 
     // Only one stream cursor present: the others are unavailable/behind.
     rows.splice(1);
     expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toMatchObject({
+      complete: false,
+      fresh: false,
+      stale: true,
+      reason: "incomplete_streams",
+    });
 
     // A cursor from another chain is not authoritative.
     rows.splice(0, rows.length, ...INDEXER_STREAM_KEYS.assets.map((key) => ({
-      key, block: "100", chain_id: CHAIN_ID + 1, scan_complete: true,
+      key, block: "101", chain_id: CHAIN_ID + 1, scan_complete: true,
     })));
     expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toMatchObject({
+      complete: false,
+      fresh: false,
+      stale: true,
+      observedCursor: "101",
+      reason: "wrong_chain",
+    });
 
     // Initial catch-up incomplete.
     rows.forEach((row) => { row.chain_id = CHAIN_ID; row.scan_complete = false; });
     expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toMatchObject({
+      complete: false,
+      stale: true,
+      observedCursor: "101",
+      reason: "scan_incomplete",
+    });
 
     // Required streams disagree on the unified cursor.
-    rows.forEach((row, index) => { row.scan_complete = true; row.block = String(100 + index); });
+    rows.forEach((row, index) => { row.scan_complete = true; row.block = String(101 + index); });
     expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toMatchObject({
+      complete: false,
+      fresh: false,
+      stale: true,
+      observedCursor: null,
+      reason: "cursor_mismatch",
+    });
+
+    // Complete cursors ahead of the observed head (e.g. a lagging endpoint or
+    // reorg) must not be presented as fresh either.
+    rows.forEach((row) => { row.block = "102"; });
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toMatchObject({
+      complete: true,
+      fresh: false,
+      stale: true,
+      observedCursor: "102",
+      currentHead: "100",
+      reason: "cursor_ahead_of_head",
+    });
 
     hoisted.query.mockRejectedValue(new Error('relation "indexer_state" does not exist'));
     expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(false);
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toMatchObject({
+      complete: false,
+      fresh: false,
+      stale: true,
+      observedCursor: null,
+      currentHead: null,
+      reason: "unavailable",
+    });
+  });
+
+  it("marks complete cursors stale when head advanced after an outage and falls back to RPC", async () => {
+    const { getIndexerReadiness, INDEXER_STREAM_KEYS } = await import(
+      "../src/services/indexer.js"
+    );
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.getBlockNumber.mockResolvedValue(105n);
+    hoisted.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (!String(sql).includes("FROM indexer_state")) {
+        throw new Error(`unexpected query: ${sql}`);
+      }
+      const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+      return {
+        rows: keys.map((key) => ({
+          key,
+          block: "101",
+          chain_id: CHAIN_ID,
+          scan_complete: true,
+        })),
+        rowCount: keys.length,
+      };
+    });
+
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toEqual({
+      complete: true,
+      fresh: false,
+      stale: true,
+      observedCursor: "101",
+      currentHead: "105",
+      lagBlocks: 5,
+      reason: "stale",
+    });
+
+    hoisted.readContract.mockImplementation(async (call: ContractCall) => {
+      if (call.functionName === "getAssetsByOrg") return [ASSET_A];
+      if (call.functionName === "getAsset") return asset(String(call.args?.[0]));
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+    const { getAssetsByOrg } = await import("../src/services/verify.js");
+    const page = await getAssetsByOrg(ORG, 0, 50);
+
+    expect(page.items.map((item) => item.asset_id)).toEqual([ASSET_A]);
+    expect(hoisted.readContract).toHaveBeenCalled();
+    // The stale indexed rows were never queried; every SQL call was the
+    // readiness probe that rejected them.
+    expect(
+      hoisted.query.mock.calls.every(([sql]) => String(sql).includes("FROM indexer_state")),
+    ).toBe(true);
+  });
+
+  it("recovers freshness after the indexer catches up to the current head", async () => {
+    const { getIndexerReadiness, INDEXER_STREAM_KEYS } = await import(
+      "../src/services/indexer.js"
+    );
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.getBlockNumber.mockResolvedValue(105n);
+    let cursor = "101";
+    hoisted.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      const text = String(sql);
+      if (text.includes("FROM indexer_state")) {
+        const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+        return {
+          rows: keys.map((key) => ({
+            key,
+            block: cursor,
+            chain_id: CHAIN_ID,
+            scan_complete: true,
+          })),
+          rowCount: keys.length,
+        };
+      }
+      if (text.includes("COUNT(*)::int AS count FROM assets")) {
+        return { rows: [{ count: 1 }], rowCount: 1 };
+      }
+      if (text.includes("FROM assets")) {
+        return {
+          rows: [
+            {
+              asset_id: ASSET_A,
+              org_did: ORG,
+              cbom_hash: `0x${"ab".repeat(32)}`,
+              metadata_uri: "ipfs://indexed",
+              timestamp: 1_700_000_000,
+              last_updated: 1_700_000_001,
+              active: true,
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+      throw new Error(`unexpected query: ${text}`);
+    });
+
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toMatchObject({
+      complete: true,
+      fresh: false,
+      stale: true,
+      observedCursor: "101",
+      currentHead: "105",
+      reason: "stale",
+    });
+
+    // A caught-up indexer stores the next block to scan: head (105) + 1.
+    cursor = "106";
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toEqual({
+      complete: true,
+      fresh: true,
+      stale: false,
+      observedCursor: "106",
+      currentHead: "105",
+      lagBlocks: 0,
+      reason: "fresh",
+    });
+
+    const { getAssetsByOrg } = await import("../src/services/verify.js");
+    const page = await getAssetsByOrg(ORG, 0, 50);
+    expect(page.items.map((item) => item.asset_id)).toEqual([ASSET_A]);
+    expect(hoisted.readContract).not.toHaveBeenCalled();
+  });
+
+  it("treats an unavailable chain head as stale and falls back to RPC", async () => {
+    const { getIndexerReadiness, INDEXER_STREAM_KEYS } = await import(
+      "../src/services/indexer.js"
+    );
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.getBlockNumber.mockRejectedValue(new Error("RPC head timeout"));
+    hoisted.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (!String(sql).includes("FROM indexer_state")) {
+        throw new Error(`unexpected query: ${sql}`);
+      }
+      const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+      return {
+        rows: keys.map((key) => ({
+          key,
+          block: "101",
+          chain_id: CHAIN_ID,
+          scan_complete: true,
+        })),
+        rowCount: keys.length,
+      };
+    });
+
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toEqual({
+      complete: true,
+      fresh: false,
+      stale: true,
+      observedCursor: "101",
+      currentHead: null,
+      lagBlocks: null,
+      reason: "head_unavailable",
+    });
+
+    hoisted.readContract.mockImplementation(async (call: ContractCall) => {
+      if (call.functionName === "getAssetsByOrg") return [ASSET_A];
+      if (call.functionName === "getAsset") return asset(String(call.args?.[0]));
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+    const { getAssetsByOrg } = await import("../src/services/verify.js");
+    const page = await getAssetsByOrg(ORG, 0, 50);
+    expect(page.items.map((item) => item.asset_id)).toEqual([ASSET_A]);
+    expect(hoisted.readContract).toHaveBeenCalled();
   });
 
   it("falls back to RPC when the schema exists but no cursor has been persisted", async () => {
@@ -201,11 +422,17 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
   });
 
   it("falls back when readiness passes but the indexed data query fails", async () => {
+    const { CHAIN_ID } = await import("../src/config.js");
     hoisted.query.mockImplementation(async (sql: string, params?: unknown[]) => {
       if (String(sql).includes("FROM indexer_state")) {
         const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
         return {
-          rows: keys.map((key) => ({ key, block: "100" })),
+          rows: keys.map((key) => ({
+            key,
+            block: "100",
+            chain_id: CHAIN_ID,
+            scan_complete: true,
+          })),
           rowCount: keys.length,
         };
       }
