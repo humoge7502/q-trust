@@ -24,29 +24,8 @@ export interface FamilyRevocationDb {
 const TABLE = "enterprise_family_revocations";
 
 export function createFamilyRevocationStore(db: FamilyRevocationDb): FamilyRevocationStore {
-  let schemaReady: Promise<void> | null = null;
-  function ensureSchema(): Promise<void> {
-    if (!schemaReady) {
-      schemaReady = db
-        .query(
-          `CREATE TABLE IF NOT EXISTS ${TABLE} (
-             family_id TEXT PRIMARY KEY,
-             expires_at TIMESTAMPTZ NOT NULL,
-             revoked_at TIMESTAMPTZ NOT NULL DEFAULT now()
-           )`,
-        )
-        .then(() => undefined)
-        .catch((err) => {
-          schemaReady = null;
-          throw err;
-        });
-    }
-    return schemaReady;
-  }
-
   return {
     async record(familyId, expiresAtSeconds) {
-      await ensureSchema();
       await db.query(
         `INSERT INTO ${TABLE} (family_id, expires_at) VALUES ($1, to_timestamp($2))
          ON CONFLICT (family_id) DO UPDATE
@@ -55,7 +34,6 @@ export function createFamilyRevocationStore(db: FamilyRevocationDb): FamilyRevoc
       );
     },
     async isRevoked(familyId) {
-      await ensureSchema();
       const res = await db.query(
         `SELECT 1 FROM ${TABLE} WHERE family_id = $1 AND expires_at > now() LIMIT 1`,
         [familyId],

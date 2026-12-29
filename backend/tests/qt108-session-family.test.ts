@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -10,10 +11,13 @@ const ENV_KEYS = [
   "QTRUST_RATE_LIMIT_MAX",
   "QTRUST_REDIS_URL",
   "REDIS_URL",
+  "QTRUST_JWT_SECRET",
 ] as const;
 const original = new Map<string, string | undefined>(ENV_KEYS.map((key) => [key, process.env[key]]));
+const TEST_JWT_SECRET = randomBytes(32).toString("hex");
 
 process.env.NODE_ENV = "test";
+process.env.QTRUST_JWT_SECRET = TEST_JWT_SECRET;
 process.env.QTRUST_SERVERLESS = "1";
 process.env.QTRUST_STANDALONE = "0";
 process.env.QTRUST_RATE_LIMIT_MAX = "0";
@@ -23,7 +27,9 @@ delete process.env.REDIS_URL;
 const { buildServer } = await import("../src/server.js");
 const { tenantStore } = await import("../src/services/tenant-store.js");
 const {
+  isRefreshTokenFamilyRevokedShared,
   resetRevokedAccessTokens,
+  revokeRefreshFamilyShared,
   signAccessToken,
   verifyAccessToken,
   verifyAccessTokenShared,
@@ -399,4 +405,184 @@ describe("QT-108 session family revocation", () => {
     expect(await verifyAccessTokenShared(second.accessToken)).toBeNull();
     expect(fake.store.has(`qtrust:enterprise:revoked-family:${familyId}`)).toBe(true);
   });
+
+  it("fails closed in production when no durable family revocation store is configured", async () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const fake = new FakeRedis();
+      setSharedRedisForTests(fake as unknown as Redis);
+      setFamilyRevocationStoreForTests(null);
+      fake.failWrites = true;
+      expect(await revokeRefreshFamilyShared("qt108-no-durable-store")).toBe(false);
+      resetRevokedAccessTokens();
+      fake.failWrites = false;
+      expect(await isRefreshTokenFamilyRevokedShared("qt108-no-durable-store")).toBe(true);
+    } finally {
+      process.env.NODE_ENV = previous;
+    }
+  });
+
+  it("does not acknowledge session revocation when the durable write fails and retries it", async () => {
+    const fake = new FakeRedis();
+    setSharedRedisForTests(fake as unknown as Redis);
+    const durable = new Map<string, number>();
+    let failDurable = false;
+    setFamilyRevocationStoreForTests({
+      async record(familyId, expiresAtSeconds) {
+        if (failDurable) throw new Error("durable store unavailable");
+        durable.set(familyId, expiresAtSeconds);
+      },
+      async isRevoked(familyId) {
+        const expiresAt = durable.get(familyId);
+        return expiresAt !== undefined && expiresAt > Math.floor(Date.now() / 1000);
+      },
+    });
+
+    // Logout: 503 until the durable row exists; a refresh attempt retries the
+    // same family revocation instead of acknowledging a lost revocation.
+    const logoutUser = await onboard();
+    const refreshed = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/refresh",
+      payload: { refreshToken: logoutUser.refreshToken },
+    });
+    expect(refreshed.statusCode).toBe(200);
+    const logoutTokens = refreshed.json() as { accessToken: string; refreshToken: string };
+    const logoutFamily = claimsOf(logoutTokens.accessToken).familyId!;
+    failDurable = true;
+    const failedLogout = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/logout",
+      headers: { authorization: `Bearer ${logoutUser.accessToken}` },
+    });
+    expect(failedLogout.statusCode).toBe(503);
+    expect(failedLogout.json()).toMatchObject({ code: "session_revocation_unavailable" });
+    expect(durable.has(logoutFamily)).toBe(false);
+    failDurable = false;
+    const retriedRefresh = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/refresh",
+      payload: { refreshToken: logoutTokens.refreshToken },
+    });
+    expect(retriedRefresh.statusCode).toBe(401);
+    expect(retriedRefresh.json()).toMatchObject({ code: "refresh_revoked" });
+    expect(durable.has(logoutFamily)).toBe(true);
+
+    // Member removal: 503 and membership retained when the durable write fails;
+    // retry completes only after the family record is written.
+    const owner = await onboard();
+    seq += 1;
+    const memberEmail = `qt108-retry-member-${seq}@family.example`;
+    const invite = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+      payload: { email: memberEmail, fullName: "QT108 Retry Member", password: PASS, role: "analyst" },
+    });
+    expect(invite.statusCode).toBe(201);
+    const membershipId = invite.json().membership.id as string;
+    const memberLogin = await login(memberEmail);
+    const memberFamily = claimsOf(memberLogin.accessToken).familyId!;
+    failDurable = true;
+    const failedRemoval = await server.inject({
+      method: "DELETE",
+      url: `/v1/enterprise/org/members/${membershipId}`,
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+    });
+    expect(failedRemoval.statusCode).toBe(503);
+    expect(failedRemoval.json()).toMatchObject({ code: "session_revocation_unavailable" });
+    expect(durable.has(memberFamily)).toBe(false);
+    failDurable = false;
+    const retriedRemoval = await server.inject({
+      method: "DELETE",
+      url: `/v1/enterprise/org/members/${membershipId}`,
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+    });
+    expect(retriedRemoval.statusCode).toBe(200);
+    expect(durable.has(memberFamily)).toBe(true);
+    expect((await me(memberLogin.accessToken)).statusCode).toBe(401);
+
+    // Refresh-token reuse: 503 when family revocation cannot be made durable;
+    // the retry persists the family and remains unauthorized.
+    const reuseUser = await onboard();
+    const rotated = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/refresh",
+      payload: { refreshToken: reuseUser.refreshToken },
+    });
+    expect(rotated.statusCode).toBe(200);
+    const reuseFamily = claimsOf(reuseUser.accessToken).familyId!;
+    failDurable = true;
+    const failedReuse = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/refresh",
+      payload: { refreshToken: reuseUser.refreshToken },
+    });
+    expect(failedReuse.statusCode).toBe(503);
+    expect(failedReuse.json()).toMatchObject({ code: "session_revocation_unavailable" });
+    expect(durable.has(reuseFamily)).toBe(false);
+    failDurable = false;
+    const retriedReuse = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/refresh",
+      payload: { refreshToken: reuseUser.refreshToken },
+    });
+    expect(retriedReuse.statusCode).toBe(401);
+    expect(retriedReuse.json()).toMatchObject({ code: "refresh_reuse_detected" });
+    expect(durable.has(reuseFamily)).toBe(true);
+  }, 30_000);
+
+  it("persists durable family revocation from logout when shared Redis writes fail in production", async () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const fake = new FakeRedis();
+      setSharedRedisForTests(fake as unknown as Redis);
+      const durable = new Map<string, number>();
+      setFamilyRevocationStoreForTests({
+        async record(familyId, expiresAtSeconds) {
+          durable.set(familyId, expiresAtSeconds);
+        },
+        async isRevoked(familyId) {
+          const expiresAt = durable.get(familyId);
+          return expiresAt !== undefined && expiresAt > Math.floor(Date.now() / 1000);
+        },
+      });
+
+      const first = await onboard();
+      const refreshed = await server.inject({
+        method: "POST",
+        url: "/v1/enterprise/auth/refresh",
+        payload: { refreshToken: first.refreshToken },
+      });
+      expect(refreshed.statusCode).toBe(200);
+      const second = refreshed.json() as { accessToken: string };
+      const familyId = claimsOf(second.accessToken).familyId!;
+      const staleSnapshot = structuredClone(tenantStore.exportState());
+
+      fake.failWrites = true;
+      const logout = await server.inject({
+        method: "POST",
+        url: "/v1/enterprise/auth/logout",
+        headers: { authorization: `Bearer ${first.accessToken}` },
+      });
+      expect(logout.statusCode).toBe(503);
+      expect(logout.json()).toMatchObject({ code: "session_revocation_unavailable" });
+      expect(durable.has(familyId)).toBe(true);
+      const marker = `qtrust:enterprise:revoked-family:${familyId}`;
+      expect(fake.store.has(marker)).toBe(false);
+
+      // Second replica with a stale pre-revocation snapshot; Redis recovers
+      // without a marker, so only the durable row can reject the family.
+      resetRevokedAccessTokens();
+      tenantStore.reset();
+      tenantStore.importState(staleSnapshot);
+      fake.failWrites = false;
+      expect(await verifyAccessTokenShared(second.accessToken)).toBeNull();
+      expect(fake.store.has(marker)).toBe(true);
+    } finally {
+      process.env.NODE_ENV = previous;
+    }
+  }, 30_000);
 });

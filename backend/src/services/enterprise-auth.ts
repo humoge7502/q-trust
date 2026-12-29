@@ -148,12 +148,13 @@ export async function revokeRefreshFamilyShared(familyId: string): Promise<boole
     if (exp <= nowSec) revokedFamilies.delete(id);
   }
   const durable = getFamilyRevocationStore();
-  let durableOk = true;
+  let durableOk = false;
   if (durable) {
     try {
       await durable.record(familyId, expiresAt);
+      durableOk = true;
     } catch {
-      durableOk = !isProduction();
+      durableOk = false;
     }
   }
   const redis = getSharedRedis();
@@ -173,18 +174,21 @@ export async function revokeRefreshFamilyShared(familyId: string): Promise<boole
       redisOk = !isProduction();
     }
   } else if (configuredSharedRedisUrl() === null) {
-    warnProcessLocalFallback("Refresh-token family revocation");
+    if (!durable) warnProcessLocalFallback("Refresh-token family revocation");
     redisOk = true;
   }
   if (durable) return durableOk;
+  if (isProduction()) return false;
   return redisOk;
 }
 
 /**
- * Authoritative family revocation check. Redis is authoritative when ready;
- * production fails closed when a configured store is unavailable. Without a
- * shared store the local map and TenantStore are the documented single-instance
- * fallback. Family expiry itself is carried in signed `familyExp` claims.
+ * Authoritative family revocation check. Redis is a fast-path cache whenever
+ * its marker is present; an absent marker consults the durable database store.
+ * A durable-store error (including a missing migration/schema) fails closed.
+ * Without a durable store, production fails closed; non-production keeps the
+ * documented single-instance local fallback. Family expiry itself is carried
+ * in signed `familyExp` claims.
  */
 export async function isRefreshTokenFamilyRevokedShared(familyId: string): Promise<boolean> {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -193,19 +197,19 @@ export async function isRefreshTokenFamilyRevokedShared(familyId: string): Promi
     if (local > nowSec) return true;
     revokedFamilies.delete(familyId);
   }
+  const durable = getFamilyRevocationStore();
   const redis = getSharedRedis();
   const redisReady = isSharedRedisReady(redis);
   if (redisReady) {
     try {
       if ((await redis.exists(REVOKED_FAMILY_PREFIX + familyId)) === 1) return true;
     } catch {
-      if (isProduction()) return true;
+      if (!durable && isProduction()) return true;
     }
   }
   // An absent Redis marker is not authoritative: a logout whose marker write
   // failed still recorded the family durably. Check the database and repair
   // the shared marker optimistically when found.
-  const durable = getFamilyRevocationStore();
   if (durable) {
     try {
       if (await durable.isRevoked(familyId)) {
@@ -224,13 +228,14 @@ export async function isRefreshTokenFamilyRevokedShared(familyId: string): Promi
         return true;
       }
     } catch {
-      if (isProduction()) return true;
+      // Missing schema or an unreachable database makes the authoritative
+      // revocation state unverifiable: never treat that as "not revoked".
+      return true;
     }
+    return tenantStore.isRefreshTokenFamilyRevoked(familyId);
   }
-  if (redisReady) return false;
-  if (configuredSharedRedisUrl() !== null && isProduction()) {
-    return true;
-  }
+  if (isProduction()) return true;
+  if (redisReady) return tenantStore.isRefreshTokenFamilyRevoked(familyId);
   warnProcessLocalFallback("Refresh-token family revocation");
   return tenantStore.isRefreshTokenFamilyRevoked(familyId);
 }

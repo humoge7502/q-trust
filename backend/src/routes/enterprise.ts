@@ -193,7 +193,15 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const body = request.body as { refreshToken: string };
       const rotated = rotateRefreshToken(body.refreshToken);
       if (!rotated.ok) {
-        if (rotated.familyId) await revokeRefreshFamilyShared(rotated.familyId);
+        const sharedOk = rotated.familyId
+          ? await revokeRefreshFamilyShared(rotated.familyId)
+          : true;
+        if (!sharedOk) {
+          return reply.code(503).send({
+            error: "Session revocation store unavailable",
+            code: "session_revocation_unavailable",
+          });
+        }
         return reply.code(401).send({
           error: "Invalid, expired, or revoked refresh token",
           code: `refresh_${rotated.reason}`,
@@ -237,12 +245,6 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     async (request, reply) => {
       const claims = request.enterpriseUser!;
       const revoked = await revokeAccessTokenShared(claims.jti, claims.exp);
-      if (!revoked) {
-        return reply.code(503).send({
-          error: "Session revocation store unavailable",
-          code: "session_revocation_unavailable",
-        });
-      }
       const body = (request.body ?? {}) as { refreshToken?: string };
       const refreshResult =
         typeof body.refreshToken === "string"
@@ -258,7 +260,9 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         typeof claims.familyId === "string"
           ? await revokeRefreshFamilyShared(claims.familyId)
           : true;
-      if (!refreshResult.sharedOk || !familySharedOk) {
+      // Attempt the durable family revocation even when the per-token shared
+      // marker could not be written; the handler still fails closed below.
+      if (!revoked || !refreshResult.sharedOk || !familySharedOk) {
         return reply.code(503).send({
           error: "Session revocation store unavailable",
           code: "session_revocation_unavailable",
@@ -572,16 +576,24 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           code: "last_owner_protected",
         });
       }
+      // QT-108: removing a member ends their sessions for this organisation —
+      // every access token carries a familyId checked at verification time.
+      // Record the durable revocations before acknowledging the removal and
+      // before dropping the local family list a retry would need.
+      const revokedSessions = await revokeRefreshTokensForUserInOrgShared(
+        existing.userId,
+        claims.orgId,
+      );
+      if (!revokedSessions.sharedOk) {
+        return reply.code(503).send({
+          error: "Session revocation store unavailable",
+          code: "session_revocation_unavailable",
+        });
+      }
       const removed = tenantStore.removeMembership(claims.orgId, membershipId);
       if (!removed) {
         return reply.code(404).send({ error: "Membership not found" });
       }
-      // QT-108: removing a member ends their sessions for this organisation —
-      // every access token carries a familyId checked at verification time.
-      const revokedSessions = await revokeRefreshTokensForUserInOrgShared(
-        removed.userId,
-        claims.orgId,
-      );
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
         actorUserId: claims.sub,

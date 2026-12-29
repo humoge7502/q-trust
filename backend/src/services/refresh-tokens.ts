@@ -147,7 +147,9 @@ export async function revokeRefreshTokensForUserInOrgShared(
   orgId: string,
 ): Promise<{ count: number; sharedOk: boolean }> {
   const families = tenantStore.getActiveRefreshTokenFamiliesForUserInOrg(userId, orgId);
-  const count = tenantStore.revokeRefreshTokensForUserInOrg(userId, orgId);
   const results = await Promise.all(families.map((familyId) => revokeRefreshFamilyShared(familyId)));
-  return { count, sharedOk: results.every(Boolean) };
+  const sharedOk = results.every(Boolean);
+  if (!sharedOk) return { count: 0, sharedOk };
+  const count = tenantStore.revokeRefreshTokensForUserInOrg(userId, orgId);
+  return { count, sharedOk };
 }
