@@ -5,6 +5,8 @@
 **Report status:** work in progress — describes verified state at time of writing. This is **not** a completion declaration; remaining work is listed explicitly at the end.
 **Reporting-only:** this file records what was actually observed and verified. No test, benchmark, deployment, certification or merge is claimed that was not directly executed or returned by GitHub.
 
+> **Reading note (2026-12-29):** Sections 2, 3 and 7 are refreshed to the current verified state. Later dated addenda below supersede earlier intermediate counts; historical narrative in sections 4–22 is retained for traceability. Report status remains work-in-progress; no production deployment is claimed.
+
 ---
 
 ## 1. Original repository condition (observed at session start)
@@ -14,42 +16,93 @@
 - A parent security audit (`#227`) raised findings **QT-47 … QT-109**; individual findings were filed as issues #229 onward.
 - The four mandatory original PRs from the brief (#222, #225, #226, #228) are **no longer open** at report time. Their resolution state is recorded in section 7.
 
-## 2. Current GitHub inventory (verified via `gh`)
+## 2. Current GitHub inventory (verified 2026-12-29 via `gh`)
 
 | Metric | Count |
 |---|---|
-| Open pull requests | 10 |
-| Open issues | 67 |
-| Merged pull requests | 114 |
+| Open pull requests | 40 |
+| Open issues | 36 |
+| Merged pull requests | 148 |
 
-### Open pull requests
+Open pull requests: #321, #333, #340, #343, #344, #345, #346, #349, #354, #355, #358, #360, #363, #368, #369, #370, #371, #373, #376, #377, #378, #379, #381, #382, #385, #386, #387, #388, #389, #390, #392, #393, #394, #395, #397, #398, #399, #402, #403, #405.
 
-| PR | Title (head branch theme) | Mergeable | Verified check state |
-|---|---|---|---|
-| #323 | fix(docs): pin katex past the prototype-pollution advisory | MERGEABLE | 41 pass, 0 fail, 4 skipping |
-| #322 | fix(backend): revalidate membership on every protected request (QT-52) | MERGEABLE | 41 pass, 0 fail, 4 skipping |
-| #321 | fix(backend): canonicalize audit metadata so the hash chain survives JSONB (QT-53) | MERGEABLE | 40 pass, 0 fail, 4 skipping |
-| #320 | docs(audit): record verified QT remediation state and honest blockers | MERGEABLE | 41 pass, 0 fail, 4 skipping |
-| #319 | fix(backend): kill a session when the static key that minted it is rotated (QT-50) | MERGEABLE | 36 pass, 0 fail, 4 skipping |
-| #318 | fix(backend): reject re-added members so the last-owner invariant holds (QT-49) | MERGEABLE | 36 pass, 0 fail, 4 skipping |
-| #316 | fix(backend): create projects in the caller's tenant, never a body-supplied orgId (QT-51) | MERGEABLE | 36 pass, 0 fail, 4 skipping |
-| #303 | fix(backend): fail the request when a tenant write is not durable (QT-47) | MERGEABLE | 36 pass, 0 fail, 4 skipping |
-| #302 | fix(ml-inference): restore a resolvable dependency set and gate it in CI | MERGEABLE | 37 pass, 0 fail, 4 skipping |
-| #297 | fix(inspector): emit schema-valid, deterministic CycloneDX 1.7 CBOMs | MERGEABLE | 29 pass, 10 pending, 4 skipping, 0 fail |
-
-> All 10 open PRs report `MERGEABLE`. None were merged by this session — merge authority is the owner's (see `AGENTS.md`).
+All 67 tracked findings are represented by merged fixes or open remediation PRs (see section 3 and the canonical tracker in PR #333). Supplemental repository-wide security work not in the QT-47…QT-109 set: open PR #390 (node-forge Dependabot alerts #200–#202), open PR #403 (seven Starlette OSV advisories in the ML inference service), and open PR #405 (Dependabot coverage for 16 first-party manifest entries; repository-level automated security fixes enabled). All remain pending owner review/merge.
 
 ## 3. QT-47 … QT-109 finding statuses
 
-The findings were filed as individual issues. All of the ones this session inspected are closed by their fixing PRs, and the open remediation PRs above track specific findings. A full per-finding table was not re-derived from every issue within this session; the master tracker maintained in PR #320 (`docs(audit): record verified QT remediation state and honest blockers`) is the machine-checked record. Statuses below use only the permitted vocabulary.
+Statuses use only the required vocabulary. `VERIFIED_FIXED` means the fixing PR is merged into `main` with recorded CI/local evidence; it does **not** claim production deployment. `STILL_OPEN` includes every linked open PR (whether CI-green or blocked by requested changes) and the parent audit. This table supersedes the early-session summary.
 
-| Scope | Status |
-|---|---|
-| Findings addressed by merged PRs and closed issues | ALREADY_FIXED (per issue closure; fixing PR recorded on each issue) |
-| Findings whose PRs are still open (#303 QT-47, #318 QT-49, #319 QT-50, #316 QT-51, #322 QT-52, #321 QT-53, #297, #302) | STILL_OPEN until merged |
-| `Dependency Review` check failures on #321/#323 | BLOCKED_EXTERNAL (repository security-graph setting; see section 20) |
+Current mapping: **31 VERIFIED_FIXED**, **36 STILL_OPEN** across 67 tracked rows.
 
-> This section is deliberately conservative: it does **not** certify every closed issue as verified-fixed without re-reading each one.
+| Issue | Finding | Fixing PR | Status |
+|---|---|---|---|
+| [#227](https://github.com/humoge7502/q-trust/issues/227) | Parent audit | [#333](https://github.com/humoge7502/q-trust/pull/333) | STILL_OPEN |
+| [#229](https://github.com/humoge7502/q-trust/issues/229) | QT-47 (Critical) | [#303](https://github.com/humoge7502/q-trust/pull/303) | VERIFIED_FIXED |
+| [#230](https://github.com/humoge7502/q-trust/issues/230) | QT-48 (High) | [#402](https://github.com/humoge7502/q-trust/pull/402) | STILL_OPEN |
+| [#231](https://github.com/humoge7502/q-trust/issues/231) | QT-51 (High) | [#316](https://github.com/humoge7502/q-trust/pull/316) | VERIFIED_FIXED |
+| [#232](https://github.com/humoge7502/q-trust/issues/232) | QT-50 (High) | [#319](https://github.com/humoge7502/q-trust/pull/319) | VERIFIED_FIXED |
+| [#233](https://github.com/humoge7502/q-trust/issues/233) | QT-49 (High) | [#318](https://github.com/humoge7502/q-trust/pull/318) | VERIFIED_FIXED |
+| [#234](https://github.com/humoge7502/q-trust/issues/234) | QT-54 (High) | [#329](https://github.com/humoge7502/q-trust/pull/329) | VERIFIED_FIXED |
+| [#235](https://github.com/humoge7502/q-trust/issues/235) | QT-53 (High) | [#321](https://github.com/humoge7502/q-trust/pull/321) | STILL_OPEN |
+| [#236](https://github.com/humoge7502/q-trust/issues/236) | QT-52 (High) | [#322](https://github.com/humoge7502/q-trust/pull/322) | VERIFIED_FIXED |
+| [#237](https://github.com/humoge7502/q-trust/issues/237) | QT-55 (High) | [#352](https://github.com/humoge7502/q-trust/pull/352) | VERIFIED_FIXED |
+| [#238](https://github.com/humoge7502/q-trust/issues/238) | QT-56 (High) | [#354](https://github.com/humoge7502/q-trust/pull/354) | STILL_OPEN |
+| [#239](https://github.com/humoge7502/q-trust/issues/239) | QT-57 (High) | [#392](https://github.com/humoge7502/q-trust/pull/392) | STILL_OPEN |
+| [#240](https://github.com/humoge7502/q-trust/issues/240) | QT-59 (High) | [#378](https://github.com/humoge7502/q-trust/pull/378) | STILL_OPEN |
+| [#241](https://github.com/humoge7502/q-trust/issues/241) | QT-58 (High) | [#385](https://github.com/humoge7502/q-trust/pull/385) | STILL_OPEN |
+| [#242](https://github.com/humoge7502/q-trust/issues/242) | QT-63 (High) | [#368](https://github.com/humoge7502/q-trust/pull/368) | STILL_OPEN |
+| [#243](https://github.com/humoge7502/q-trust/issues/243) | QT-62 (High) | [#362](https://github.com/humoge7502/q-trust/pull/362) | VERIFIED_FIXED |
+| [#244](https://github.com/humoge7502/q-trust/issues/244) | QT-60 (High) | [#389](https://github.com/humoge7502/q-trust/pull/389) | STILL_OPEN |
+| [#245](https://github.com/humoge7502/q-trust/issues/245) | QT-61 (High) | [#387](https://github.com/humoge7502/q-trust/pull/387) | STILL_OPEN |
+| [#246](https://github.com/humoge7502/q-trust/issues/246) | QT-64 (High) | [#381](https://github.com/humoge7502/q-trust/pull/381) | STILL_OPEN |
+| [#247](https://github.com/humoge7502/q-trust/issues/247) | QT-65 (High) | [#399](https://github.com/humoge7502/q-trust/pull/399) | STILL_OPEN |
+| [#248](https://github.com/humoge7502/q-trust/issues/248) | QT-67 (High) | [#336](https://github.com/humoge7502/q-trust/pull/336) | VERIFIED_FIXED |
+| [#249](https://github.com/humoge7502/q-trust/issues/249) | QT-66 (High) | [#344](https://github.com/humoge7502/q-trust/pull/344) | STILL_OPEN |
+| [#250](https://github.com/humoge7502/q-trust/issues/250) | QT-71 (Medium) | [#356](https://github.com/humoge7502/q-trust/pull/356) | VERIFIED_FIXED |
+| [#251](https://github.com/humoge7502/q-trust/issues/251) | QT-68 (High) | [#341](https://github.com/humoge7502/q-trust/pull/341) | VERIFIED_FIXED |
+| [#252](https://github.com/humoge7502/q-trust/issues/252) | QT-70 (High) | [#347](https://github.com/humoge7502/q-trust/pull/347) | VERIFIED_FIXED |
+| [#253](https://github.com/humoge7502/q-trust/issues/253) | QT-69 (High) | [#386](https://github.com/humoge7502/q-trust/pull/386) | STILL_OPEN |
+| [#254](https://github.com/humoge7502/q-trust/issues/254) | QT-75 (Medium) | [#379](https://github.com/humoge7502/q-trust/pull/379) | STILL_OPEN |
+| [#255](https://github.com/humoge7502/q-trust/issues/255) | QT-73 (Medium) | [#370](https://github.com/humoge7502/q-trust/pull/370) | STILL_OPEN |
+| [#256](https://github.com/humoge7502/q-trust/issues/256) | QT-72 (Medium) | [#363](https://github.com/humoge7502/q-trust/pull/363) | STILL_OPEN |
+| [#257](https://github.com/humoge7502/q-trust/issues/257) | QT-74 (Medium) | [#358](https://github.com/humoge7502/q-trust/pull/358) | STILL_OPEN |
+| [#258](https://github.com/humoge7502/q-trust/issues/258) | QT-76 (Medium) | [#364](https://github.com/humoge7502/q-trust/pull/364) | VERIFIED_FIXED |
+| [#259](https://github.com/humoge7502/q-trust/issues/259) | QT-79 (Medium) | [#357](https://github.com/humoge7502/q-trust/pull/357) | VERIFIED_FIXED |
+| [#260](https://github.com/humoge7502/q-trust/issues/260) | QT-78 (Medium) | [#350](https://github.com/humoge7502/q-trust/pull/350) | VERIFIED_FIXED |
+| [#261](https://github.com/humoge7502/q-trust/issues/261) | QT-77 (Medium) | [#349](https://github.com/humoge7502/q-trust/pull/349) | STILL_OPEN |
+| [#262](https://github.com/humoge7502/q-trust/issues/262) | QT-83 (Medium) | [#393](https://github.com/humoge7502/q-trust/pull/393) | STILL_OPEN |
+| [#263](https://github.com/humoge7502/q-trust/issues/263) | QT-81 (Medium) | [#374](https://github.com/humoge7502/q-trust/pull/374) | VERIFIED_FIXED |
+| [#264](https://github.com/humoge7502/q-trust/issues/264) | QT-82 (Medium) | [#353](https://github.com/humoge7502/q-trust/pull/353) | VERIFIED_FIXED |
+| [#265](https://github.com/humoge7502/q-trust/issues/265) | QT-80 (Medium) | [#355](https://github.com/humoge7502/q-trust/pull/355) | STILL_OPEN |
+| [#266](https://github.com/humoge7502/q-trust/issues/266) | QT-84 (Medium) | [#398](https://github.com/humoge7502/q-trust/pull/398) | STILL_OPEN |
+| [#267](https://github.com/humoge7502/q-trust/issues/267) | QT-87 (Medium) | [#338](https://github.com/humoge7502/q-trust/pull/338) | VERIFIED_FIXED |
+| [#268](https://github.com/humoge7502/q-trust/issues/268) | QT-86 (Medium) | [#397](https://github.com/humoge7502/q-trust/pull/397) | STILL_OPEN |
+| [#269](https://github.com/humoge7502/q-trust/issues/269) | QT-85 (Medium) | [#377](https://github.com/humoge7502/q-trust/pull/377) | STILL_OPEN |
+| [#270](https://github.com/humoge7502/q-trust/issues/270) | QT-88 (Medium) | [#337](https://github.com/humoge7502/q-trust/pull/337) | VERIFIED_FIXED |
+| [#271](https://github.com/humoge7502/q-trust/issues/271) | QT-91 (Medium) | [#343](https://github.com/humoge7502/q-trust/pull/343) | STILL_OPEN |
+| [#272](https://github.com/humoge7502/q-trust/issues/272) | QT-89 (Medium) | [#375](https://github.com/humoge7502/q-trust/pull/375) | VERIFIED_FIXED |
+| [#273](https://github.com/humoge7502/q-trust/issues/273) | QT-90 (Medium) | [#346](https://github.com/humoge7502/q-trust/pull/346) | STILL_OPEN |
+| [#274](https://github.com/humoge7502/q-trust/issues/274) | QT-93 (Low) | [#395](https://github.com/humoge7502/q-trust/pull/395) | STILL_OPEN |
+| [#275](https://github.com/humoge7502/q-trust/issues/275) | QT-95 (Low) | [#332](https://github.com/humoge7502/q-trust/pull/332) | VERIFIED_FIXED |
+| [#276](https://github.com/humoge7502/q-trust/issues/276) | QT-92 (Medium) | [#345](https://github.com/humoge7502/q-trust/pull/345) | STILL_OPEN |
+| [#277](https://github.com/humoge7502/q-trust/issues/277) | QT-94 (Low) | [#342](https://github.com/humoge7502/q-trust/pull/342) | VERIFIED_FIXED |
+| [#278](https://github.com/humoge7502/q-trust/issues/278) | QT-99 (High) | [#376](https://github.com/humoge7502/q-trust/pull/376) | STILL_OPEN |
+| [#279](https://github.com/humoge7502/q-trust/issues/279) | QT-96 (Low) | [#330](https://github.com/humoge7502/q-trust/pull/330) | VERIFIED_FIXED |
+| [#280](https://github.com/humoge7502/q-trust/issues/280) | QT-97 (Low) | [#334](https://github.com/humoge7502/q-trust/pull/334) | VERIFIED_FIXED |
+| [#281](https://github.com/humoge7502/q-trust/issues/281) | QT-98 (High) | [#373](https://github.com/humoge7502/q-trust/pull/373) | STILL_OPEN |
+| [#282](https://github.com/humoge7502/q-trust/issues/282) | QT-103 (Medium) | [#371](https://github.com/humoge7502/q-trust/pull/371) | STILL_OPEN |
+| [#283](https://github.com/humoge7502/q-trust/issues/283) | QT-100 (High) | [#382](https://github.com/humoge7502/q-trust/pull/382) | STILL_OPEN |
+| [#284](https://github.com/humoge7502/q-trust/issues/284) | QT-102 (High) | [#369](https://github.com/humoge7502/q-trust/pull/369) | STILL_OPEN |
+| [#285](https://github.com/humoge7502/q-trust/issues/285) | QT-101 (Medium) | [#365](https://github.com/humoge7502/q-trust/pull/365) | VERIFIED_FIXED |
+| [#286](https://github.com/humoge7502/q-trust/issues/286) | QT-107 (Medium) | [#344](https://github.com/humoge7502/q-trust/pull/344) | STILL_OPEN |
+| [#287](https://github.com/humoge7502/q-trust/issues/287) | QT-106 (Medium) | [#366](https://github.com/humoge7502/q-trust/pull/366) | VERIFIED_FIXED |
+| [#288](https://github.com/humoge7502/q-trust/issues/288) | QT-104 (Medium) | [#339](https://github.com/humoge7502/q-trust/pull/339) | VERIFIED_FIXED |
+| [#289](https://github.com/humoge7502/q-trust/issues/289) | QT-105 (Medium) | [#340](https://github.com/humoge7502/q-trust/pull/340) | STILL_OPEN |
+| [#290](https://github.com/humoge7502/q-trust/issues/290) | QT-109 (Low) | [#328](https://github.com/humoge7502/q-trust/pull/328) | VERIFIED_FIXED |
+| [#291](https://github.com/humoge7502/q-trust/issues/291) | QT-108 (Medium) | [#360](https://github.com/humoge7502/q-trust/pull/360) | STILL_OPEN |
+| [#296](https://github.com/humoge7502/q-trust/issues/296) | Additional tracked issue | [#297](https://github.com/humoge7502/q-trust/pull/297) | VERIFIED_FIXED |
+| [#301](https://github.com/humoge7502/q-trust/issues/301) | Additional tracked issue | [#302](https://github.com/humoge7502/q-trust/pull/302) | VERIFIED_FIXED |
+| [#317](https://github.com/humoge7502/q-trust/issues/317) | Additional tracked issue | [#331](https://github.com/humoge7502/q-trust/pull/331) | VERIFIED_FIXED |
 
 ## 4. Fixes implemented this session
 
@@ -97,14 +150,12 @@ Both were fast-forwarded to the remote branch ref (`d9fba9c → a138c7c → 54af
 
 ## 7. Original mandatory PR resolutions
 
-| Original PR | Status |
+| Original PR | Resolution |
 |---|---|
-| #222 | Not open any more; referenced in this session's lineage as corrected and green (docs-parity regression test). Resolution state not re-verified here. |
-| #225 | Not open any more. Not re-verified here. |
-| #226 | Not open any more. Not re-verified here. |
-| #228 | Not open any more. Not re-verified here. |
-
-> I did not re-open or re-audit these four within this report; that is a gap the next session should close.
+| #222 | MERGED 2026-12-27T07:44:55Z as `9c846d7`; review=APPROVED |
+| #225 | MERGED 2026-12-25T18:59:49Z as `8aca453`; review=APPROVED |
+| #226 | MERGED 2026-12-25T19:18:11Z as `ed838ed`; review=APPROVED |
+| #228 | MERGED 2026-12-25T18:14:12Z as `4fef3c4`; review=APPROVED |
 
 ## 8. Review comments addressed
 
@@ -376,3 +427,5 @@ Round 192 CI update: PR #402 (QT-48, #230, head `1877e6f`) is CI-green with 40 s
 Round 193: Addressed the outstanding review feedback on the canonical master tracker PR #333 at commit `656db68` (docs-only). All 67 per-issue rows were reconciled against live GitHub PR state: `CI_VERIFIED` now means the fixing PR is merged into main with recorded evidence (production deployment explicitly not claimed), while every open PR is `PR_OPEN` with live CI and review decision, and `CHANGES_REQUESTED` rows explicitly state outstanding review blockers. Refreshed the snapshot to 36 open GitHub issues / 38 open pull requests, rebuilt the open-PR inventory table, linked previously omitted merged PRs #374/#377/#375/#373, corrected stale 'Not started' narratives for PR-backed rows, and marked #320/#327 superseded with PR #333 as the sole canonical tracker. Reconciled counts are `CI_VERIFIED` 31, `PR_OPEN` 35, `INVESTIGATING` 1, `NOT_STARTED` 0. A reviewer response was posted; CI at snapshot was 39 successful, 4 skipped, 1 in progress, no failures. Main remains `f24be68`; no merges were performed by this round.
 
 Round 194 (supplemental repo-wide security audit): The mandatory original PRs #222, #225, #226 and #228 are all merged and approved. The reported high Dependabot alert #202 plus low alerts #200/#201 (node-forge in `deploy/demo-estate`) are represented by open PR #390 head `de6ef84` (CI 40 successful, 4 skipped); no duplicate was opened. Code-scanning/OSV alert #69 reported seven Starlette advisories in `services/ml-inference`; new PR #403 head `55ad723` upgrades FastAPI to 0.168.5, adds an explicit Starlette 1.11.2 security-floor pin, updates Pydantic to 2.14.4 and uvicorn to 0.58.0, aligns the CI ML test install, and adds dependency/CI consistency tests. Local verification: 11 ML tests passed, pip resolver dry-run exited 0, CI is green (40 successful, 4 skipped). New PR #405 head `3e14d9c` adds `.github/dependabot.yml` covering all 16 first-party manifest entries (GitHub Actions, 4 npm directories, 7 pip directories, 4 Docker directories), with grouped minor/patch updates, a 3-PR limit per entry, and the required 7-day cooldown on every entry after Semgrep feedback; it also adds a stdlib-only coverage regression test wired into the Repository Layout workflow and updates `docs/GITHUB_GOVERNANCE.md`. The repository-level Dependabot automated security fixes setting was enabled and verified (`enabled=true`, `paused=false`). PR #405 verification: official SchemaStore Dependabot schema validation passed, coverage tests 3 passed, and Semgrep SAST, CodeQL, gitleaks, Dependabot config validation and Repository Layout are green; CI at snapshot was 41 successful, 2 in progress, 4 skipped with no failures. Remaining high Scorecard alerts are 25 vendored benchmark JARs (Binary-Artifacts, under `benchmarks/external/`) and one Branch-Protection score-5 warning; main branch protection already enforces 33 required checks, one code-owner approval, stale-review dismissal, and admins, and is not weakened. Main remains `f24be68`; no merges were performed by this round.
+
+Round 195: Refreshed the top-level remediation report to the current verified state. Section 2 now records 40 open PRs, 36 open issues and 148 merged PRs (2026-12-29 snapshot). Section 3 now contains a complete 67-row per-issue table generated from the canonical tracker using only the permitted statuses: 31 `VERIFIED_FIXED` (merged with recorded evidence; production deployment not claimed) and 36 `STILL_OPEN` (35 QT findings with open PRs plus parent audit #227). Section 7 now records all four mandatory original PRs #222/#225/#226/#228 as MERGED and APPROVED with dates and merge SHAs, replacing the earlier 'not re-verified' placeholder. A reading note clarifies that later dated addenda supersede historical intermediate sections. Supplemental supply-chain PR #403 (Starlette OSV remediation) is CI-green at 40/4; PR #405 (Dependabot coverage) is now fully CI-green at head `3e14d9c` with 43 successful and 4 skipped checks, and automated security fixes remain enabled; PR #390 (node-forge alerts) is CI-green at 40/4. Main remains `f24be68`; no merges were performed by this round.
