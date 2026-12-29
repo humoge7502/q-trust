@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -391,6 +393,143 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
       }
     } finally {
       await bootstrap.end();
+    }
+  }, 180_000);
+
+  it("rejects adoption while an append-only trigger is disabled, then adopts after re-enabling it", async () => {
+    const pg = await import("pg");
+    const stamp = `${process.pid}_${Date.now()}`;
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    const triggerNames = [
+      "evidence_chain_no_update",
+      "evidence_chain_no_delete",
+      "evidence_chain_no_truncate",
+    ];
+    try {
+      for (const [index, triggerName] of triggerNames.entries()) {
+        const schema = `qt85_trigger_state_${stamp}_${index}`;
+        await bootstrap.query(`CREATE SCHEMA ${schema}`);
+        const pool = new pg.default.Pool({
+          connectionString: PG_TEST_URL,
+          options: `-c search_path=${schema}`,
+        });
+        try {
+          await pool.query(readFileSync(path.join(DB_DIR, "schema.sql"), "utf8"));
+          for (const name of LEGACY_MIGRATION_FILES) {
+            await pool.query(
+              readFileSync(path.join(DB_DIR, "migrations", name), "utf8"),
+            );
+          }
+          for (const statement of RUNTIME_OWNED_DDL) {
+            await pool.query(statement);
+          }
+          await pool.query(
+            `ALTER TABLE evidence_chain DISABLE TRIGGER ${triggerName}`,
+          );
+          await expect(runMigrations(pool), `disabled ${triggerName}`).rejects.toThrow(
+            /partially initialized|does not match the supported legacy baseline/i,
+          );
+          const rejected = await pool.query(
+            "SELECT COUNT(*)::int AS n FROM schema_migrations",
+          );
+          expect(rejected.rows[0].n).toBe(0);
+          const disabled = await pool.query(
+            "SELECT tgenabled FROM pg_trigger " +
+              "WHERE tgname = $1 AND tgrelid = 'evidence_chain'::regclass",
+            [triggerName],
+          );
+          expect(disabled.rows[0].tgenabled).toBe("D");
+
+          await pool.query(
+            `ALTER TABLE evidence_chain ENABLE TRIGGER ${triggerName}`,
+          );
+          const reenabled = await runMigrations(pool);
+          expect(reenabled).toEqual({ applied: [], skipped: [], adopted: EXPECTED });
+          const adopted = await pool.query(
+            "SELECT version FROM schema_migrations ORDER BY version",
+          );
+          expect(adopted.rows.map((row) => row.version)).toEqual(EXPECTED);
+        } finally {
+          await pool.end();
+          await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+        }
+      }
+    } finally {
+      await bootstrap.end();
+    }
+  }, 180_000);
+
+  it("adopts the pre-org_id baseline before applying a later evidence_chain migration", async () => {
+    const pg = await import("pg");
+    const stamp = `${process.pid}_${Date.now()}`;
+    const schema = `qt85_org_compose_${stamp}`;
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    const migrationDir = await mkdtemp(path.join(tmpdir(), "qt85-compose-"));
+    await bootstrap.query(`CREATE SCHEMA ${schema}`);
+    const pool = new pg.default.Pool({
+      connectionString: PG_TEST_URL,
+      options: `-c search_path=${schema}`,
+    });
+    try {
+      await pool.query(readFileSync(path.join(DB_DIR, "schema.sql"), "utf8"));
+      for (const name of LEGACY_MIGRATION_FILES) {
+        await pool.query(
+          readFileSync(path.join(DB_DIR, "migrations", name), "utf8"),
+        );
+      }
+      for (const statement of RUNTIME_OWNED_DDL) {
+        await pool.query(statement);
+      }
+      for (const name of ["000_baseline.sql", ...LEGACY_MIGRATION_FILES]) {
+        await writeFile(
+          path.join(migrationDir, name),
+          readFileSync(path.join(DB_DIR, "migrations", name)),
+        );
+      }
+      // Synthetic #389 composition: migration 016 lands after legacy
+      // adoption has validated and recorded the pre-org_id baseline.
+      await writeFile(
+        path.join(migrationDir, "016_evidence_org_id.sql"),
+        [
+          "ALTER TABLE evidence_chain ADD COLUMN IF NOT EXISTS org_id TEXT;",
+          "CREATE INDEX IF NOT EXISTS evidence_chain_org_idx " +
+            "ON evidence_chain (org_id, chain_index);",
+          "",
+        ].join("\n"),
+      );
+
+      const composed = await runMigrations(pool, { migrationDir });
+      expect(composed).toEqual({
+        applied: ["016_evidence_org_id"],
+        skipped: [],
+        adopted: EXPECTED,
+      });
+      const orgColumn = await pool.query(
+        "SELECT data_type, is_nullable FROM information_schema.columns " +
+          "WHERE table_schema = $1 AND table_name = 'evidence_chain' " +
+          "AND column_name = 'org_id'",
+        [schema],
+      );
+      expect(orgColumn.rows[0]).toEqual({ data_type: "text", is_nullable: "YES" });
+      const orgIndex = await pool.query(
+        "SELECT indexname FROM pg_indexes " +
+          "WHERE schemaname = $1 AND tablename = 'evidence_chain' " +
+          "AND indexname = 'evidence_chain_org_idx'",
+        [schema],
+      );
+      expect(orgIndex.rows[0]?.indexname).toBe("evidence_chain_org_idx");
+
+      const rerun = await runMigrations(pool, { migrationDir });
+      expect(rerun).toEqual({
+        applied: [],
+        skipped: [...EXPECTED, "016_evidence_org_id"],
+        adopted: [],
+      });
+    } finally {
+      await pool.end();
+      await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await bootstrap.end();
+      await rm(migrationDir, { recursive: true, force: true });
     }
   }, 180_000);
 
