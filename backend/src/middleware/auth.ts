@@ -568,8 +568,14 @@ export async function requireApiKeyOrEnterprise(
       let user;
       try {
         user = await revalidatedEnterpriseUserAuthoritative(claims);
-      } catch {
-        user = null;
+      } catch (err) {
+        // QT-86: keep authority outages distinct from revoked membership,
+        // matching requireEnterpriseAuth.
+        request.log.error({ err }, 'Enterprise membership authority lookup failed');
+        return reply.code(503).send({
+          error: 'Enterprise account state is temporarily unavailable',
+          code: 'enterprise_authority_unavailable',
+        });
       }
       if (!user) {
         return reply.code(401).send({

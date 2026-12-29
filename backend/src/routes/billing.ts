@@ -114,7 +114,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
   server.post(
     "/v1/billing/checkout",
     {
-      preHandler: [requirePermission("billing:manage"), requireVerifiedEnterpriseEmail],
+      preHandler: [requirePermission("billing:manage")],
       schema: {
         body: Type.Object({
           targetPlan: PlanTierSchema,
@@ -128,6 +128,15 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         targetPlan: PlanTier;
         billingCycle?: "monthly" | "annual";
       };
+      // QT-86: verification gates paid checkout only; downgrading to the free
+      // tier keeps its immediate self-serve behaviour for permitted callers.
+      if (body.targetPlan !== "free") {
+        // requireVerifiedEnterpriseEmail is async and sends its own reply on
+        // failure; FastifyReply is thenable, so check reply.sent rather than
+        // the resolved value.
+        await requireVerifiedEnterpriseEmail(request, reply);
+        if (reply.sent) return;
+      }
       const checkout = createBillingCheckout({
         orgId: claims.orgId,
         targetPlan: body.targetPlan,

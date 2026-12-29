@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildServer } from "../src/server.js";
 import { tenantStore } from "../src/services/tenant-store.js";
@@ -30,6 +30,10 @@ describe("QT-52 — membership is revalidated on every protected request", () =>
 
   afterAll(async () => {
     await app.close();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   async function onboardOrg(orgName: string, email: string) {
@@ -211,5 +215,37 @@ describe("QT-52 — membership is revalidated on every protected request", () =>
     });
     expect(after.statusCode).toBe(401);
     expect((after.json() as { code?: string }).code).toBe("membership_revoked");
+  });
+
+  it("returns an availability error, not membership_revoked, when authority lookup fails", async () => {
+    const uniq = Date.now();
+    const owner = await onboardOrg(`QT52 Outage-${uniq}`, `owner4-${uniq}@qt52.example`);
+
+    vi.spyOn(tenantStore, "getAuthoritativeAuthUserById").mockRejectedValueOnce(
+      new Error("database connection lost"),
+    );
+    const enterpriseGate = await app.inject({
+      method: "GET",
+      url: "/v1/enterprise/projects",
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+    });
+    expect(enterpriseGate.statusCode).toBe(503);
+    expect((enterpriseGate.json() as { code?: string }).code).toBe(
+      "enterprise_authority_unavailable",
+    );
+
+    vi.spyOn(tenantStore, "getAuthoritativeAuthUserById").mockRejectedValueOnce(
+      new Error("database connection lost"),
+    );
+    const mixedGate = await app.inject({
+      method: "POST",
+      url: "/v1/write/assets",
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+      payload: { cbomHash: `0x${"cd".repeat(32)}`, orgDid: `did:qtrust:org:${owner.organization.id}` },
+    });
+    expect(mixedGate.statusCode).toBe(503);
+    expect((mixedGate.json() as { code?: string }).code).toBe(
+      "enterprise_authority_unavailable",
+    );
   });
 });

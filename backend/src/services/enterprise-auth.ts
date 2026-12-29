@@ -464,12 +464,18 @@ export function signInvitationToken(params: {
   fullName: string;
   role: EnterpriseRole;
 }): { token: string; expiresAt: string } {
+  const normalizedFullName = params.fullName.trim();
+  // QT-86: verifyInvitationToken enforces a 2-character minimum on the
+  // trimmed name; refuse to mint a token that could never be accepted.
+  if (normalizedFullName.length < 2 || normalizedFullName.length > 120) {
+    throw new Error("Invitation full name must be 2-120 characters after trimming");
+  }
   const now = Math.floor(Date.now() / 1000);
   const payload: InvitationTokenPayload = {
     jti: randomUUID(),
     orgId: params.orgId,
     email: params.email.trim().toLowerCase(),
-    fullName: params.fullName.trim(),
+    fullName: normalizedFullName,
     role: params.role,
     exp: now + INVITATION_TTL_SECONDS,
   };

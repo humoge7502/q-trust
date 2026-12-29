@@ -57,9 +57,15 @@ Additional production settings to pin explicitly:
   shared `QTRUST_BILLING_WEBHOOK_SECRET`), optional
   `QTRUST_BILLING_SUCCESS_URL` / `QTRUST_BILLING_CANCEL_URL`. Without these,
   paid checkout stays `pending_payment` and reports `purchasable: false`
-- Email verification delivery (CTO-J, optional): `QTRUST_EMAIL_WEBHOOK_URL`
-  (+ optional `QTRUST_EMAIL_WEBHOOK_TOKEN`); absent → `delivered: false`,
-  `providerConfigured: false` (no fake success)
+- Email verification and invitation/recovery delivery (QT-86):
+  `QTRUST_EMAIL_WEBHOOK_URL` (HTTPS URL in production; startup rejects
+  `http://`) + optional `QTRUST_EMAIL_WEBHOOK_TOKEN`. In production this must
+  be provisioned and validated **before** relying on the verified-email gate:
+  without it, verification/invitation delivery reports `delivered: false`,
+  tokens are never returned in production responses, and unverified users
+  cannot pass paid checkout or member-invitation gates (`403
+  email_verification_required`). If absent outside production, delivery stays
+  honestly reported as `delivered: false`, `providerConfigured: false`.
 - `QTRUST_TENANT_KEY_PEPPER` (>=16 chars) — HMAC pepper for `qt_ent_` tenant
   API-key digests; falls back to `QTRUST_JWT_SECRET`
 

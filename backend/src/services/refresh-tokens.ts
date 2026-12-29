@@ -59,6 +59,39 @@ export function issueRefreshToken(params: {
   };
 }
 
+/**
+ * QT-86: issue a refresh token only while the authenticated credential version
+ * still matches the durable authority, inside the same locked authority
+ * transaction. A password reset that commits while login is verifying the
+ * password therefore cannot be followed by a fresh refresh token that
+ * survives the reset.
+ */
+export async function issueRefreshTokenAuthoritative(params: {
+  userId: string;
+  orgId: string;
+  expectedCredentialVersion: string;
+  familyId?: string;
+  store?: TenantStore;
+}): Promise<RefreshTokenBundle | null> {
+  const store = params.store ?? tenantStore;
+  const raw = newRawToken();
+  const expiresAt = new Date(Date.now() + refreshTokenTtlMs()).toISOString();
+  const issued = await store.issueRefreshTokenAuthoritatively({
+    userId: params.userId,
+    orgId: params.orgId,
+    tokenHash: hashRefreshToken(raw),
+    familyId: params.familyId,
+    expiresAt,
+    expectedCredentialVersion: params.expectedCredentialVersion,
+  });
+  if (!issued.ok) return null;
+  return {
+    refreshToken: raw,
+    refreshTokenExpiresAt: issued.record.expiresAt,
+    familyId: issued.record.familyId,
+  };
+}
+
 export type RefreshRotationResult =
   | {
       ok: true;

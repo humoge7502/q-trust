@@ -38,8 +38,29 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_CODEBERT_URL` / `QTRUST_ML_API_KEY` | `api`, `ml-inference` | Internal ML endpoint + shared service key |
 | `QTRUST_CODEBERT_REVISION` | `ml-inference` | Pinned Hugging Face commit SHA (`QTRUST_ML_STRICT=1` rejects `main`) |
 | `QTRUST_BILLING_WEBHOOK_SECRET` | `api` | Stripe / billing provider webhook signing secret |
+| `QTRUST_EMAIL_WEBHOOK_URL` | `api` | HTTPS email-delivery webhook required in production before the verified-email checkout/invitation gates can be satisfied; `http://` is rejected at startup. Optional `QTRUST_EMAIL_WEBHOOK_TOKEN` for bearer auth |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
+
+### Email-delivery prerequisite for the verified-email gate (QT-86)
+
+Production `requireVerifiedEnterpriseEmail` gates paid checkout (`targetPlan`
+`pro`/`enterprise`), member invitations, tenant API-key creation, and KMS key
+rotation. Provision and validate email delivery **before** enabling these flows
+in production:
+
+1. Configure `QTRUST_EMAIL_WEBHOOK_URL` with an `https://` endpoint (and
+   optional `QTRUST_EMAIL_WEBHOOK_TOKEN`). Startup (`assertRuntimeConfig()`)
+   fails closed if a non-HTTPS URL is configured in production, and
+   `deliverEmailToken` refuses to transmit tokens to a non-HTTPS URL.
+2. Deploy, then verify a real user receives the verification link: request
+   `POST /v1/enterprise/auth/email/verification-token` and confirm the response
+   reports `delivered: true` and `providerConfigured: true` (production
+   responses never include the token itself).
+3. Only then onboard production users. Without email delivery, users cannot
+   verify their address and gated actions return `403
+   email_verification_required`; member invitation responses still report
+   `delivered: false` rather than claiming success.
 
 ## 4. Database Migrations & Backup / Restore
 

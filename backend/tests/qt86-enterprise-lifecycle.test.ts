@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID, scryptSync } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import {
@@ -26,6 +26,7 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
   let server: FastifyInstance;
   const originalEnv = process.env;
   let counter = 0;
+  let clientIpCounter = 0;
 
   beforeAll(async () => {
     const { buildServer } = await import("../src/server.js");
@@ -49,6 +50,8 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
 
   afterEach(() => {
     process.env = originalEnv;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   function uniqueEmail(prefix: string): string {
@@ -57,9 +60,11 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
   }
 
   async function onboard(email: string, organizationName: string) {
+    clientIpCounter += 1;
     const res = await server.inject({
       method: "POST",
       url: "/v1/billing/onboard",
+      remoteAddress: `127.0.1.${(clientIpCounter % 200) + 10}`,
       payload: {
         organizationName,
         ownerEmail: email,
@@ -437,6 +442,16 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     expect(blockedCheckout.statusCode).toBe(403);
     expect(blockedCheckout.json()).toMatchObject({ code: "email_verification_required" });
 
+    // Free-tier downgrade is self-serve and not blocked by the paid-checkout gate.
+    const freeCheckout = await server.inject({
+      method: "POST",
+      url: "/v1/billing/checkout",
+      headers,
+      payload: { targetPlan: "free", billingCycle: "monthly" },
+    });
+    expect(freeCheckout.statusCode).toBe(200);
+    expect(freeCheckout.json()).toMatchObject({ status: "completed", planTier: "free" });
+
     const tokenRes = await server.inject({
       method: "POST",
       url: "/v1/enterprise/auth/email/verification-token",
@@ -618,5 +633,218 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
       }),
     ).rejects.toBeInstanceOf(TenantAuthorityUnavailableError);
     await expect(store.getAuthoritativeAuthUserById("missing-user", "org")).resolves.toBeNull();
+  });
+
+  it("uses authoritative email-verification state and reports authority outages", async () => {
+    process.env.QTRUST_REQUIRE_EMAIL_VERIFICATION = "1";
+    const ownerEmail = uniqueEmail("authverify");
+    const owner = await onboard(ownerEmail, "Authoritative Verification Co");
+    const headers = { authorization: `Bearer ${owner.accessToken}` };
+    const user = tenantStore.getUserByEmail(ownerEmail)!;
+    const membership = tenantStore.getMembershipForUser(user.id, owner.organization.id)!;
+    expect(user.emailVerified).not.toBe(true);
+
+    // Local cache is stale (unverified) while the durable authority says verified.
+    const authoritative = {
+      user: { ...user, emailVerified: true, emailVerifiedAt: new Date().toISOString() },
+      membership,
+    };
+    const allowSpy = vi
+      .spyOn(tenantStore, "getAuthoritativeAuthUserById")
+      .mockResolvedValue(authoritative);
+    const allowed = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers,
+      payload: { email: uniqueEmail("authverify-ok"), fullName: "Allowed User", role: "viewer" },
+    });
+    expect(allowed.statusCode).toBe(202);
+    allowSpy.mockRestore();
+
+    // Authentication succeeds, then the email-verification authority lookup fails.
+    const outageSpy = vi
+      .spyOn(tenantStore, "getAuthoritativeAuthUserById")
+      .mockResolvedValueOnce(authoritative)
+      .mockRejectedValueOnce(new Error("database unavailable"));
+    const outage = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers,
+      payload: { email: uniqueEmail("authverify-outage"), fullName: "Outage User", role: "viewer" },
+    });
+    expect(outage.statusCode).toBe(503);
+    expect(outage.json()).toMatchObject({ code: "enterprise_authority_unavailable" });
+    outageSpy.mockRestore();
+  });
+
+  it("rechecks the seat quota at invitation acceptance and keeps over-limit invites redeemable", async () => {
+    const owner = await onboard(uniqueEmail("seat-owner"), "Seat Quota Co");
+    const headers = { authorization: `Bearer ${owner.accessToken}` };
+    const firstEmail = uniqueEmail("seat-one");
+    const secondEmail = uniqueEmail("seat-two");
+    const firstInvite = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers,
+      payload: { email: firstEmail, fullName: "Seat One", role: "viewer" },
+    });
+    const secondInvite = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers,
+      payload: { email: secondEmail, fullName: "Seat Two", role: "viewer" },
+    });
+    expect(firstInvite.statusCode).toBe(202);
+    expect(secondInvite.statusCode).toBe(202);
+
+    const acceptedFirst = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/invitations/accept",
+      payload: { token: firstInvite.json().token, password: PASSWORD },
+    });
+    expect(acceptedFirst.statusCode).toBe(201);
+
+    const rejectedSecond = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/invitations/accept",
+      payload: { token: secondInvite.json().token, password: PASSWORD },
+    });
+    expect(rejectedSecond.statusCode).toBe(402);
+    expect(rejectedSecond.json()).toMatchObject({ code: "quota_exceeded" });
+    expect(tenantStore.getUserByEmail(secondEmail)).toBeNull();
+    expect(tenantStore.listOrgMembers(owner.organization.id)).toHaveLength(2);
+
+    const firstMembership = tenantStore
+      .listOrgMembers(owner.organization.id)
+      .find((member) => member.email === firstEmail)!.membershipId;
+    const removed = await server.inject({
+      method: "DELETE",
+      url: `/v1/enterprise/org/members/${firstMembership}`,
+      headers,
+    });
+    expect(removed.statusCode).toBe(200);
+    const retried = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/invitations/accept",
+      payload: { token: secondInvite.json().token, password: PASSWORD },
+    });
+    expect(retried.statusCode).toBe(201);
+  });
+
+  it("rejects invitations whose trimmed name would fail verification", async () => {
+    const owner = await onboard(uniqueEmail("name-owner"), "Invitation Name Co");
+    const res = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+      payload: { email: uniqueEmail("bad-name"), fullName: " A", role: "viewer" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "invalid_full_name" });
+    expect(tenantStore.listOrgMembers(owner.organization.id)).toHaveLength(1);
+  });
+
+  it("makes recovery responses uniform and decoupled from webhook latency", async () => {
+    const email = uniqueEmail("recovery-uniform");
+    await onboard(email, "Recovery Uniform Co");
+    let resolveFetch!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      resolveFetch = resolve;
+    });
+    const fetchMock = vi.fn(() => pending);
+    vi.stubGlobal("fetch", fetchMock);
+    process.env.QTRUST_EMAIL_WEBHOOK_URL = "https://mail.example.invalid/hook";
+
+    const known = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/password/forgot",
+      payload: { email },
+    });
+    expect(known.statusCode).toBe(200);
+    expect(known.json().expiresAt).toMatch(/\.000Z$/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    resolveFetch(new Response("{}", { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const unknown = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/password/forgot",
+      payload: { email: uniqueEmail("recovery-unknown") },
+    });
+    expect(unknown.statusCode).toBe(200);
+    expect(unknown.json().expiresAt).toMatch(/\.000Z$/);
+    expect(unknown.json()).toMatchObject({
+      requested: true,
+      providerConfigured: true,
+    });
+  });
+
+  it("refuses to send recovery tokens to an http webhook in production", async () => {
+    const email = uniqueEmail("recovery-https");
+    await onboard(email, "Recovery HTTPS Co");
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousJwtSecret = process.env.QTRUST_JWT_SECRET;
+    process.env.NODE_ENV = "production";
+    process.env.QTRUST_JWT_SECRET = "x".repeat(32);
+    process.env.QTRUST_EMAIL_WEBHOOK_URL = "http://mail.example.invalid/hook";
+    try {
+      const res = await server.inject({
+        method: "POST",
+        url: "/v1/enterprise/auth/password/forgot",
+        payload: { email },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().token).toBeUndefined();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(res.json().expiresAt).toMatch(/\.000Z$/);
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+      if (previousJwtSecret === undefined) delete process.env.QTRUST_JWT_SECRET;
+      else process.env.QTRUST_JWT_SECRET = previousJwtSecret;
+    }
+  });
+
+  it("retains consumed invitation ids until expiry instead of evicting after 10k", () => {
+    const store = new TenantStore();
+    const future = Date.now() + 3600_000;
+    store.consumeInvitation("first-invite", future);
+    for (let i = 0; i < 10_050; i += 1) {
+      store.consumeInvitation(`later-${i}`, future);
+    }
+    expect(store.isInvitationConsumed("first-invite")).toBe(true);
+    const snapshot = store.exportState();
+    expect(
+      snapshot.consumedInvitations?.find((record) => record.id === "first-invite")?.expiresAt,
+    ).toBe(future);
+    const restored = new TenantStore();
+    restored.importState(JSON.parse(JSON.stringify(snapshot)));
+    expect(restored.isInvitationConsumed("first-invite")).toBe(true);
+
+    const expired = new TenantStore();
+    expired.consumeInvitation("expired-invite", Date.now() - 1000);
+    expect(expired.isInvitationConsumed("expired-invite")).toBe(false);
+    expect(expired.exportState().consumedInvitations).toBeUndefined();
+  });
+
+  it("refuses to issue a refresh token when the credential version changed", async () => {
+    const store = new TenantStore();
+    const user = store.createUser({
+      email: uniqueEmail("refresh-stale"),
+      fullName: "Refresh Stale",
+      passwordHash: hashPassword(PASSWORD),
+    });
+    const staleVersion = user.credentialVersion!;
+    store.updateUserPassword(user.id, hashPassword("ReplacementPassword2027!"));
+    const issued = await store.issueRefreshTokenAuthoritatively({
+      userId: user.id,
+      orgId: "org-refresh-stale",
+      tokenHash: "hash-refresh-stale",
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      expectedCredentialVersion: staleVersion,
+    });
+    expect(issued).toEqual({ ok: false, reason: "credential_changed" });
+    expect(store.getRefreshTokenByHash("hash-refresh-stale")).toBeNull();
   });
 });

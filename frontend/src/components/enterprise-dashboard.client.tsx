@@ -32,6 +32,24 @@ interface UserInfo {
   role: EnterpriseRole;
 }
 
+interface OrganizationChoice {
+  id: string;
+  name: string | null;
+  role: EnterpriseRole;
+}
+
+class HttpError extends Error {
+  readonly status: number;
+  readonly data: Record<string, unknown>;
+
+  constructor(message: string, status: number, data: Record<string, unknown>) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+    this.data = data;
+  }
+}
+
 interface ProjectSummary {
   id: string;
   name: string;
@@ -336,6 +354,8 @@ export function EnterpriseDashboard() {
   const [auditAccessDenied, setAuditAccessDenied] = useState(false);
   const [billing, setBilling] = useState<SubscriptionSummary | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [organizationChoices, setOrganizationChoices] = useState<OrganizationChoice[]>([]);
+  const [selectedOrgId, setSelectedOrgId] = useState<string>("");
 
   // Asset filters
   const [assetSearch, setAssetSearch] = useState("");
@@ -395,7 +415,12 @@ export function EnterpriseDashboard() {
       const res = await fetch(`/api${path}`, { ...init, headers });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+        const payload = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+        throw new HttpError(
+          typeof payload.error === "string" ? payload.error : `Request failed (${res.status})`,
+          res.status,
+          payload,
+        );
       }
       return data as T;
     },
@@ -555,9 +580,15 @@ export function EnterpriseDashboard() {
             })
           : await apiFetch<{ accessToken: string; refreshToken?: string }>("/v1/enterprise/auth/login", {
               method: "POST",
-              body: JSON.stringify({ email, password }),
+              body: JSON.stringify({
+                email,
+                password,
+                ...(selectedOrgId ? { orgId: selectedOrgId } : {}),
+              }),
             });
 
+      setOrganizationChoices([]);
+      setSelectedOrgId("");
       window.sessionStorage.setItem(TOKEN_STORAGE_KEY, res.accessToken);
       if (res.refreshToken) {
         window.sessionStorage.setItem(REFRESH_STORAGE_KEY, res.refreshToken);
@@ -566,6 +597,26 @@ export function EnterpriseDashboard() {
       setToken(res.accessToken);
       await refreshWorkspace(res.accessToken, selectedProjectId);
     } catch (err) {
+      if (
+        authMode === "login" &&
+        err instanceof HttpError &&
+        err.status === 409 &&
+        err.data.code === "organization_selection_required"
+      ) {
+        const rawChoices = Array.isArray(err.data.organizations) ? err.data.organizations : [];
+        const choices = rawChoices.filter(
+          (choice): choice is OrganizationChoice =>
+            typeof choice === "object" &&
+            choice !== null &&
+            typeof (choice as { id?: unknown }).id === "string",
+        );
+        setOrganizationChoices(choices);
+        setSelectedOrgId(choices[0]?.id ?? "");
+        setAuthError(
+          choices.length > 0 ? "Select an organization to continue." : err.message,
+        );
+        return;
+      }
       setAuthError(err instanceof Error ? err.message : "Authentication failed");
     } finally {
       setBusy(false);
@@ -775,19 +826,33 @@ export function EnterpriseDashboard() {
     if (!token || !inviteEmail.trim() || !inviteName.trim()) return;
     setBusy(true);
     try {
-      await apiFetch("/v1/enterprise/org/members", {
-        method: "POST",
-        body: JSON.stringify({
-          email: inviteEmail.trim(),
-          fullName: inviteName.trim(),
-          password: invitePassword,
-          role: inviteRole,
-        }),
-      });
+      const invitedEmail = inviteEmail.trim();
+      const res = await apiFetch<{ delivered?: boolean; providerConfigured?: boolean }>(
+        "/v1/enterprise/org/members",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            email: invitedEmail,
+            fullName: inviteName.trim(),
+            password: invitePassword,
+            role: inviteRole,
+          }),
+        },
+      );
       setInviteEmail("");
       setInviteName("");
       await refreshWorkspace(token, selectedProjectId);
-      setStatusBanner(`Invited member with role ${inviteRole}.`);
+      if (res.delivered === true) {
+        setStatusBanner(`Invited member with role ${inviteRole}.`);
+      } else if (res.providerConfigured) {
+        setStatusBanner(
+          `Invitation for ${invitedEmail} was recorded, but email delivery failed. Retry the invite or share the invitation token manually.`,
+        );
+      } else {
+        setStatusBanner(
+          `Invitation for ${invitedEmail} was recorded, but email delivery is not configured. Configure QTRUST_EMAIL_WEBHOOK_URL and retry the invite.`,
+        );
+      }
     } catch (err) {
       setStatusBanner(err instanceof Error ? err.message : "Failed to invite member");
     } finally {
@@ -973,7 +1038,12 @@ export function EnterpriseDashboard() {
           <div className="mt-6 flex gap-2 border-b border-night-edge pb-4">
             <button
               type="button"
-              onClick={() => setAuthMode("onboard")}
+              onClick={() => {
+                setAuthMode("onboard");
+                setOrganizationChoices([]);
+                setSelectedOrgId("");
+                setAuthError(null);
+              }}
               className={`rounded-lg px-4 py-2 text-sm font-medium ${
                 authMode === "onboard"
                   ? "bg-quantum text-night"
@@ -984,7 +1054,12 @@ export function EnterpriseDashboard() {
             </button>
             <button
               type="button"
-              onClick={() => setAuthMode("login")}
+              onClick={() => {
+                setAuthMode("login");
+                setOrganizationChoices([]);
+                setSelectedOrgId("");
+                setAuthError(null);
+              }}
               className={`rounded-lg px-4 py-2 text-sm font-medium ${
                 authMode === "login"
                   ? "bg-quantum text-night"
@@ -1058,6 +1133,27 @@ export function EnterpriseDashboard() {
                 className="mt-1 w-full rounded-lg border border-night-edge bg-night-raised px-3 py-2 text-sm text-white"
               />
             </div>
+
+            {authMode === "login" && organizationChoices.length > 0 && (
+              <div>
+                <label htmlFor="ent-organization" className="block text-xs font-medium text-night-ink-soft">
+                  Organization
+                </label>
+                <select
+                  id="ent-organization"
+                  aria-label="Organization"
+                  value={selectedOrgId}
+                  onChange={(e) => setSelectedOrgId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-night-edge bg-night-raised px-3 py-2 text-sm text-white"
+                >
+                  {organizationChoices.map((choice) => (
+                    <option key={choice.id} value={choice.id}>
+                      {choice.name ?? "Unnamed organization"} ({choice.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {authError && (
               <p role="alert" className="rounded-lg border border-night-danger/40 bg-night-danger-surface/60 px-3 py-2 text-sm text-night-danger">

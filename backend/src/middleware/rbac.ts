@@ -150,9 +150,15 @@ export async function requireEnterpriseAuth(
   let user: AccessTokenClaims | null = null;
   try {
     user = await revalidatedEnterpriseUserAuthoritative(claims);
-  } catch {
-    // Durable authority could not be verified — fail closed.
-    user = null;
+  } catch (err) {
+    // QT-86: an authority outage is not evidence that the membership was
+    // revoked. Deny access, but keep the availability failure distinct so
+    // clients/operators can tell a DB outage from an invalid session.
+    request.log.error({ err }, "Enterprise membership authority lookup failed");
+    return reply.code(503).send({
+      error: "Enterprise account state is temporarily unavailable",
+      code: "enterprise_authority_unavailable",
+    });
   }
   if (!user) {
     return reply.code(401).send({
@@ -197,8 +203,23 @@ export async function requireVerifiedEnterpriseEmail(
     process.env.NODE_ENV === "production" ||
     process.env.QTRUST_REQUIRE_EMAIL_VERIFICATION === "1";
   if (!enforce) return undefined;
-  const user = tenantStore.getUserById(claims.sub);
-  if (!user || user.emailVerified !== true) {
+  // QT-86: read the authoritative user state rather than this replica's
+  // potentially stale cache, so verification performed on another replica is
+  // observed immediately. An authority outage stays an availability error.
+  let authenticated: Awaited<
+    ReturnType<typeof tenantStore.getAuthoritativeAuthUserById>
+  >;
+  try {
+    authenticated = await tenantStore.getAuthoritativeAuthUserById(claims.sub, claims.orgId);
+  } catch (err) {
+    request.log.error({ err }, "Enterprise email-verification authority lookup failed");
+    return reply.code(503).send({
+      error: "Enterprise account state is temporarily unavailable",
+      code: "enterprise_authority_unavailable",
+    });
+  }
+  const user = authenticated?.user ?? null;
+  if (!authenticated?.membership || !user || user.emailVerified !== true) {
     return reply.code(403).send({
       error: "Verify your email address before performing this action",
       code: "email_verification_required",

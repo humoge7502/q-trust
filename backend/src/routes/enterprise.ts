@@ -23,7 +23,7 @@ import {
   recordLoginSuccess,
 } from "../services/login-throttle.js";
 import {
-  issueRefreshToken,
+  issueRefreshTokenAuthoritative,
   revokeRefreshToken,
   rotateRefreshTokenAuthoritative,
 } from "../services/refresh-tokens.js";
@@ -75,8 +75,24 @@ async function deliverEmailToken(params: {
   expiresAt: string;
 }): Promise<{ delivered: boolean; providerConfigured: boolean }> {
   const webhookUrl = process.env.QTRUST_EMAIL_WEBHOOK_URL?.trim();
+  const providerConfigured = Boolean(webhookUrl);
   let delivered = false;
   if (webhookUrl) {
+    // QT-86: enforce transport security at the point of use as well as at
+    // startup so a misconfigured plaintext webhook can never receive tokens.
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(webhookUrl);
+    } catch {
+      parsed = null;
+    }
+    const production = process.env.NODE_ENV === "production";
+    const protocolAllowed =
+      parsed !== null &&
+      (parsed.protocol === "https:" || (!production && parsed.protocol === "http:"));
+    if (!protocolAllowed) {
+      return { delivered: false, providerConfigured };
+    }
     try {
       const res = await fetch(webhookUrl, {
         method: "POST",
@@ -99,7 +115,7 @@ async function deliverEmailToken(params: {
       delivered = false;
     }
   }
-  return { delivered, providerConfigured: Boolean(webhookUrl) };
+  return { delivered, providerConfigured };
 }
 
 export async function registerEnterpriseRoutes(server: FastifyInstance): Promise<void> {
@@ -219,14 +235,30 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         }
         trackAnalytics(request.log, "login_succeeded", { role: membership.role });
         const org = tenantStore.getOrganization(membership.orgId);
+        const credentialVersion =
+          user.credentialVersion ?? credentialVersionForPasswordHash(user.passwordHash);
+        // QT-86: issue the refresh token only inside the locked authority
+        // transaction while the verified credential version is still current,
+        // so a concurrent password reset cannot leave a live session behind.
+        const refresh = await issueRefreshTokenAuthoritative({
+          userId: user.id,
+          orgId: membership.orgId,
+          expectedCredentialVersion: credentialVersion,
+        });
+        if (!refresh) {
+          trackAnalytics(request.log, "login_failed", { reason: "credential_changed" });
+          return reply.code(401).send({
+            error: "Your credentials changed during sign-in. Please sign in again.",
+            code: "credential_changed",
+          });
+        }
         const auth = signAccessToken({
           userId: user.id,
           email: user.email,
           orgId: membership.orgId,
           role: membership.role,
-          credentialVersion: user.credentialVersion,
+          credentialVersion,
         });
-        const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
         tenantStore.appendAuditLog({
           orgId: membership.orgId,
           actorUserId: user.id,
@@ -466,6 +498,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           fullName: invitation.fullName,
           role: invitation.role,
           passwordHash,
+          expiresAt: invitation.exp * 1000,
         });
       } catch {
         return reply.code(503).send({
@@ -496,6 +529,20 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         return reply.code(400).send({
           error: "A password is required to accept an invitation for a new account",
           code: "password_required",
+        });
+      }
+      if (accepted.status === "seat_quota_exceeded") {
+        return reply.code(402).send({
+          error: "Seat limit reached for current plan. Upgrade to add more members.",
+          code: "quota_exceeded",
+          quota: {
+            allowed: false,
+            planTier: accepted.quota.planTier,
+            resource: "seats",
+            used: accepted.quota.used,
+            limit: accepted.quota.limit,
+            remaining: Math.max(0, accepted.quota.limit - accepted.quota.used),
+          },
         });
       }
       const { user, membership, organization: org } = accepted;
@@ -539,6 +586,12 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           code: "enterprise_authority_unavailable",
         });
       }
+      // QT-86: compute the public expiry the same way for known and unknown
+      // accounts (whole-second, matching token issue time) so the response
+      // shape does not reveal whether the account exists.
+      const publicExpiresAt = new Date(
+        (Math.floor(Date.now() / 1000) + RECOVERY_TOKEN_TTL_SECONDS) * 1000,
+      ).toISOString();
       let issued: { token: string; expiresAt: string } | null = null;
       if (user) {
         issued = signRecoveryToken({
@@ -547,20 +600,22 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           version:
             user.credentialVersion ?? credentialVersionForPasswordHash(user.passwordHash),
         });
-        await deliverEmailToken({
+        // Delivery is decoupled from the response path so its latency does not
+        // distinguish known from unknown accounts.
+        void deliverEmailToken({
           to: user.email,
           token: issued.token,
           purpose: "password-reset",
           expiresAt: issued.expiresAt,
+        }).catch((err) => {
+          request.log.warn({ err }, "Password recovery email delivery failed");
         });
       }
       // Keep the response identical for known and unknown addresses.
       return reply.code(200).send({
         requested: true,
         providerConfigured: Boolean(process.env.QTRUST_EMAIL_WEBHOOK_URL?.trim()),
-        expiresAt:
-          issued?.expiresAt ??
-          new Date(Date.now() + RECOVERY_TOKEN_TTL_SECONDS * 1000).toISOString(),
+        expiresAt: publicExpiresAt,
         ...(process.env.NODE_ENV !== "production" && issued ? { token: issued.token } : {}),
       });
     },
@@ -734,10 +789,17 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         }
       }
       const email = body.email.trim().toLowerCase();
+      const fullName = body.fullName.trim();
+      if (fullName.length < 2) {
+        return reply.code(400).send({
+          error: "Full name must be at least 2 characters",
+          code: "invalid_full_name",
+        });
+      }
       const invitation = signInvitationToken({
         orgId: claims.orgId,
         email,
-        fullName: body.fullName,
+        fullName,
         role: body.role,
       });
       const delivery = await deliverEmailToken({

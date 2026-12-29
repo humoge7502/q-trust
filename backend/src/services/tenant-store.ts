@@ -10,6 +10,7 @@ import {
   readNormalizedAuthUser,
   syncNormalizedState,
 } from "./tenant-normalized-store.js";
+import { effectiveSeatQuota } from "./billing-entitlements.js";
 
 /**
  * Stage 4, 5 & 6 — Multi-Tenant Enterprise Data Store.
@@ -231,7 +232,15 @@ export type InvitationAcceptanceAuthorityResult =
   | { status: "membership_exists"; membershipId: string }
   | { status: "invitation_already_used" }
   | { status: "invitation_invalid" }
-  | { status: "password_required" };
+  | { status: "password_required" }
+  | {
+      status: "seat_quota_exceeded";
+      quota: { planTier: PlanTier; used: number; limit: number };
+    };
+
+export type RefreshIssueAuthorityResult =
+  | { ok: true; record: RefreshTokenRecord }
+  | { ok: false; reason: "credential_changed" | "user_missing" };
 
 export type RefreshRotationAuthorityResult =
   | { ok: true; record: RefreshTokenRecord }
@@ -338,8 +347,10 @@ export interface TenantStoreSnapshot {
   usageRecords: UsageRecord[];
   /** CTO-J: optional so snapshots written before refresh tokens still load. */
   refreshTokens?: RefreshTokenRecord[];
-  /** QT-86: accepted invitation ids (single-use tokens). */
+  /** QT-86: legacy accepted invitation ids recorded without expiry. */
   consumedInvitationIds?: string[];
+  /** QT-86: accepted invitation ids with token expiry (replay protection). */
+  consumedInvitations?: ConsumedInvitationRecord[];
   securityEvents: Array<{
     id: string;
     orgId: string;
@@ -348,6 +359,155 @@ export interface TenantStoreSnapshot {
     message: string;
     timestamp: string;
   }>;
+}
+
+export interface ConsumedInvitationRecord {
+  id: string;
+  /** Token expiry epoch milliseconds; null for legacy ids with unknown expiry. */
+  expiresAt: number | null;
+}
+
+function isConsumedInvitationActive(record: ConsumedInvitationRecord, nowMs: number): boolean {
+  return record.expiresAt === null || record.expiresAt > nowMs;
+}
+
+function withConsumedInvitation(
+  state: TenantStoreSnapshot,
+  invitationId: string,
+  expiresAt: number | null,
+  nowMs: number,
+): TenantStoreSnapshot {
+  const legacyIds = state.consumedInvitationIds ?? [];
+  if (legacyIds.includes(invitationId)) return state;
+  const active = (state.consumedInvitations ?? []).filter(
+    (record) =>
+      record &&
+      typeof record.id === "string" &&
+      (record.expiresAt === null || typeof record.expiresAt === "number") &&
+      isConsumedInvitationActive(record, nowMs),
+  );
+  if (active.some((record) => record.id === invitationId)) {
+    return { ...state, consumedInvitations: active };
+  }
+  return {
+    ...state,
+    consumedInvitations: [...active, { id: invitationId, expiresAt }],
+  };
+}
+
+function isConsumedInSnapshot(
+  state: TenantStoreSnapshot,
+  invitationId: string,
+  nowMs: number,
+): boolean {
+  if ((state.consumedInvitationIds ?? []).includes(invitationId)) return true;
+  return (state.consumedInvitations ?? []).some(
+    (record) =>
+      record &&
+      record.id === invitationId &&
+      isConsumedInvitationActive(record, nowMs),
+  );
+}
+
+type IdRecord = Record<string, unknown> & { id: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isIdRecord(value: unknown): value is IdRecord {
+  return isRecord(value) && typeof value.id === "string";
+}
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function mergePrimitiveArray(base: unknown[], local: unknown[], target: unknown[]): unknown[] {
+  const baseKeys = new Set(base.map((item) => JSON.stringify(item)));
+  const localKeys = new Set(local.map((item) => JSON.stringify(item)));
+  const result = target.filter((item) => {
+    const key = JSON.stringify(item);
+    return !(baseKeys.has(key) && !localKeys.has(key));
+  });
+  const seen = new Set(result.map((item) => JSON.stringify(item)));
+  for (const item of local) {
+    const key = JSON.stringify(item);
+    if (!baseKeys.has(key) && !seen.has(key)) {
+      result.push(structuredClone(item));
+      seen.add(key);
+    }
+  }
+  return result;
+}
+
+function mergeKeyedArray(base: IdRecord[], local: IdRecord[], target: IdRecord[]): IdRecord[] {
+  const baseById = new Map(base.map((item) => [item.id, item]));
+  const localById = new Map(local.map((item) => [item.id, item]));
+  const targetById = new Map(target.map((item) => [item.id, item]));
+  // Local deletions made during the transaction are applied to the committed state.
+  for (const id of baseById.keys()) {
+    if (!localById.has(id)) targetById.delete(id);
+  }
+  for (const [id, localItem] of localById) {
+    const baseItem = baseById.get(id);
+    const targetItem = targetById.get(id);
+    if (!baseItem) {
+      targetById.set(
+        id,
+        targetItem ? (mergeLocalChanges({}, localItem, targetItem) as IdRecord) : structuredClone(localItem),
+      );
+      continue;
+    }
+    if (jsonEqual(baseItem, localItem)) continue;
+    targetById.set(
+      id,
+      targetItem ? (mergeLocalChanges(baseItem, localItem, targetItem) as IdRecord) : structuredClone(localItem),
+    );
+  }
+  const result = target
+    .map((item) => targetById.get(item.id))
+    .filter((item): item is IdRecord => item !== undefined);
+  const targetIds = new Set(target.map((item) => item.id));
+  for (const [id, item] of targetById) {
+    if (!targetIds.has(id)) result.push(item);
+  }
+  return result;
+}
+
+/**
+ * QT-86: apply in-process mutations made while a locked lifecycle transaction
+ * was awaiting the database on top of the committed authoritative state.
+ */
+function mergeLocalChanges(base: unknown, local: unknown, target: unknown): unknown {
+  if (jsonEqual(base, local)) return target;
+  if (Array.isArray(base) && Array.isArray(local) && Array.isArray(target)) {
+    if (base.every(isIdRecord) && local.every(isIdRecord) && target.every(isIdRecord)) {
+      return mergeKeyedArray(base, local, target);
+    }
+    return mergePrimitiveArray(base, local, target);
+  }
+  if (isRecord(base) && isRecord(local) && isRecord(target)) {
+    const result: Record<string, unknown> = { ...target };
+    const keys = new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(target)]);
+    for (const key of keys) {
+      const baseValue = base[key];
+      const localValue = local[key];
+      if (jsonEqual(baseValue, localValue)) continue;
+      if (localValue === undefined) {
+        delete result[key];
+        continue;
+      }
+      const targetValue = target[key];
+      if (targetValue === undefined) {
+        result[key] = structuredClone(localValue);
+        continue;
+      }
+      result[key] = mergeLocalChanges(baseValue, localValue, targetValue);
+    }
+    return result;
+  }
+  return structuredClone(local);
 }
 
 export class TenantStore {
@@ -362,7 +522,8 @@ export class TenantStore {
   private subscriptionsByOrg = new Map<string, SubscriptionRecord>();
   private usageRecords: UsageRecord[] = [];
   private refreshTokens = new Map<string, RefreshTokenRecord>();
-  private consumedInvitationIds = new Set<string>();
+  private consumedInvitations = new Map<string, number | null>();
+  private consumedSincePrune = 0;
   private securityEvents: Array<{
     id: string;
     orgId: string;
@@ -384,14 +545,16 @@ export class TenantStore {
     this.subscriptionsByOrg.clear();
     this.usageRecords = [];
     this.refreshTokens.clear();
-    this.consumedInvitationIds.clear();
+    this.consumedInvitations.clear();
+    this.consumedSincePrune = 0;
     this.securityEvents = [];
     this.lastPersistedHash = "";
     this.persistedVersion = 0;
   }
 
   private lastPersistedHash = "";
-  private flushInFlight: Promise<void> | null = null;
+  /** Serializes flushes and lifecycle transactions within this replica. */
+  private persistenceLock: Promise<void> = Promise.resolve();
   /** Snapshot row version last observed from (or written to) PostgreSQL. */
   private persistedVersion = 0;
   private readonly injectedPool: TenantPersistencePool | null | undefined;
@@ -403,6 +566,11 @@ export class TenantStore {
    */
   constructor(options: { pool?: TenantPersistencePool | null } = {}) {
     this.injectedPool = options.pool;
+    // An empty working set matches an empty durable snapshot (nothing to flush).
+    // codeql[js/insufficient-password-hash]
+    this.lastPersistedHash = createHash("sha256")
+      .update(JSON.stringify(this.exportState()))
+      .digest("hex");
   }
 
   /** Serialize the full store state (for durable snapshots / round-trip tests). */
@@ -419,10 +587,26 @@ export class TenantStore {
       subscriptionsByOrg: Object.fromEntries(this.subscriptionsByOrg),
       usageRecords: [...this.usageRecords],
       refreshTokens: Array.from(this.refreshTokens.values()),
-      ...(this.consumedInvitationIds.size > 0
-        ? { consumedInvitationIds: Array.from(this.consumedInvitationIds) }
-        : {}),
+      ...this.exportConsumedInvitations(),
       securityEvents: [...this.securityEvents],
+    };
+  }
+
+  private exportConsumedInvitations(): Pick<
+    TenantStoreSnapshot,
+    "consumedInvitationIds" | "consumedInvitations"
+  > {
+    const nowMs = Date.now();
+    const legacyIds: string[] = [];
+    const timed: ConsumedInvitationRecord[] = [];
+    for (const [id, expiresAt] of this.consumedInvitations) {
+      if (expiresAt !== null && expiresAt <= nowMs) continue;
+      if (expiresAt === null) legacyIds.push(id);
+      else timed.push({ id, expiresAt });
+    }
+    return {
+      ...(legacyIds.length > 0 ? { consumedInvitationIds: legacyIds } : {}),
+      ...(timed.length > 0 ? { consumedInvitations: timed } : {}),
     };
   }
 
@@ -455,9 +639,21 @@ export class TenantStore {
     for (const t of state.refreshTokens ?? []) this.refreshTokens.set(t.id, t);
     for (const id of state.consumedInvitationIds ?? []) {
       if (typeof id === "string" && id.length > 0 && id.length <= 128) {
-        this.consumeInvitation(id);
+        this.consumedInvitations.set(id, null);
       }
     }
+    for (const record of state.consumedInvitations ?? []) {
+      if (
+        record &&
+        typeof record.id === "string" &&
+        record.id.length > 0 &&
+        record.id.length <= 128 &&
+        (record.expiresAt === null || typeof record.expiresAt === "number")
+      ) {
+        this.consumedInvitations.set(record.id, record.expiresAt);
+      }
+    }
+    this.pruneExpiredInvitations();
     this.securityEvents = [...(state.securityEvents ?? [])];
   }
 
@@ -527,13 +723,37 @@ export class TenantStore {
         if (!normalized.refreshTokens?.length && snapshotState.refreshTokens?.length) {
           normalized.refreshTokens = [...snapshotState.refreshTokens];
         }
-        if (snapshotState.consumedInvitationIds?.length) {
-          normalized.consumedInvitationIds = Array.from(
-            new Set([
-              ...(normalized.consumedInvitationIds ?? []),
-              ...snapshotState.consumedInvitationIds,
-            ]),
-          );
+        if (
+          snapshotState.consumedInvitationIds?.length ||
+          snapshotState.consumedInvitations?.length
+        ) {
+          const legacy = new Set([
+            ...(normalized.consumedInvitationIds ?? []),
+            ...(snapshotState.consumedInvitationIds ?? []),
+          ]);
+          if (legacy.size > 0) normalized.consumedInvitationIds = Array.from(legacy);
+          const byId = new Map<string, ConsumedInvitationRecord>();
+          for (const record of [
+            ...(normalized.consumedInvitations ?? []),
+            ...(snapshotState.consumedInvitations ?? []),
+          ]) {
+            if (!record || typeof record.id !== "string") continue;
+            const existing = byId.get(record.id);
+            const expiresAt =
+              record.expiresAt === null || typeof record.expiresAt === "number"
+                ? record.expiresAt
+                : null;
+            if (
+              !existing ||
+              (existing.expiresAt === null && expiresAt !== null) ||
+              (existing.expiresAt !== null &&
+                expiresAt !== null &&
+                expiresAt > existing.expiresAt)
+            ) {
+              byId.set(record.id, { id: record.id, expiresAt });
+            }
+          }
+          if (byId.size > 0) normalized.consumedInvitations = Array.from(byId.values());
         }
       }
       this.importState(normalized);
@@ -568,76 +788,90 @@ export class TenantStore {
    * newer snapshot is left untouched.
    */
   async flush(): Promise<void> {
+    if (!this.persistencePool()) return;
+    return this.runPersistenceExclusive(() => this.flushUnlocked());
+  }
+
+  /** Serialize all snapshot reads/writes and lifecycle commits in-process. */
+  private runPersistenceExclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.persistenceLock.then(operation, operation);
+    this.persistenceLock = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  /**
+   * QT-86: persist the current state while the persistence lock is held.
+   * The snapshot JSON, its digest and the normalized-table mirror are all
+   * captured from one state under the advisory lock, so a lifecycle commit
+   * cannot interleave between capture and write.
+   */
+  private async flushUnlocked(): Promise<void> {
     const pool = this.persistencePool();
     if (!pool) return;
-    if (this.flushInFlight) {
-      try {
-        await this.flushInFlight;
-      } catch {
-        // fall through and retry with current state
-      }
-    }
-    const json = JSON.stringify(this.exportState());
+    const initialJson = JSON.stringify(this.exportState());
     // Change-detection digest of the persisted state snapshot — not a password
     // hash (API key digests inside the snapshot are HMAC-SHA256 of 256-bit
     // random secrets).
     // codeql[js/insufficient-password-hash]
-    const hash = createHash("sha256").update(json).digest("hex");
-    if (hash === this.lastPersistedHash) return;
-    this.flushInFlight = (async () => {
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
-          TENANT_SNAPSHOT_LOCK_KEY,
-        ]);
-        await client.query(
-          "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-        );
-        await client.query(
-          "ALTER TABLE tenant_state_snapshots ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0",
-        );
-        const existing = await client.query(
-          "SELECT version FROM tenant_state_snapshots WHERE scope = 'singleton' FOR UPDATE",
-        );
-        const actualVersion = existing.rowCount ? Number(existing.rows[0].version ?? 0) : 0;
-        if (actualVersion !== this.persistedVersion) {
-          throw new TenantPersistenceConflictError(this.persistedVersion, actualVersion);
-        }
-        const next = existing.rowCount
-          ? await client.query(
-              "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1, updated_at = now() " +
-                "WHERE scope = 'singleton' RETURNING version",
-              [json],
-            )
-          : await client.query(
-              "INSERT INTO tenant_state_snapshots (scope, state, version, updated_at) " +
-                "VALUES ('singleton', $1::jsonb, 1, now()) RETURNING version",
-              [json],
-            );
-        // F-06: keep normalized RLS tables consistent in the same transaction.
-        await syncNormalizedState(
-          client as unknown as TenantPersistenceClient,
-          this.exportState(),
-        );
-        await client.query("COMMIT");
-        this.persistedVersion = Number(next.rows[0]?.version ?? this.persistedVersion + 1);
-        this.lastPersistedHash = hash;
-      } catch (err) {
-        try {
-          await client.query("ROLLBACK");
-        } catch {
-          // connection may already be gone; surface the original error
-        }
-        throw err;
-      } finally {
-        client.release();
-      }
-    })();
+    const initialHash = createHash("sha256").update(initialJson).digest("hex");
+    if (initialHash === this.lastPersistedHash) return;
+    const client = await pool.connect();
     try {
-      await this.flushInFlight;
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+        TENANT_SNAPSHOT_LOCK_KEY,
+      ]);
+      await client.query(
+        "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+      );
+      await client.query(
+        "ALTER TABLE tenant_state_snapshots ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0",
+      );
+      const existing = await client.query(
+        "SELECT version FROM tenant_state_snapshots WHERE scope = 'singleton' FOR UPDATE",
+      );
+      const actualVersion = existing.rowCount ? Number(existing.rows[0].version ?? 0) : 0;
+      if (actualVersion !== this.persistedVersion) {
+        throw new TenantPersistenceConflictError(this.persistedVersion, actualVersion);
+      }
+      // Capture under the lock so the version check, snapshot payload, digest
+      // and normalized synchronization all describe the same state.
+      const state = this.exportState();
+      const json = JSON.stringify(state);
+      // codeql[js/insufficient-password-hash]
+      const hash = createHash("sha256").update(json).digest("hex");
+      if (hash === this.lastPersistedHash) {
+        await client.query("COMMIT");
+        return;
+      }
+      const next = existing.rowCount
+        ? await client.query(
+            "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1, updated_at = now() " +
+              "WHERE scope = 'singleton' RETURNING version",
+            [json],
+          )
+        : await client.query(
+            "INSERT INTO tenant_state_snapshots (scope, state, version, updated_at) " +
+              "VALUES ('singleton', $1::jsonb, 1, now()) RETURNING version",
+            [json],
+          );
+      // F-06: keep normalized RLS tables consistent in the same transaction.
+      await syncNormalizedState(client as unknown as TenantPersistenceClient, state);
+      await client.query("COMMIT");
+      this.persistedVersion = Number(next.rows[0]?.version ?? this.persistedVersion + 1);
+      this.lastPersistedHash = hash;
+    } catch (err) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // connection may already be gone; surface the original error
+      }
+      throw err;
     } finally {
-      this.flushInFlight = null;
+      client.release();
     }
   }
 
@@ -743,16 +977,36 @@ export class TenantStore {
   }
 
   isInvitationConsumed(invitationId: string): boolean {
-    return this.consumedInvitationIds.has(invitationId);
+    const expiresAt = this.consumedInvitations.get(invitationId);
+    if (expiresAt === undefined) return false;
+    if (expiresAt !== null && expiresAt <= Date.now()) {
+      this.consumedInvitations.delete(invitationId);
+      return false;
+    }
+    return true;
   }
 
-  consumeInvitation(invitationId: string): void {
-    if (this.consumedInvitationIds.has(invitationId)) return;
-    if (this.consumedInvitationIds.size >= 10_000) {
-      const oldest = this.consumedInvitationIds.values().next().value;
-      if (oldest !== undefined) this.consumedInvitationIds.delete(oldest);
+  /**
+   * QT-86: remember a consumed invitation until its token expires. There is no
+   * count-based eviction: unexpired records must survive regardless of how many
+   * invitations other organizations consume.
+   */
+  consumeInvitation(invitationId: string, expiresAt: number | null = null): void {
+    if (this.isInvitationConsumed(invitationId)) return;
+    this.consumedSincePrune += 1;
+    if (this.consumedSincePrune >= 1024) {
+      this.pruneExpiredInvitations();
+      this.consumedSincePrune = 0;
     }
-    this.consumedInvitationIds.add(invitationId);
+    this.consumedInvitations.set(invitationId, expiresAt);
+  }
+
+  private pruneExpiredInvitations(nowMs: number = Date.now()): void {
+    for (const [id, expiresAt] of this.consumedInvitations) {
+      if (expiresAt !== null && expiresAt <= nowMs) {
+        this.consumedInvitations.delete(id);
+      }
+    }
   }
 
   getMembershipById(orgId: string, membershipId: string): MembershipRecord | null {
@@ -1309,71 +1563,74 @@ export class TenantStore {
   private async withAuthoritativeStateTx<T>(
     decide: (state: TenantStoreSnapshot, now: string) => AuthoritativeDecision<T>,
   ): Promise<T> {
-    if (this.flushInFlight) {
+    return this.runPersistenceExclusive(async () => {
+      const pool = this.persistencePool();
+      if (!pool) {
+        throw new TenantAuthorityUnavailableError("Tenant persistence is not configured");
+      }
+      // QT-86: flush pending local mutations before reading the durable state
+      // so replacing local state after the transaction cannot discard them.
+      await this.flushUnlocked();
+      const localBaseline = structuredClone(this.exportState());
+      const client = await pool.connect();
       try {
-        await this.flushInFlight;
-      } catch {
-        // Re-read the durable authority below; a conflicting local flush is
-        // discarded rather than overwriting newer cross-replica state.
-      }
-    }
-    const pool = this.persistencePool();
-    if (!pool) {
-      throw new TenantAuthorityUnavailableError("Tenant persistence is not configured");
-    }
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
-        TENANT_SNAPSHOT_LOCK_KEY,
-      ]);
-      const existing = await client.query(
-        "SELECT state, version FROM tenant_state_snapshots WHERE scope = 'singleton' FOR UPDATE",
-      );
-      if (!existing.rowCount) {
-        throw new TenantAuthorityUnavailableError("Tenant snapshot row is missing");
-      }
-      const rawState = existing.rows[0].state as TenantStoreSnapshot;
-      if (!rawState || rawState.version !== 1) {
-        throw new TenantAuthorityUnavailableError("Tenant snapshot state is ambiguous");
-      }
-      const version = Number(existing.rows[0].version ?? 0);
-      if (!Number.isFinite(version)) {
-        throw new TenantAuthorityUnavailableError("Tenant snapshot version is invalid");
-      }
-      const current = withDerivedCredentialVersions(rawState);
-      const outcome = decide(current, new Date().toISOString());
-      if (!outcome.changed) {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+          TENANT_SNAPSHOT_LOCK_KEY,
+        ]);
+        const existing = await client.query(
+          "SELECT state, version FROM tenant_state_snapshots WHERE scope = 'singleton' FOR UPDATE",
+        );
+        if (!existing.rowCount) {
+          throw new TenantAuthorityUnavailableError("Tenant snapshot row is missing");
+        }
+        const rawState = existing.rows[0].state as TenantStoreSnapshot;
+        if (!rawState || rawState.version !== 1) {
+          throw new TenantAuthorityUnavailableError("Tenant snapshot state is ambiguous");
+        }
+        const version = Number(existing.rows[0].version ?? 0);
+        if (!Number.isFinite(version)) {
+          throw new TenantAuthorityUnavailableError("Tenant snapshot version is invalid");
+        }
+        const current = withDerivedCredentialVersions(rawState);
+        const outcome = decide(current, new Date().toISOString());
+        if (!outcome.changed) {
+          await client.query("COMMIT");
+          return outcome.result;
+        }
+        const next = withDerivedCredentialVersions(outcome.state);
+        const json = JSON.stringify(next);
+        const updated = await client.query(
+          "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1, updated_at = now() " +
+            "WHERE scope = 'singleton' RETURNING version",
+          [json],
+        );
+        await syncNormalizedState(
+          client as unknown as TenantPersistenceClient,
+          next,
+        );
         await client.query("COMMIT");
+        const localNow = this.exportState();
+        const merged =
+          jsonEqual(localBaseline, localNow)
+            ? next
+            : (mergeLocalChanges(localBaseline, localNow, next) as TenantStoreSnapshot);
+        this.importState(merged);
+        this.persistedVersion = Number(updated.rows[0]?.version ?? version + 1);
+        // codeql[js/insufficient-password-hash]
+        this.lastPersistedHash = createHash("sha256").update(json).digest("hex");
         return outcome.result;
+      } catch (err) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // surface the original failure
+        }
+        throw err;
+      } finally {
+        client.release();
       }
-      const next = withDerivedCredentialVersions(outcome.state);
-      const json = JSON.stringify(next);
-      const updated = await client.query(
-        "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1, updated_at = now() " +
-          "WHERE scope = 'singleton' RETURNING version",
-        [json],
-      );
-      await syncNormalizedState(
-        client as unknown as TenantPersistenceClient,
-        next,
-      );
-      await client.query("COMMIT");
-      this.importState(next);
-      this.persistedVersion = Number(updated.rows[0]?.version ?? version + 1);
-      // codeql[js/insufficient-password-hash]
-      this.lastPersistedHash = createHash("sha256").update(json).digest("hex");
-      return outcome.result;
-    } catch (err) {
-      try {
-        await client.query("ROLLBACK");
-      } catch {
-        // surface the original failure
-      }
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   private async readAuthoritativeSnapshotState(
@@ -1541,8 +1798,11 @@ export class TenantStore {
     fullName: string;
     role: EnterpriseRole;
     passwordHash?: string;
+    /** Token expiry epoch milliseconds; recorded for replay protection. */
+    expiresAt?: number | null;
   }): Promise<InvitationAcceptanceAuthorityResult> {
     const normalizedEmail = params.email.trim().toLowerCase();
+    const invitationExpiresAt = params.expiresAt ?? null;
     if (!this.persistenceEnabled()) {
       if (this.isInvitationConsumed(params.jti)) {
         return { status: "invitation_already_used" };
@@ -1553,13 +1813,26 @@ export class TenantStore {
       if (user) {
         const existing = this.getMembershipForUser(user.id, params.orgId);
         if (existing) {
-          this.consumeInvitation(params.jti);
+          this.consumeInvitation(params.jti, invitationExpiresAt);
           return { status: "membership_exists", membershipId: existing.id };
         }
       } else if (!params.passwordHash) {
         return { status: "password_required" };
       }
-      this.consumeInvitation(params.jti);
+      const seatQuota = effectiveSeatQuota(
+        this.subscriptionsByOrg.get(params.orgId) ?? null,
+        Date.now(),
+      );
+      const occupied = Array.from(this.memberships.values()).filter(
+        (membership) => membership.orgId === params.orgId,
+      ).length;
+      if (occupied >= seatQuota.limit) {
+        return {
+          status: "seat_quota_exceeded",
+          quota: { planTier: seatQuota.planTier, used: occupied, limit: seatQuota.limit },
+        };
+      }
+      this.consumeInvitation(params.jti, invitationExpiresAt);
       if (!user) {
         user = this.createUser({
           email: normalizedEmail,
@@ -1576,8 +1849,9 @@ export class TenantStore {
       };
     }
     return this.withAuthoritativeStateTx<InvitationAcceptanceAuthorityResult>((state, now) => {
-      const consumed = [...(state.consumedInvitationIds ?? [])];
-      if (consumed.includes(params.jti)) {
+      const nowMs = Date.parse(now);
+      const effectiveNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+      if (isConsumedInSnapshot(state, params.jti, effectiveNow)) {
         return { changed: false, result: { status: "invitation_already_used" } };
       }
       const org = state.orgs.find((o) => o.id === params.orgId);
@@ -1590,14 +1864,15 @@ export class TenantStore {
           (m) => m.userId === existingUser.id && m.orgId === params.orgId,
         );
         if (existingMembership) {
-          const nextConsumed = [...consumed];
-          if (!nextConsumed.includes(params.jti)) {
-            if (nextConsumed.length >= 10_000) nextConsumed.shift();
-            nextConsumed.push(params.jti);
-          }
+          const nextState = withConsumedInvitation(
+            state,
+            params.jti,
+            invitationExpiresAt,
+            effectiveNow,
+          );
           return {
             changed: true,
-            state: { ...state, consumedInvitationIds: nextConsumed },
+            state: nextState,
             result: {
               status: "membership_exists",
               membershipId: existingMembership.id,
@@ -1606,6 +1881,22 @@ export class TenantStore {
         }
       } else if (!params.passwordHash) {
         return { changed: false, result: { status: "password_required" } };
+      }
+      // QT-86: re-check the effective seat entitlement inside the locked
+      // transaction before creating the membership or consuming the token.
+      const seatQuota = effectiveSeatQuota(
+        state.subscriptionsByOrg?.[params.orgId] ?? null,
+        effectiveNow,
+      );
+      const occupied = state.memberships.filter((m) => m.orgId === params.orgId).length;
+      if (occupied >= seatQuota.limit) {
+        return {
+          changed: false,
+          result: {
+            status: "seat_quota_exceeded",
+            quota: { planTier: seatQuota.planTier, used: occupied, limit: seatQuota.limit },
+          },
+        };
       }
       const user: UserRecord =
         existingUser ?? {
@@ -1623,18 +1914,18 @@ export class TenantStore {
         role: params.role,
         createdAt: now,
       };
-      const nextConsumed = [...consumed];
-      if (!nextConsumed.includes(params.jti)) {
-        if (nextConsumed.length >= 10_000) nextConsumed.shift();
-        nextConsumed.push(params.jti);
-      }
+      const nextState = withConsumedInvitation(
+        state,
+        params.jti,
+        invitationExpiresAt,
+        effectiveNow,
+      );
       return {
         changed: true,
         state: {
-          ...state,
-          users: existingUser ? state.users : [...state.users, user],
-          memberships: [...state.memberships, membership],
-          consumedInvitationIds: nextConsumed,
+          ...nextState,
+          users: existingUser ? nextState.users : [...nextState.users, user],
+          memberships: [...nextState.memberships, membership],
         },
         result: {
           status: "accepted",
@@ -1642,6 +1933,65 @@ export class TenantStore {
           membership,
           organization: org,
         },
+      };
+    });
+  }
+
+  /**
+   * QT-86: create a refresh token only if the user's durable credential
+   * version still matches the version verified by the caller, inside the same
+   * locked authority transaction. Closes the login-vs-password-reset race.
+   */
+  async issueRefreshTokenAuthoritatively(params: {
+    userId: string;
+    orgId: string;
+    tokenHash: string;
+    familyId?: string;
+    expiresAt: string;
+    expectedCredentialVersion: string;
+  }): Promise<RefreshIssueAuthorityResult> {
+    if (!this.persistenceEnabled()) {
+      const user = this.users.get(params.userId);
+      if (!user) return { ok: false, reason: "user_missing" };
+      if (
+        credentialVersionForPasswordHash(user.passwordHash) !==
+        params.expectedCredentialVersion
+      ) {
+        return { ok: false, reason: "credential_changed" };
+      }
+      const record = this.createRefreshToken({
+        userId: params.userId,
+        orgId: params.orgId,
+        tokenHash: params.tokenHash,
+        familyId: params.familyId,
+        expiresAt: params.expiresAt,
+      });
+      return { ok: true, record };
+    }
+    return this.withAuthoritativeStateTx<RefreshIssueAuthorityResult>((state, now) => {
+      const user = (state.users ?? []).find((u) => u.id === params.userId);
+      if (!user) return { changed: false, result: { ok: false, reason: "user_missing" } };
+      if (
+        credentialVersionForPasswordHash(user.passwordHash) !==
+        params.expectedCredentialVersion
+      ) {
+        return { changed: false, result: { ok: false, reason: "credential_changed" } };
+      }
+      const record: RefreshTokenRecord = {
+        id: randomUUID(),
+        userId: params.userId,
+        orgId: params.orgId,
+        tokenHash: params.tokenHash,
+        familyId: params.familyId ?? randomUUID(),
+        expiresAt: params.expiresAt,
+        revokedAt: null,
+        replacedBy: null,
+        createdAt: now,
+      };
+      return {
+        changed: true,
+        state: { ...state, refreshTokens: [...(state.refreshTokens ?? []), record] },
+        result: { ok: true, record },
       };
     });
   }
