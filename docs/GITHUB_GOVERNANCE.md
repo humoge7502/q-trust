@@ -195,17 +195,28 @@ The following GitHub-native protections are configured on this repository:
 
 - Secret scanning: enabled.
 - Secret scanning push protection: enabled.
-- Dependabot security updates: enabled (automated security fixes on).
-- Dependabot version updates: enabled via `.github/dependabot.yml`; weekly
-  grouped minor/patch updates with a 7-day cooldown cover GitHub Actions, npm, pip, and Docker
-  manifests, capped at 3 open PRs per entry with majors left individual.
-  `tests/test_dependabot_coverage.py` fails if a first-party manifest loses
-  coverage. Covered directories: npm (`backend`, `frontend`, `docs-v2`,
-  `deploy/demo-estate`), pip (`deploy/demo-estate`, `inspector`, `planner`,
-  `planner-service`, `scanner-service`, `sdk`, `services/ml-inference`),
-  Docker (`backend`, `frontend`, `planner`, `services/ml-inference`), and
-  root GitHub Actions. Foundry (`contracts/foundry.lock`) is not a Dependabot
-  ecosystem, `benchmarks/external/**` is vendored benchmark fixture data, and
+- Dependabot security updates: enabled (automated security fixes on). They run
+  on a separate Dependabot pipeline: this configuration's
+  `open-pull-requests-limit`, weekly schedule, 7-day cooldown, and
+  `applies-to: version-updates` groups do not cap or delay them, and GitHub
+  applies its own fixed open-PR limit to security updates.
+- Dependabot version updates: enabled via `.github/dependabot.yml`; one entry
+  per ecosystem (GitHub Actions, npm, pip, Docker) lists every first-party
+  directory in `directories` (or `directory` for the single Actions root),
+  collapses same-ecosystem locations into one update job, and groups
+  minor/patch updates by dependency name across directories
+  (`group-by: dependency-name`), with majors left individual. Each entry is
+  capped at `open-pull-requests-limit: 1` with a 7-day cooldown, so at most 4
+  version-update PRs are open repo-wide; weekly schedules are staggered
+  Monday-Thursday. `tests/test_dependabot_coverage.py` fails if a first-party
+  manifest loses coverage or these limits, grouping, stagger, cooldown, and
+  version-update-only group rules drift. Covered directories: npm (`backend`,
+  `frontend`, `docs-v2`, `deploy/demo-estate`), pip (`deploy/demo-estate`,
+  `inspector`, `planner`, `planner-service`, `scanner-service`, `sdk`,
+  `services/ml-inference`), Docker (`backend`, `frontend`, `planner`,
+  `services/ml-inference`), and root GitHub Actions. Foundry
+  (`contracts/foundry.lock`) is not a Dependabot ecosystem,
+  `benchmarks/external/**` is vendored benchmark fixture data, and
   `brag-output/**/package.json` declares no dependencies.
 - Private vulnerability reporting: enabled; see
   [`SECURITY.md`](https://github.com/humoge7502/q-trust/blob/main/SECURITY.md).

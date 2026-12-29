@@ -1,5 +1,25 @@
 # Dependabot version updates for every first-party dependency manifest.
 #
+# Scope: one entry per ecosystem, with all first-party directories for that
+# ecosystem listed in the entry (`directories`; `directory` only where there is
+# one location). This keeps all 16 manifests covered without 16 independent
+# update jobs.
+#
+# Version-update noise control:
+# - `open-pull-requests-limit: 1` per entry => at most 4 simultaneous
+#   Dependabot version-update PRs repo-wide (one per ecosystem).
+# - Weekly schedules are staggered Monday-Thursday.
+# - Routine minor/patch updates are grouped across directories by dependency
+#   name (`group-by: dependency-name`); majors remain individual.
+# - Every entry retains the 7-day cooldown.
+#
+# Security updates are a separate Dependabot pipeline enabled in repository
+# settings. They remain automatic: this file's `open-pull-requests-limit`,
+# schedule, cooldown, and version-update groups do not cap or delay them.
+# Every group below is explicitly `applies-to: version-updates`, so security
+# updates are never folded into version-update batches and keep their own
+# separate fixed open-PR limit.
+#
 # Deliberately excluded:
 # - contracts/foundry.lock: Foundry is not a Dependabot ecosystem.
 # - benchmarks/external/**: vendored third-party benchmark fixtures, not
@@ -15,7 +35,7 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 1
     labels:
       - "dependencies"
     commit-message:
@@ -24,6 +44,7 @@ updates:
       default-days: 7
     groups:
       github-actions-minor-patch:
+        applies-to: "version-updates"
         patterns:
           - "*"
         update-types:
@@ -32,11 +53,15 @@ updates:
 
   # ── npm manifests ──────────────────────────────────────────────────────
   - package-ecosystem: "npm"
-    directory: "/backend"
+    directories:
+      - "/backend"
+      - "/frontend"
+      - "/docs-v2"
+      - "/deploy/demo-estate"
     schedule:
       interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
+      day: "tuesday"
+    open-pull-requests-limit: 1
     labels:
       - "dependencies"
     commit-message:
@@ -44,80 +69,29 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      backend-npm-minor-patch:
+      npm-minor-patch:
+        applies-to: "version-updates"
+        group-by: "dependency-name"
         patterns:
           - "*"
         update-types:
           - "minor"
           - "patch"
 
-  - package-ecosystem: "npm"
-    directory: "/frontend"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      frontend-npm-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "npm"
-    directory: "/docs-v2"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      docs-v2-npm-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "npm"
-    directory: "/deploy/demo-estate"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      demo-estate-npm-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  # ── pip manifests ─────────────────────────────────────────────────────
+  # ── pip manifests ──────────────────────────────────────────────────────
   - package-ecosystem: "pip"
-    directory: "/deploy/demo-estate"
+    directories:
+      - "/deploy/demo-estate"
+      - "/inspector"
+      - "/planner"
+      - "/planner-service"
+      - "/scanner-service"
+      - "/sdk"
+      - "/services/ml-inference"
     schedule:
       interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
+      day: "wednesday"
+    open-pull-requests-limit: 1
     labels:
       - "dependencies"
     commit-message:
@@ -125,127 +99,9 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      demo-estate-pip-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "pip"
-    directory: "/inspector"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      inspector-pip-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "pip"
-    directory: "/planner"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      planner-pip-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "pip"
-    directory: "/planner-service"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      planner-service-pip-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "pip"
-    directory: "/scanner-service"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      scanner-service-pip-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "pip"
-    directory: "/sdk"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      sdk-pip-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "pip"
-    directory: "/services/ml-inference"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      ml-inference-pip-minor-patch:
+      pip-minor-patch:
+        applies-to: "version-updates"
+        group-by: "dependency-name"
         patterns:
           - "*"
         update-types:
@@ -254,11 +110,15 @@ updates:
 
   # ── Docker base images ─────────────────────────────────────────────────
   - package-ecosystem: "docker"
-    directory: "/backend"
+    directories:
+      - "/backend"
+      - "/frontend"
+      - "/planner"
+      - "/services/ml-inference"
     schedule:
       interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
+      day: "thursday"
+    open-pull-requests-limit: 1
     labels:
       - "dependencies"
     commit-message:
@@ -266,67 +126,9 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      backend-docker-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "docker"
-    directory: "/frontend"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      frontend-docker-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "docker"
-    directory: "/planner"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      planner-docker-minor-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-
-  - package-ecosystem: "docker"
-    directory: "/services/ml-inference"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(deps)"
-    cooldown:
-      default-days: 7
-    groups:
-      ml-inference-docker-minor-patch:
+      docker-minor-patch:
+        applies-to: "version-updates"
+        group-by: "dependency-name"
         patterns:
           - "*"
         update-types:
