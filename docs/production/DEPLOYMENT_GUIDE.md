@@ -49,8 +49,26 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
+6. `backend/src/db/migrations/015_webhook_outbox_leases.sql` (durable webhook outbox lease columns and due/lease indexes)
 
-All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+All 6 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+For an existing database, apply `015_webhook_outbox_leases.sql` as the database owner before deploying
+the API. Runtime connections are DML-only and never create or alter the webhook outbox schema.
+
+### Existing Databases (Owner-Run Migration 015)
+The webhook outbox (`backend/src/services/webhook.ts`) is DML-only at runtime and never
+issues DDL. A database created before migration 015 must be migrated by the database
+owner before deploying this release — otherwise every outbox insert/claim fails closed
+(`column "lease_owner" ... does not exist`) and deliveries fall back to non-durable
+inline sends:
+
+```bash
+psql "$QTRUST_PG_URL" -v ON_ERROR_STOP=1 -f backend/src/db/migrations/015_webhook_outbox_leases.sql
+```
+
+The file is idempotent (`ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`) and
+preserves existing `webhook_outbox` rows. Do not grant the application role DDL
+privileges to work around a missing migration — runtime DDL stays disabled.
 
 ### Backup & Restore Verification Procedure
 ```bash
