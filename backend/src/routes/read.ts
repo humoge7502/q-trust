@@ -27,6 +27,7 @@ import {
 import type { PqcLabAlgorithm } from "../services/pqc-lab.js";
 import {
   PqcQueueFullError,
+  PqcTaskTimeoutError,
   runPqcBenchmarkOffThread,
   runPqcVerifyDemoOffThread,
 } from "../services/pqc-worker-pool.js";
@@ -59,6 +60,22 @@ function validateDid(did: string, reply: FastifyReply): string | undefined {
     return undefined;
   }
   return did;
+}
+
+function pqcComputeErrorReply(err: unknown, reply: FastifyReply): FastifyReply | undefined {
+  if (err instanceof PqcQueueFullError) {
+    return reply.code(503).send({
+      error: "PQC compute queue is busy; retry shortly",
+      code: "pqc_compute_busy",
+    });
+  }
+  if (err instanceof PqcTaskTimeoutError) {
+    return reply.code(504).send({
+      error: "PQC compute task exceeded its execution deadline; retry",
+      code: "pqc_compute_timeout",
+    });
+  }
+  return undefined;
 }
 
 export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
@@ -162,12 +179,8 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await runPqcBenchmarkOffThread(message);
     } catch (err) {
-      if (err instanceof PqcQueueFullError) {
-        return reply.code(503).send({
-          error: "PQC compute queue is busy; retry shortly",
-          code: "pqc_compute_busy",
-        });
-      }
+      const handled = pqcComputeErrorReply(err, reply);
+      if (handled) return handled;
       throw err;
     }
   });
@@ -205,12 +218,8 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
         tamperTest: body.tamperTest,
       });
     } catch (err) {
-      if (err instanceof PqcQueueFullError) {
-        return reply.code(503).send({
-          error: "PQC compute queue is busy; retry shortly",
-          code: "pqc_compute_busy",
-        });
-      }
+      const handled = pqcComputeErrorReply(err, reply);
+      if (handled) return handled;
       throw err;
     }
   });

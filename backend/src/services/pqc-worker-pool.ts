@@ -42,9 +42,22 @@ export class PqcQueueFullError extends Error {
   }
 }
 
+export class PqcTaskTimeoutError extends Error {
+  readonly code = "pqc_compute_timeout";
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number) {
+    super(`PQC compute task exceeded the ${timeoutMs}ms execution deadline`);
+    this.name = "PqcTaskTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
 export interface PqcWorkerPoolOptions {
   /** Maximum queued (not in-flight) tasks before rejecting new work. */
   maxQueue?: number;
+  /** Per-task execution deadline before the worker is terminated and recycled. */
+  taskTimeoutMs?: number;
   /** Override for tests; defaults to the sibling pqc-lab module. */
   moduleUrl?: URL;
   /** Worker exec arguments; source TS mode defaults to the tsx loader. */
@@ -91,12 +104,24 @@ function envQueueLimit(): number {
   return Math.min(1024, Math.floor(parsed));
 }
 
+const DEFAULT_TASK_TIMEOUT_MS = 30_000;
+const MAX_TASK_TIMEOUT_MS = 10 * 60_000;
+
+function envTaskTimeoutMs(): number {
+  const parsed = Number(process.env.QTRUST_PQC_TASK_TIMEOUT_MS);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_TASK_TIMEOUT_MS;
+  return Math.min(MAX_TASK_TIMEOUT_MS, Math.max(1, Math.floor(parsed)));
+}
+
 export class PqcWorkerPool {
   private worker: Worker | null = null;
   private active: PqcTask | null = null;
+  private taskTimer: NodeJS.Timeout | null = null;
   private readonly queue: PqcTask[] = [];
+  private readonly terminating = new Set<Promise<void>>();
   private nextId = 1;
   private readonly maxQueue: number;
+  private readonly taskTimeoutMs: number;
   private readonly moduleUrl: URL;
   private readonly execArgv: string[] | undefined;
 
@@ -105,6 +130,11 @@ export class PqcWorkerPool {
       1,
       Math.min(1024, Math.floor(options.maxQueue ?? envQueueLimit())),
     );
+    const requestedTimeout = options.taskTimeoutMs ?? envTaskTimeoutMs();
+    this.taskTimeoutMs =
+      Number.isFinite(requestedTimeout) && requestedTimeout > 0
+        ? Math.min(MAX_TASK_TIMEOUT_MS, Math.max(1, Math.floor(requestedTimeout)))
+        : DEFAULT_TASK_TIMEOUT_MS;
     this.moduleUrl = options.moduleUrl ?? defaultPqcModuleUrl();
     this.execArgv = options.execArgv ?? defaultExecArgv();
   }
@@ -184,7 +214,17 @@ export class PqcWorkerPool {
     }
     this.active = task;
     worker.ref();
-    worker.postMessage({ id: task.id, kind: task.kind, ...task.payload });
+    this.startTaskTimer(worker, task);
+    try {
+      worker.postMessage({ id: task.id, kind: task.kind, ...task.payload });
+    } catch (err) {
+      this.clearTaskTimer();
+      this.active = null;
+      this.worker = null;
+      void this.terminateWorker(worker);
+      task.reject(err instanceof Error ? err : new Error(String(err)));
+      queueMicrotask(() => this.pump());
+    }
   }
 
   private onMessage(worker: Worker, message: WorkerReply): void {
@@ -193,6 +233,7 @@ export class PqcWorkerPool {
     }
     const task = this.active;
     this.active = null;
+    this.clearTaskTimer();
     if (message.ok) {
       task.resolve(message.result);
     } else {
@@ -202,9 +243,48 @@ export class PqcWorkerPool {
   }
 
   private failActive(error: Error): void {
+    this.clearTaskTimer();
     const task = this.active;
     this.active = null;
     task?.reject(error);
+  }
+
+  private startTaskTimer(worker: Worker, task: PqcTask): void {
+    this.clearTaskTimer();
+    this.taskTimer = setTimeout(
+      () => this.onTaskTimeout(worker, task),
+      this.taskTimeoutMs,
+    );
+    this.taskTimer.unref();
+  }
+
+  private clearTaskTimer(): void {
+    if (!this.taskTimer) return;
+    clearTimeout(this.taskTimer);
+    this.taskTimer = null;
+  }
+
+  private onTaskTimeout(worker: Worker, task: PqcTask): void {
+    if (this.worker !== worker || this.active !== task) return;
+    this.clearTaskTimer();
+    this.active = null;
+    this.worker = null;
+    // Recycle the stuck thread; queued work starts on a fresh worker.
+    void this.terminateWorker(worker);
+    task.reject(new PqcTaskTimeoutError(this.taskTimeoutMs));
+    this.pump();
+  }
+
+  private terminateWorker(worker: Worker): Promise<void> {
+    const terminated = worker.terminate().then(
+      () => undefined,
+      () => undefined,
+    );
+    this.terminating.add(terminated);
+    void terminated.finally(() => {
+      this.terminating.delete(terminated);
+    });
+    return terminated;
   }
 
   private onWorkerFailure(worker: Worker, error: Error): void {
@@ -221,7 +301,8 @@ export class PqcWorkerPool {
     const error = new Error("PQC worker pool stopped");
     this.failActive(error);
     for (const task of this.queue.splice(0)) task.reject(error);
-    if (worker) await worker.terminate();
+    if (worker) await this.terminateWorker(worker);
+    await Promise.all([...this.terminating]);
   }
 }
 

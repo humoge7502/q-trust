@@ -1,6 +1,13 @@
 import { isMainThread, threadId } from "node:worker_threads";
 
 export function runPqcBenchmarkSuite(message = "") {
+  if (message === "hang") {
+    // Model a stuck PQC worker; the pool must terminate this thread when the
+    // task deadline expires instead of holding the queue slot forever.
+    while (Date.now() < Number.POSITIVE_INFINITY) {
+      // Deliberate infinite busy loop.
+    }
+  }
   const end = Date.now() + 250;
   while (Date.now() < end) {
     // Deliberate busy wait to model CPU-bound PQC work in the worker.
