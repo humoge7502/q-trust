@@ -1,6 +1,7 @@
 import pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 import { createEvidenceStore } from "../src/services/evidence-store.js";
+import { applyEvidenceMigration, dropEvidenceTable } from "./helpers/evidence-migration.js";
 
 const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
 
@@ -13,7 +14,7 @@ describe.skipIf(!PG_TEST_URL)("QT-60 evidence bounds (PostgreSQL)", () => {
 
   afterAll(async () => {
     const pool = new pg.Pool({ connectionString: PG_TEST_URL });
-    await pool.query(`DROP TABLE IF EXISTS ${table}`);
+    await dropEvidenceTable(pool, table);
     await pool.end();
     if (saved.quota === undefined) delete process.env.QTRUST_EVIDENCE_ORG_QUOTA;
     else process.env.QTRUST_EVIDENCE_ORG_QUOTA = saved.quota;
@@ -23,7 +24,8 @@ describe.skipIf(!PG_TEST_URL)("QT-60 evidence bounds (PostgreSQL)", () => {
 
   it("enforces per-org total/daily quotas and verifies in SQL batches", async () => {
     const admin = new pg.Pool({ connectionString: PG_TEST_URL });
-    await admin.query(`DROP TABLE IF EXISTS ${table}`);
+    await dropEvidenceTable(admin, table);
+    await applyEvidenceMigration(admin, table);
     await admin.end();
 
     const orgA = "did:qtrust:org:qt60-pg-a";

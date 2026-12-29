@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { applyEvidenceMigration, dropEvidenceTable } from "./helpers/evidence-migration.js";
 
 /**
  * Evidence ledger storage + routes.
@@ -180,14 +181,15 @@ describe.skipIf(!PG_TEST_URL)("evidence store (Postgres, cross-instance)", () =>
   afterAll(async () => {
     const pg = await import("pg");
     const pool = new pg.default.Pool({ connectionString: PG_TEST_URL });
-    await pool.query(`DROP TABLE IF EXISTS ${table}`);
+    await dropEvidenceTable(pool, table);
     await pool.end();
   });
 
   it("shares one serialized chain across two independent store instances", async () => {
     const pg = await import("pg");
     const setup = new pg.default.Pool({ connectionString: PG_TEST_URL });
-    await setup.query(`DROP TABLE IF EXISTS ${table}`);
+    await dropEvidenceTable(setup, table);
+    await applyEvidenceMigration(setup, table);
     await setup.end();
 
     const a = createEvidenceStore(PG_TEST_URL, table);

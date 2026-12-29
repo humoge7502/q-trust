@@ -83,6 +83,16 @@ export class EvidenceQuotaExceededError extends Error {
   }
 }
 
+export class EvidenceSchemaError extends Error {
+  readonly code = "EVIDENCE_SCHEMA_OUTDATED";
+  constructor(readonly detail: string) {
+    super(
+      `Evidence ledger schema is missing or outdated (${detail}); apply backend/src/db/migrations/016_evidence_org_id.sql as the database owner`,
+    );
+    this.name = "EvidenceSchemaError";
+  }
+}
+
 export function assertEvidencePayloadBounds(
   data: unknown,
   limits: EvidenceLimits = evidenceLimitsFromEnv(),
@@ -111,8 +121,6 @@ const TABLE = "evidence_chain";
 
 /** Arbitrary constant for `pg_advisory_xact_lock`; scoped to this table. */
 const CHAIN_LOCK_KEY = 7_326_001;
-/** Separate key for schema creation. */
-const SCHEMA_LOCK_KEY = 7_326_002;
 
 export type EvidenceStoreMode = "postgres" | "jsonl";
 
@@ -599,73 +607,60 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
   });
 
   let schemaReady: Promise<void> | null = null;
-  function ensureSchema(): Promise<void> {
+  function requireSchema(): Promise<void> {
     if (!schemaReady) {
       schemaReady = (async () => {
-        // Two cold serverless instances can reach the first append at the same
-        // time. Concurrent `CREATE TABLE IF NOT EXISTS` then races inside the
-        // catalog and one of them fails with a duplicate pg_type error, so
-        // creation is serialized under a session advisory lock.
-        const client = await pool.connect();
-        try {
-          await client.query("SELECT pg_advisory_lock($1)", [SCHEMA_LOCK_KEY]);
-          await client.query(
-            `CREATE TABLE IF NOT EXISTS ${table} (
-               chain_index    BIGINT PRIMARY KEY,
-               version        TEXT NOT NULL,
-               data           JSONB NOT NULL,
-               previous_hash  TEXT NOT NULL,
-               integrity_hash TEXT NOT NULL,
-               org_id         TEXT,
-               created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
-             )`,
-          );
-          await client.query(
-            `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS org_id TEXT`,
-          );
-          await client.query(
-            `CREATE INDEX IF NOT EXISTS ${table}_org_idx ON ${table} (org_id, chain_index)`,
-          );
-          // QT-20: append-only enforcement. The chain is tamper-EVIDENT (each
-          // row hashes its predecessor) but not tamper-PROOF: a DB-level
-          // principal could rewrite a row or delete the tail, and append()
-          // would accept the forged state as the new head because it derives
-          // the next index from the highest existing row.
-          //
-          // These live in the same advisory-locked critical section as the
-          // CREATE TABLE so concurrent cold starts cannot race them.
-          //
-          // TRUNCATE needs a statement-level trigger: row-level BEFORE DELETE
-          // does not fire for it, and TRUNCATE is the cheapest way to wipe
-          // history.
-          await client.query(
-            `CREATE OR REPLACE FUNCTION ${table}_append_only() RETURNS trigger AS $$
-             BEGIN
-               RAISE EXCEPTION '% is append-only (QT-20)', TG_TABLE_NAME;
-             END;
-             $$ LANGUAGE plpgsql`,
-          );
-          await client.query(`DROP TRIGGER IF EXISTS ${table}_no_update ON ${table}`);
-          await client.query(
-            `CREATE TRIGGER ${table}_no_update BEFORE UPDATE ON ${table}
-               FOR EACH ROW EXECUTE FUNCTION ${table}_append_only()`,
-          );
-          await client.query(`DROP TRIGGER IF EXISTS ${table}_no_delete ON ${table}`);
-          await client.query(
-            `CREATE TRIGGER ${table}_no_delete BEFORE DELETE ON ${table}
-               FOR EACH ROW EXECUTE FUNCTION ${table}_append_only()`,
-          );
-          await client.query(`DROP TRIGGER IF EXISTS ${table}_no_truncate ON ${table}`);
-          await client.query(
-            `CREATE TRIGGER ${table}_no_truncate BEFORE TRUNCATE ON ${table}
-               FOR EACH STATEMENT EXECUTE FUNCTION ${table}_append_only()`,
-          );
-        } finally {
-          // Unlock on every path; a dropped connection releases it anyway.
-          await client
-            .query("SELECT pg_advisory_unlock($1)", [SCHEMA_LOCK_KEY])
-            .catch(() => undefined);
-          client.release();
+        // The runtime role is DML-only (#373), so this function must never
+        // execute DDL. Migration 016 owns the evidence table, org_id/index and
+        // append-only triggers; fail closed if an operator has not applied it.
+        const { rows } = await pool.query<{
+          table_exists: boolean;
+          has_org_id: boolean;
+          has_org_index: boolean;
+          has_append_only_triggers: boolean;
+        }>(
+          `WITH target AS (
+             SELECT c.oid, c.relnamespace
+             FROM pg_class c
+             WHERE c.oid = to_regclass($1)
+           )
+           SELECT
+             EXISTS (SELECT 1 FROM target) AS table_exists,
+             EXISTS (
+               SELECT 1
+               FROM target t
+               JOIN pg_attribute a ON a.attrelid = t.oid
+               WHERE a.attname = 'org_id' AND a.attnum > 0 AND NOT a.attisdropped
+             ) AS has_org_id,
+             EXISTS (
+               SELECT 1
+               FROM target t
+               JOIN pg_class idx ON idx.relnamespace = t.relnamespace
+               WHERE idx.relname = $2 AND idx.relkind = 'i'
+             ) AS has_org_index,
+             (
+               SELECT COUNT(*)
+               FROM target t
+               JOIN pg_trigger g ON g.tgrelid = t.oid
+               WHERE g.tgname = ANY($3::text[]) AND NOT g.tgisinternal
+             ) = 3 AS has_append_only_triggers`,
+          [
+            table,
+            `${table}_org_idx`,
+            [`${table}_no_update`, `${table}_no_delete`, `${table}_no_truncate`],
+          ],
+        );
+        const state = rows[0];
+        const missing: string[] = [];
+        if (!state?.table_exists) {
+          missing.push(`table ${table}`);
+        } else {
+          if (!state.has_org_id) missing.push("org_id column");
+          if (!state.has_org_index) missing.push(`${table}_org_idx index`);
+          if (!state.has_append_only_triggers) missing.push("append-only triggers");
+        }
+        if (missing.length > 0) {
+          throw new EvidenceSchemaError(missing.join(", "));
         }
       })().catch((err) => {
         schemaReady = null;
@@ -691,7 +686,7 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
       const limits = evidenceLimitsFromEnv();
       assertEvidencePayloadBounds(data, limits);
       const orgId = options?.orgId ?? orgIdFromData(data);
-      await ensureSchema();
+      await requireSchema();
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
@@ -742,7 +737,7 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
     },
 
     async list() {
-      await ensureSchema();
+      await requireSchema();
       const { rows } = await pool.query<EvidenceRow>(
         `SELECT chain_index, version, data, previous_hash, integrity_hash
          FROM ${table} ORDER BY chain_index ASC`,
@@ -751,7 +746,7 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
     },
 
     async listRecent(limit) {
-      await ensureSchema();
+      await requireSchema();
       const bounded = Math.max(0, Math.floor(limit));
       if (bounded === 0) return [];
       const { rows } = await pool.query<EvidenceRow>(
@@ -763,13 +758,13 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
     },
 
     async count() {
-      await ensureSchema();
+      await requireSchema();
       const { rows } = await pool.query<{ n: string }>(`SELECT COUNT(*) AS n FROM ${table}`);
       return Number(rows[0]?.n ?? 0);
     },
 
     async find(chainIndex) {
-      await ensureSchema();
+      await requireSchema();
       const { rows } = await pool.query<EvidenceRow>(
         `SELECT chain_index, version, data, previous_hash, integrity_hash
          FROM ${table} WHERE chain_index = $1`,
@@ -779,7 +774,7 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
     },
 
     async countForOrg(orgId) {
-      await ensureSchema();
+      await requireSchema();
       const { rows } = await pool.query<{ n: string }>(
         `SELECT COUNT(*)::text AS n FROM ${table}
          WHERE org_id=$1 OR (org_id IS NULL AND data->>'orgDid'=$1)`,
@@ -789,7 +784,7 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
     },
 
     async verifyBatched(options = {}) {
-      await ensureSchema();
+      await requireSchema();
       const explicitBound = normalizeThroughChainIndex(options.throughChainIndex);
       const snapshotThroughIndex =
         explicitBound !== undefined
@@ -812,7 +807,7 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
     },
 
     async head() {
-      await ensureSchema();
+      await requireSchema();
       return readHead();
     },
   };
