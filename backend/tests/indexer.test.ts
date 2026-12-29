@@ -6,6 +6,16 @@ import { fanOut } from "../src/services/webhook.js";
 const ORG_ADDRESS = "0x1111111111111111111111111111111111111111";
 const VENDOR_ADDRESS = "0x2222222222222222222222222222222222222222";
 const ORG_TWO_ADDRESS = "0x3333333333333333333333333333333333333333";
+const STREAM_KEYS = [
+  "assets",
+  "assets.updated",
+  "assets.retired",
+  "attestations",
+  "attestations.revoked",
+  "migrations",
+  "migrations.verified",
+  "audits",
+] as const;
 
 /**
  * QT-07/QT-08 poll-loop contract:
@@ -21,8 +31,13 @@ const ORG_TWO_ADDRESS = "0x3333333333333333333333333333333333333333";
 const hoisted = vi.hoisted(() => ({
   calls: [] as { sql: string; params: unknown[] }[],
   lockGranted: true,
-  cursor: "100",
-  cursorStored: true,
+  stateRows: [] as Array<{
+    key: string;
+    block: string;
+    chain_id: number;
+    scan_complete: boolean;
+  }>,
+  getLogsCalls: [] as Array<{ eventName: string; fromBlock: bigint; toBlock: bigint }>,
   schemaReady: true,
   failOnBlock: -1,
   head: 105n,
@@ -40,17 +55,18 @@ vi.mock("pg", () => {
     if (text.includes("pg_try_advisory_lock")) {
       return { rows: [{ locked: hoisted.lockGranted }], rowCount: 1 };
     }
-    if (text.includes("MIN(block)")) {
-      return {
-        rows: [{ min_block: hoisted.cursor, n: hoisted.cursorStored ? 1 : 0 }],
-        rowCount: 1,
-      };
-    }
     if (text.includes("SELECT key, chain_id, scan_complete FROM indexer_state LIMIT 0")) {
       if (!hoisted.schemaReady) {
         throw new Error('column "chain_id" does not exist');
       }
       return { rows: [], rowCount: 0 };
+    }
+    if (text.includes("SELECT key, block, chain_id, scan_complete FROM indexer_state")) {
+      const keys = Array.isArray(recordedParams[0]) ? (recordedParams[0] as string[]) : null;
+      const rows = keys
+        ? hoisted.stateRows.filter((row) => keys.includes(row.key))
+        : hoisted.stateRows;
+      return { rows: rows.map((row) => ({ ...row })), rowCount: rows.length };
     }
     const ownerLookup = /^SELECT (org_did|vendor_did) FROM (assets|attestations|migrations) WHERE (?:asset_id|attestation_id|migration_id)=\$1$/.exec(
       text.trim(),
@@ -83,7 +99,8 @@ vi.mock("pg", () => {
 vi.mock("../src/services/rpc-pool.js", () => ({
   getPublicClient: () => ({
     getBlockNumber: vi.fn(async () => hoisted.head),
-    getLogs: vi.fn(async ({ event }: { event: { name: string } }) => {
+    getLogs: vi.fn(async ({ event, fromBlock, toBlock }: { event: { name: string }; fromBlock: bigint; toBlock: bigint }) => {
+      hoisted.getLogsCalls.push({ eventName: event.name, fromBlock, toBlock });
       if (hoisted.getLogsThrows) throw new Error("rpc down");
       return hoisted.logsByEvent[event.name] ?? [];
     }),
@@ -127,8 +144,8 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     process.env.QTRUST_INDEXER_POLL_MS = "1000";
     hoisted.calls.length = 0;
     hoisted.lockGranted = true;
-    hoisted.cursor = "100";
-    hoisted.cursorStored = true;
+    hoisted.stateRows = [];
+    hoisted.getLogsCalls.length = 0;
     hoisted.schemaReady = true;
     hoisted.failOnBlock = -1;
     hoisted.head = 105n;
@@ -419,6 +436,58 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
     expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_state"))).toBe(false);
     expect(hoisted.calls.some((c) => c.sql.includes("pg_try_advisory_lock"))).toBe(false);
+  });
+
+  it("rebuilds missing-stream history from the configured deployment block", async () => {
+    process.env.QTRUST_INDEXER_FROM_BLOCK = "50";
+    hoisted.head = 55n;
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.stateRows = [
+      { key: "assets", block: "52", chain_id: CHAIN_ID, scan_complete: true },
+    ];
+    const idx = await start();
+
+    expect(idx.getIndexerStatus()).toMatchObject({ running: true, leader: true, lagBlocks: 0 });
+    expect(hoisted.getLogsCalls.length).toBeGreaterThan(0);
+    expect(hoisted.getLogsCalls.every((call) => call.fromBlock === 50n)).toBe(true);
+    const cursorWrites = hoisted.calls.filter((call) => call.sql.includes("INSERT INTO indexer_state"));
+    const finalWrites = cursorWrites.slice(-STREAM_KEYS.length);
+    expect(finalWrites.map((call) => String(call.params[0])).sort()).toEqual([...STREAM_KEYS].sort());
+    expect(
+      finalWrites.every((call) => String(call.params[1]) === "56" && call.params[4] === true),
+    ).toBe(true);
+  });
+
+  it("resumes a coherent in-progress initial scan from its stored cursor", async () => {
+    process.env.QTRUST_INDEXER_FROM_BLOCK = "50";
+    hoisted.head = 55n;
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.stateRows = STREAM_KEYS.map((key) => ({
+      key,
+      block: "52",
+      chain_id: CHAIN_ID,
+      scan_complete: false,
+    }));
+    await start();
+
+    expect(hoisted.getLogsCalls.length).toBeGreaterThan(0);
+    expect(hoisted.getLogsCalls.every((call) => call.fromBlock === 52n)).toBe(true);
+  });
+
+  it("rescans from the deployment block when stream completion flags disagree", async () => {
+    process.env.QTRUST_INDEXER_FROM_BLOCK = "50";
+    hoisted.head = 55n;
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.stateRows = STREAM_KEYS.map((key, index) => ({
+      key,
+      block: "52",
+      chain_id: CHAIN_ID,
+      scan_complete: index > 0,
+    }));
+    await start();
+
+    expect(hoisted.getLogsCalls.length).toBeGreaterThan(0);
+    expect(hoisted.getLogsCalls.every((call) => call.fromBlock === 50n)).toBe(true);
   });
 
   it("is idempotent, and a transient startup failure permits retry", async () => {

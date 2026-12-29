@@ -426,19 +426,46 @@ async function releaseLeader(): Promise<void> {
 }
 
 /**
- * Unified cursor: the minimum stored per-spec cursor (next unscanned
- * block). Legacy rows written by the old per-stream backfill are compatible:
- * re-scanning their boundary block is idempotent under the ordered upserts.
+ * Unified cursor: the shared per-stream cursor (next unscanned block).
+ *
+ * Only a coherent full row set can prove historical coverage: every stream
+ * must be present for this chain, at the same block, with the same completion
+ * flag. Missing streams (for example an old partial suffix scan), rows from
+ * another chain, or mixed/divergent state are rebuilt from the configured
+ * deployment block before any stream is marked scan_complete. A coherent
+ * all-in-progress set (all present, same cursor, all scan_complete=false) is
+ * resumed so a multi-chunk initial scan can continue across polls.
  */
 async function getUnifiedCursor(): Promise<{ cursor: bigint; hasStored: boolean }> {
   const fallback = Number.isFinite(INDEXER_FROM_BLOCK) && INDEXER_FROM_BLOCK > 0
     ? BigInt(Math.floor(INDEXER_FROM_BLOCK))
     : 0n;
   if (!pool) return { cursor: fallback, hasStored: false };
-  const res = await pool.query("SELECT MIN(block) AS min_block, COUNT(*)::int AS n FROM indexer_state");
-  const n = Number(res.rows[0]?.n ?? 0);
-  if (n === 0) return { cursor: fallback, hasStored: false };
-  return { cursor: BigInt(res.rows[0]?.min_block ?? 0), hasStored: true };
+  const res = await pool.query(
+    "SELECT key, block, chain_id, scan_complete FROM indexer_state",
+  );
+  if (res.rows.length === 0) return { cursor: fallback, hasStored: false };
+  const byKey = new Map(res.rows.map((row) => [String(row.key), row] as const));
+  const expected = EVENTS as unknown as EventSpec[];
+  const blocks = new Set<string>();
+  let scanComplete: boolean | null = null;
+  for (const spec of expected) {
+    const row = byKey.get(spec.key);
+    if (!row) return { cursor: fallback, hasStored: false };
+    if (Number(row.chain_id) !== CHAIN_ID) return { cursor: fallback, hasStored: false };
+    blocks.add(String(row.block));
+    const complete = row.scan_complete === true;
+    if (scanComplete === null) scanComplete = complete;
+    else if (scanComplete !== complete) return { cursor: fallback, hasStored: false };
+  }
+  if (blocks.size !== 1) return { cursor: fallback, hasStored: false };
+  let cursor: bigint;
+  try {
+    cursor = BigInt([...blocks][0]!);
+  } catch {
+    return { cursor: fallback, hasStored: false };
+  }
+  return { cursor, hasStored: true };
 }
 
 async function setAllCursors(block: bigint, scanComplete = false): Promise<void> {
@@ -543,7 +570,7 @@ async function runPollIteration(gen: number): Promise<void> {
 
   let head: bigint;
   try {
-    head = await getPublicClient().getBlockNumber();
+    head = await getPublicClient().getBlockNumber({ cacheTime: 0 });
   } catch (err) {
     console.warn("Indexer: chain head read failed:", err);
     return;
@@ -885,7 +912,7 @@ export async function getIndexerReadiness(
 
   let head: bigint;
   try {
-    head = await getPublicClient().getBlockNumber();
+    head = await getPublicClient().getBlockNumber({ cacheTime: 0 });
   } catch (err) {
     console.warn(
       "Indexer freshness check failed: chain head unavailable; falling back to direct RPC reads:",

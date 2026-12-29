@@ -151,6 +151,7 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
       lagBlocks: 0,
       reason: "fresh",
     });
+    expect(hoisted.getBlockNumber).toHaveBeenLastCalledWith({ cacheTime: 0 });
 
     // Only one stream cursor present: the others are unavailable/behind.
     rows.splice(1);
@@ -509,6 +510,22 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
       statusCode: 503,
       code: "chain_read_unavailable",
     });
+  });
+
+  it("rejects malformed migration IDs as 400 without calling RPC", async () => {
+    noCursor();
+    const Fastify = (await import("fastify")).default;
+    const { registerReadRoutes } = await import("../src/routes/read.js");
+    const app = Fastify({ logger: false });
+    await app.register(registerReadRoutes);
+    try {
+      const res = await app.inject({ method: "GET", url: "/v1/migrations/bad" });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ error: "Failed to load migration" });
+      expect(hoisted.readContract).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
   });
 
   it("does not undercount migration progress when one RPC lookup fails", async () => {
