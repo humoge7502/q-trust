@@ -21,6 +21,7 @@ import {
   RelayCBOMBodySchema,
   RelayMigrationBodySchema,
 } from "../schemas/index.js";
+import { redactSensitiveText, sanitizeErrorForLog } from "../services/error-sanitizer.js";
 
 /**
  * EIP-712 gasless relay routes — rate limited to prevent gas abuse and
@@ -52,16 +53,10 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       const result = await relaySignedAttestation(body);
       return { ...result, relayer: relayerAddress(), chain_id: CHAIN.id };
     } catch (err) {
-      // QT-13: typed client errors by instanceof; regex kept only as a
-      // fallback for legacy message-shaped errors (e.g. role asserts).
       if (err instanceof RelayValidationError) {
-        return reply.status(400).send({ error: err.message });
+        return reply.status(400).send({ error: redactSensitiveText(err.message) });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/Nonce mismatch|signature verification|must be/.test(msg)) {
-        return reply.status(400).send({ error: msg });
-      }
-      request.log.error(err, "Relay attestation failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Relay attestation failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }
   });
@@ -73,7 +68,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
     } catch (err) {
       // REG-15: raw provider/RPC error strings are logged, never returned
       // to (anonymous) callers — only a generic validation message.
-      request.log.error(err, "Vendor nonce lookup failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Vendor nonce lookup failed");
       return reply.status(400).send({ error: "Invalid issuer address or vendor not registered" });
     }
   });
@@ -95,13 +90,9 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       return { ...result, relayer: relayerAddress(), chain_id: CHAIN.id };
     } catch (err) {
       if (err instanceof RelayValidationError) {
-        return reply.status(400).send({ error: err.message });
+        return reply.status(400).send({ error: redactSensitiveText(err.message) });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/Nonce mismatch|signature verification|must be/.test(msg)) {
-        return reply.status(400).send({ error: msg });
-      }
-      request.log.error(err, "Relay CBOM failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Relay CBOM failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }
   });
@@ -123,13 +114,9 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       return { ...result, relayer: relayerAddress(), chain_id: CHAIN.id };
     } catch (err) {
       if (err instanceof RelayValidationError) {
-        return reply.status(400).send({ error: err.message });
+        return reply.status(400).send({ error: redactSensitiveText(err.message) });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/Nonce mismatch|signature verification|must be/.test(msg)) {
-        return reply.status(400).send({ error: msg });
-      }
-      request.log.error(err, "Relay migration failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Relay migration failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }
   });
@@ -140,7 +127,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       return { did: (request.params as { did: string }).did, nonce: nonce.toString() };
     } catch (err) {
       // REG-15: sanitized — see vendor nonce route.
-      request.log.error(err, "Org nonce lookup failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Org nonce lookup failed");
       return reply.status(400).send({ error: "Invalid issuer address or org not registered" });
     }
   });
@@ -164,12 +151,9 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       return { ...result, relayer: relayerAddress(), chain_id: CHAIN.id };
     } catch (err) {
       if (err instanceof RelayValidationError) {
-        return reply.status(400).send({ error: err.message });
+        return reply.status(400).send({ error: redactSensitiveText(err.message) });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      const clientError = /signature|Nonce|must be|invalid|address|reportHash/i.test(msg);
-      if (clientError) return reply.status(400).send({ error: msg });
-      request.log.error(err, "Relay audit failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Relay audit failed");
       return reply.status(422).send({ error: "Relay submission failed" });
     }
   });
@@ -180,7 +164,7 @@ export async function registerRelayRoutes(app: FastifyInstance): Promise<void> {
       return { did: (request.params as { did: string }).did, nonce: nonce.toString() };
     } catch (err) {
       // REG-15: sanitized — see vendor nonce route.
-      request.log.error(err, "Audit nonce lookup failed");
+      request.log.error({ err: sanitizeErrorForLog(err) }, "Audit nonce lookup failed");
       return reply.status(400).send({ error: "Invalid issuer address or auditor not registered" });
     }
   });
