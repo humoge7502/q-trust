@@ -41,6 +41,23 @@ class FakeRedis {
   sets = new Map<string, Set<string>>();
   calls: string[] = [];
   failNextExec = false;
+  locks = new Map<string, string>();
+
+  async set(key: string, value: string, ...args: string[]): Promise<"OK" | null> {
+    this.calls.push(`set:${key}`);
+    const nx = args.includes("NX");
+    if (nx && this.locks.has(key)) return null;
+    this.locks.set(key, value);
+    return "OK";
+  }
+
+  async eval(_script: string, _numKeys: number, key: string, token: string): Promise<number> {
+    if (this.locks.get(key) === token) {
+      this.locks.delete(key);
+      return 1;
+    }
+    return 0;
+  }
 
   async smembers(key: string): Promise<string[]> {
     this.calls.push(key);
@@ -262,5 +279,51 @@ describe("QT-83 per-org subscription index and atomic rewrites", () => {
     ]);
     expect(await resolver!("assets", ORG_A)).toEqual([{ url: URL_A, secret: legacySecret }]);
     expect(await resolver!("billing", ORG_A)).toEqual([{ url: URL_B, secret: SECRET_TWO }]);
+  });
+
+  it("serializes concurrent subscribe requests for the same org and URL", async () => {
+    const responses = await Promise.all(
+      Array.from({ length: 6 }, () => subscribe(ORG_A, URL_A, SECRET_ONE, ["assets"])),
+    );
+    expect(responses.every((response) => response.statusCode === 200)).toBe(true);
+
+    const index = fake.sets.get(`webhook-org:${ORG_A}`) ?? new Set<string>();
+    const records = Array.from(index).filter((raw) => raw !== "__index_v1__");
+    expect(records).toHaveLength(1);
+    expect(Array.from(fake.sets.get("subscribers:assets") ?? [])).toEqual(records);
+  });
+
+  it("keeps the org index and event buckets consistent under concurrent subscribe/unsubscribe", async () => {
+    const responses = await Promise.all([
+      subscribe(ORG_A, URL_A, SECRET_ONE, ["assets", "revocations"]),
+      unsubscribe(ORG_A, URL_A, ["assets"]),
+      subscribe(ORG_A, URL_A, SECRET_TWO, ["assets", "billing"]),
+      unsubscribe(ORG_A, URL_A),
+      subscribe(ORG_A, URL_A, SECRET_ONE, ["revocations"]),
+    ]);
+    expect(responses.every((response) => response.statusCode === 200)).toBe(true);
+
+    const index = fake.sets.get(`webhook-org:${ORG_A}`) ?? new Set<string>();
+    const records = Array.from(index).filter((raw) => raw !== "__index_v1__");
+    expect(new Set(records.map((raw) => (JSON.parse(raw) as { url: string }).url)).size).toBe(
+      records.length,
+    );
+
+    const indexedRaw = new Set(records);
+    for (const raw of records) {
+      const parsed = JSON.parse(raw) as { events: string[] };
+      for (const event of parsed.events) {
+        expect(fake.sets.get(`subscribers:${event}`)?.has(raw)).toBe(true);
+      }
+    }
+    for (const [key, set] of fake.sets) {
+      if (!key.startsWith("subscribers:")) continue;
+      for (const raw of set) {
+        const parsed = JSON.parse(raw) as { address?: string };
+        if (parsed.address?.toLowerCase() === ORG_A.toLowerCase()) {
+          expect(indexedRaw.has(raw)).toBe(true);
+        }
+      }
+    }
   });
 });
