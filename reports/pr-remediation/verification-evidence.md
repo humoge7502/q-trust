@@ -1,0 +1,43 @@
+# Verification Evidence
+
+Checkpoint: 2026-12-29. Evidence is from local runs in the isolated worktrees; no production deployment or CI green claim is made here.
+
+## Commands used
+
+```text
+npm --prefix backend test -- tests/<focused files>
+npm --prefix backend test                 # full backend suite
+npm --prefix backend run typecheck
+npm --prefix backend run lint
+npm --prefix backend run build
+```
+
+Postgres-gated tests were run against disposable `postgres:16-alpine` containers using a local port and `QTRUST_TEST_PG_URL`; each container was removed in `finally`. Gated tests skip when no URL is provided (counts reported separately).
+
+## Verified remediation commits
+
+| PR | Branch | Commit / push evidence | Focused verification | Full suite / checks |
+|---:|---|---|---|---|
+| #340 | fix/qt105-scan-history-idempotency | `218f11e1b09d4b8839b4ca7dcc2fd9db7da87cba` | operation-id binding + proxy retry tests; focused 8 passed, 1 skipped | full backend 810 passed / 3 skipped; typecheck/lint/build clean |
+| #341 | fix/qt68-error-sanitization | `0b86140e01a35a18877c3fdefe1aac131dad2b2c` | qt68 9/9 + sentry 2/2 | typecheck clean, lint 0 errors (11 pre-existing warnings); canonical error-sanitizer retained |
+| #345 | fix/qt92-repo-tree-digest | `a63eac95e48796d7deb587e81d09239b7d3c29ea` | qt92 17/17 after budget regression | full backend 66 files, 704 passed / 2 skipped; typecheck/lint/build clean |
+| #343 | fix/qt91-durable-security-events | `c252cb5d23312d0d13ed79546c76d00c7163e0cc` | memory/sink tests; q91 PG tests skipped without env | full backend 696 passed / 5 skipped; **PG gated tests 3/3 passed** on disposable Postgres; lint/build clean; gitleaks regex allowlist verified no leaks in fixture temp scan |
+| #346 | fix/qt90-separate-secrets | `1cf407f8fa918ad17ec478f10f2d0d3b986a1165` (merge `1be3ecb`) | qt90 + operator-session/security focused 51 passed; qt63/runtime config 9 passed after env update | full backend 88 files, 810 passed / 2 skipped; typecheck/lint/build clean |
+| #354 | fix/qt56-webhook-outbox | `be368c4909edca5ef6cf1f01bc55e750efdce56a` (fix `479a4fd`) | issue218 + qt56 focused 25 passed | full backend 90 files, 827 passed / 2 skipped; typecheck/lint/build clean |
+| #358 | fix/qt74-contract-rpc-validation | `57f482e8ac274c90c54f1b73ebe9f9ddf62aa376` (merge; fix `7e8ae66`) | qt74 + cert-chain + qt67 + qt106 focused 40 passed | full backend 88 files, 812 passed / 2 skipped; typecheck/lint/build clean |
+| #360 | fix/qt108-session-family | `ea8d6624bcdf8c1f5e2515bbecb9f5d836efdd33` (merge `101c152`) | qt108 + qt52 focused 10 passed | full backend 92 passed + 1 skipped (93 files): 837 passed / 3 skipped; **PG revocation store test 1/1** on disposable Postgres; typecheck/lint/build clean |
+| #368 | fix/qt63-explicit-local-dev-mode | `1baf68c2a920ba8d05cbf844b7a9b87641fcc58a` | qt63 11 passed; qt63+qt76 14 passed during earlier check | full backend 824 passed / 2 skipped / 1 failed (old security-hardening fixture); fixture updated, security-hardening 9/9 passed afterward. **Full suite not rerun after that test-only change.** |
+| #369 | fix/qt102-indexer-readiness | `8fec1fc342377b658e2bfee7e7493275b79f9412` | qt102 + indexer + migration-progress 24 passed | full backend 77 files, 752 passed / 2 skipped; typecheck/lint/build clean |
+| #371 | fix/qt103-webhook-redis-durability | `7543444feaae03993331752a2738091847db1143` (fix `a6b850e`) | qt103 5/5 | full backend 91 files, 830 passed / 2 skipped; typecheck/lint/build clean |
+
+## Additional prior evidence (handoff)
+
+Earlier fixed commits in the mission trail include #303 `bc6e839`, #321 `3d3077b`, #338 `a4556ee`, #339 `a3c98b9`, #344 `f417ed0`, #349 `981a450`, #367 `3af6837`. These were not rerun in this report checkpoint; see the session progress note for their earlier local results.
+
+## Not verified / limitations
+
+- This pass did not inspect or re-run every pending open PR (see `MASTER_PR_AUDIT.md`).
+- CI status on GitHub was not treated as green merely because local suites pass; reviewer re-review and branch-protection checks remain pending.
+- Full suite for #368 was not rerun after updating the one stale test fixture; focused security-hardening passed.
+- Local full-suite timings can be affected by concurrent agents; transient timeouts are not reported as passes unless the affected file was rerun successfully.
+- No production deployment, production secret change, or external testnet transaction was performed.

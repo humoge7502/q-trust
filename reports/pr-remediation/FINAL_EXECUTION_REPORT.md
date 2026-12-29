@@ -1,0 +1,103 @@
+# Final Execution Report — Remediation Checkpoint
+
+Date: 2026-12-29 (Asia/Calcutta)
+Repository: `humoge7502/q-trust`
+Status: **In progress / not complete**. This is a checkpoint report, not a declaration that the full remediation mission is finished.
+
+## 1. PRs inspected
+
+- Current open PRs inventoried: **30** (from `gh pr list` on 2026-12-29; saved as `.audit-tmp/current-open-prs-3.json`).
+- PR branches with fixes verified in this checkpoint: **10** — #340, #343, #345, #346, #354, #358, #360, #368, #369, #371.
+- Additional PRs with prior-trail fixes awaiting reverification/re-review: **6** — #321, #344, #349, #373, #377, #378.
+- PRs still pending review remediation/audit: **14** — #333, #355, #363, #370, #376, #379, #381, #382, #385, #386, #387, #388, #389, #390.
+- Earlier mission trail also records fixed PRs #303, #338, #339, #341, #367 (not all still open; merged/closed externally).
+
+## 2. Review comments inspected
+
+- **10 detailed review-request records** are captured in `reviewed-comments.md` for fixes in this checkpoint (#340 had a prior handoff summary; #341/#343/#345/#346/#354/#358/#360/#368/#369/#371 had full review bodies inspected). This is **not** a claim that every comment on all 30 open PRs has been inspected.
+- Prior-trail requests for #303, #321, #338, #339, #344, #349, #367 are referenced from the session trail, not individually re-quoted here.
+
+## 3. Requested changes identified
+
+- 10 PR review requests implemented and recorded in the reconciliation table in this checkpoint.
+- 14 open PRs remain pending full comment triage; their requested-change counts are unknown until inspected.
+- Severity classification and per-PR status are in `MASTER_PR_AUDIT.md`.
+
+## 4. Changes implemented
+
+Implemented verified fixes on existing source branches (no merges to main):
+
+| PR | Commit(s) | Implementation |
+|---:|---|---|
+| #340 | `218f11e` | Principal/method/path-bound scan operation id; auth before derivation; proxy raw UUID replacement; direct-route binding |
+| #343 | `c252cb5` | Bounded security-event sink with drop telemetry, shutdown drain/close, deterministic retention, real-PG lifecycle tests, narrow gitleaks allowlist |
+| #345 | `a63eac9` | Streaming bounded gzip/tar tree digest, malformed/duplicate validation, digest contract v1 (modes/symlinks/root), redirect downgrade test |
+| #346 | `1cf407f` + merge `1be3ecb` | Pepper migration/rotation with lazy rehash, docs/compose config, #334 cache conflict resolved, upgrade tests |
+| #354 | `be368c4` | Per-delivery fenced outbox claims, bounded delivery timeout, awaited worker shutdown, expired-lease multi-worker test |
+| #358 | `57f482e` | Chain-verified pooled RPC for every read/write incl serverless; removed config publicClient bypass; write rejection; recovery tests |
+| #360 | `ea8d662` + merge `101c152` | Durable Postgres family revocation, Redis marker repair/fail-closed behavior, stale second-instance regression, membership_revoked classification fix |
+| #368 | `1baf68c` | Merged main; strict local-dev/purpose-pepper policy; deployment config docs; strict staging without Redis + local demo startup tests |
+| #369 | `8fec1fc` | Stream/chain/initial-scan gated indexer readiness; schema columns; partial-cursor/missing-stream tests |
+| #371 | `7543444` | Fenced atomic Lua webhook subscription commits; stale paused writer rejected; fake Redis lease/regression |
+
+Prior-trail fix commits referenced in session notes: #303 `bc6e839`, #321 `3d3077b`, #338 `a4556ee`, #339 `a3c98b9`, #344 `f417ed0`, #349 `981a450`, #367 `3af6837`.
+
+## 5. Changes verified
+
+- Same 10 checkpoint PRs have focused tests and full backend suite evidence in `verification-evidence.md`; three also have disposable-Postgres test evidence (#343, #360; plus existing #345/#354 etc. suites).
+- Prior-trail fixes are recorded but were not all rerun in this checkpoint; residual verification is explicitly disclosed.
+
+## 6. Disputed comments
+
+- **0** disputed requests recorded in this checkpoint. No reviewer comment was dismissed or silently ignored. Architecture decisions are documented in `REVIEW_DECISIONS.md`.
+
+## 7. Blockers / remaining work
+
+- **14 open PRs pending remediation** (list above); several have pending reviewer comments, conflicts or blocked checks.
+- Some fixed PRs are **behind/conflicting** with newer main and need a merge + CI rerun before integration.
+- CI status and reviewer re-review were not claimed green; local tests do not substitute for required GitHub checks.
+- Required owner authorization for merges, closures, production secrets/deployments, and branch-protection configuration remains (see `owner-decisions-required.md`).
+
+## 8. Tests added
+
+- Regression tests added/strengthened for all 10 checkpoint PRs; see `reviewed-comments.md` and `verification-evidence.md`. Exact aggregate case count was not normalized across refactored pre-existing test files; counts per focused file are reported rather than invented.
+- Key new reachable cases include: custom error name/code redaction & bounds; oversized/malformed tar expansion; security sink drop/drain + real-PG retention; pepper upgrade/rotation; multi-worker expired outbox lease; serverless/all-disabled/transport-then-wrong-chain RPC; failed Redis family-revocation write → recovery → stale second instance; strict staging without Redis + local demo; partial indexer stream/chain/scan completeness; paused webhook mutation beyond lease.
+
+## 9. Tests executed (local evidence)
+
+- #340: full suite 810 passed / 3 skipped; focused 8 passed /1 skipped.
+- #341: qt68 9/9, sentry 2/2.
+- #345: full suite 704 passed / 2 skipped; focused 17/17.
+- #343: full suite 696 passed / 5 skipped; PG gated tests 3/3 on disposable Postgres.
+- #346: full suite 88 files, 810 passed / 2 skipped; focused 51 then 9.
+- #354: full suite 90 files, 827 passed / 2 skipped; focused 25 passed.
+- #358: full suite 88 files, 812 passed / 2 skipped; focused 40 passed.
+- #360: full suite 92 files passed +1 skipped (93 files): 837 passed / 3 skipped; focused 10 passed; PG store test 1/1.
+- #368: full suite 824 passed / 2 skipped with 1 stale-fixture failure; security-hardening focused 9/9 after fixture fix (full suite not rerun after that test-only change).
+- #369: full suite 77 files, 752 passed / 2 skipped; focused 24 passed.
+- #371: full suite 91 files, 830 passed / 2 skipped; focused 5 passed.
+- Skipped/gated tests are reported separately; no skipped test is reported as passed.
+
+## 10. Typecheck / 11. Lint / 12. Build
+
+- Typecheck: passed on each checkpoint branch (`npm --prefix backend run typecheck`).
+- Lint: 0 errors; 11 pre-existing `@typescript-eslint/no-explicit-any` warnings observed on verified branches.
+- Build: passed (`npm --prefix backend run build`) on verified branches.
+
+## 13. Security scans
+
+- No full-repository gitleaks scan was run in this checkpoint. The narrowed .gitleaks allowlist change on #343 was verified against a temporary fixture scan (`gitleaks dir` → no leaks found); production/CI security workflow status is not claimed.
+- No production secrets were read, printed or changed; only `.env.example` documentation was edited on branches.
+
+## 14. CI results
+
+- Not verified/claimed in this checkpoint. No workflow was disabled, no required check removed. Re-review/CI should run after owner/agent integration.
+
+## 15–17. Commits and PR links
+
+- Commit SHAs appear in the changes-implemented table and `verification-evidence.md`.
+- PR links: https://github.com/humoge7502/q-trust/pull/340, /343, /345, /346, /354, /358, /360, /368, /369, /371 (and prior links /303, /321, /338, /339, /344, /349, /367). No PR was merged or closed by this agent.
+
+## 18. Remaining owner actions
+
+See `owner-decisions-required.md`: merge authorization and order, duplicate/overlap disposition, conflict resolution approval, production pepper/secret provisioning, schema rollout approval, branch-protection configuration and release/dependency decisions. **The full objective is not complete.**
