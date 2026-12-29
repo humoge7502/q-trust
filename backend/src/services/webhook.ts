@@ -333,7 +333,7 @@ export async function enqueueWebhook(
   await ensureOutboxSchema(db);
   const id = (JSON.parse(body) as { id?: unknown }).id;
   if (typeof id !== "string" || !id) return false;
-  const secretEnc = secret ? encryptSecret(secret) : "";
+  const secretEnc = secret ? encryptSecret(secret, undefined, `webhook-outbox:${url}`) : "";
   const res = await db.query(
     `INSERT INTO webhook_outbox (id, url, secret_enc, body) VALUES ($1,$2,$3,$4)
      ON CONFLICT (id) DO NOTHING`,
@@ -363,7 +363,9 @@ export async function processOutboxOnce(
     const attempts = Number(row.attempts ?? 0);
     let secret: string | undefined;
     try {
-      secret = row.secret_enc ? decryptSecret(String(row.secret_enc)) : undefined;
+      secret = row.secret_enc
+        ? decryptSecret(String(row.secret_enc), `webhook-outbox:${url}`)
+        : undefined;
     } catch {
       secret = undefined;
     }
