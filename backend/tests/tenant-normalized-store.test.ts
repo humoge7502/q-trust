@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   hydrateNormalizedState,
   syncNormalizedState,
+  TenantApiKeySchemaError,
 } from "../src/services/tenant-normalized-store.js";
 import type {
   TenantPersistenceClient,
@@ -445,6 +446,57 @@ describe("F-06 normalized RLS persistence", () => {
     };
     expect(await hydrateNormalizedState(pool)).toBeNull();
   });
+
+  it("fails closed when tenant API-key lifecycle columns are missing", async () => {
+    const syncClient = new RecordingClient((sql, params) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (sql.includes("information_schema.columns")) {
+        if (params[0] === "tenant_api_keys" && params[1] === "last_used_at") {
+          return result([]);
+        }
+        return result([{ ok: 1 }]);
+      }
+      return result([]);
+    });
+    await expect(syncNormalizedState(syncClient, sampleState())).rejects.toBeInstanceOf(
+      TenantApiKeySchemaError,
+    );
+    expect(
+      syncClient.calls.some((call) => /CREATE TABLE|ALTER TABLE/i.test(call.sql)),
+    ).toBe(false);
+
+    const hydrateClient = new RecordingClient((sql, params) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (/FROM organizations/.test(sql)) {
+        return result([
+          {
+            id: UUID_ORG,
+            slug: "alpha",
+            name: "Alpha",
+            plan_tier: "free",
+            created_at: "2026-12-22T00:00:00.000Z",
+          },
+        ]);
+      }
+      if (sql.includes("information_schema.columns")) {
+        if (params[0] === "tenant_api_keys" && params[1] === "expires_at") {
+          return result([]);
+        }
+        return result([{ ok: 1 }]);
+      }
+      return result([]);
+    });
+    const pool: TenantPersistencePool = {
+      query: (sql, params) => hydrateClient.query(sql, params),
+      connect: async () => hydrateClient,
+    };
+    await expect(hydrateNormalizedState(pool)).rejects.toBeInstanceOf(
+      TenantApiKeySchemaError,
+    );
+    expect(
+      hydrateClient.calls.some((call) => /CREATE TABLE|ALTER TABLE/i.test(call.sql)),
+    ).toBe(false);
+  });
 });
 
 describe.skipIf(!PG_TEST_URL)("tenant API-key lifecycle (real Postgres round-trip)", () => {
@@ -464,7 +516,7 @@ describe.skipIf(!PG_TEST_URL)("tenant API-key lifecycle (real Postgres round-tri
       "002_enterprise_saas.sql",
       "003_enterprise_auth.sql",
       "004_enterprise_roles_expansion.sql",
-      "005_tenant_api_key_lifecycle.sql",
+      "012_tenant_api_key_lifecycle.sql",
     ]) {
       await pool.query(readFileSync(path.join(MIGRATION_DIR, file), "utf8"));
     }
@@ -501,4 +553,118 @@ describe.skipIf(!PG_TEST_URL)("tenant API-key lifecycle (real Postgres round-tri
       lastUsedAt: "2026-12-24T12:00:00.000Z",
     });
   });
+});
+
+describe.skipIf(!PG_TEST_URL)("tenant API-key lifecycle existing-schema upgrade", () => {
+  const schema = `qt72_upgrade_${process.pid}_${Date.now()}`;
+  const role = `qt72_upgrade_app_${process.pid}_${Date.now()}`;
+  const ROLE_PASSWORD = ["qt72", "upgrade", "password"].join("-");
+
+  it("fails closed before 012 and upgrades an existing schema for a restricted role", async () => {
+    const pg = await import("pg");
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await bootstrap.query(`CREATE SCHEMA ${schema}`);
+    const admin = new pg.default.Pool({
+      connectionString: PG_TEST_URL,
+      options: `-c search_path=${schema}`,
+    });
+    let restricted: import("pg").Pool | null = null;
+    try {
+      for (const file of [
+        "002_enterprise_saas.sql",
+        "003_enterprise_auth.sql",
+        "004_enterprise_roles_expansion.sql",
+      ]) {
+        await admin.query(readFileSync(path.join(MIGRATION_DIR, file), "utf8"));
+      }
+      // Simulate an older installation whose table predates both lifecycle
+      // columns, before migration 012 is known to the runner.
+      await admin.query("ALTER TABLE tenant_api_keys DROP COLUMN IF EXISTS expires_at");
+      const before = await admin.query(
+        "SELECT column_name FROM information_schema.columns " +
+          "WHERE table_schema = $1 AND table_name = 'tenant_api_keys' " +
+          "AND column_name IN ('expires_at', 'last_used_at')",
+        [schema],
+      );
+      expect(before.rowCount).toBe(0);
+      await admin.query(
+        "INSERT INTO organizations (id, slug, name, plan_tier, status) " +
+          "VALUES ($1, 'alpha', 'Alpha', 'free', 'active')",
+        [UUID_ORG],
+      );
+
+      await bootstrap.query(
+        `CREATE ROLE ${role} LOGIN PASSWORD '${ROLE_PASSWORD}' ` +
+          "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS",
+      );
+      await admin.query(`REVOKE CREATE ON SCHEMA ${schema} FROM PUBLIC`);
+      await admin.query(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
+      await admin.query(
+        `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${schema} TO ${role}`,
+      );
+      await admin.query(
+        `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${schema} TO ${role}`,
+      );
+      const url = new URL(PG_TEST_URL);
+      url.username = role;
+      url.password = ROLE_PASSWORD;
+      restricted = new pg.default.Pool({
+        connectionString: url.toString(),
+        options: `-c search_path=${schema}`,
+      });
+      const syncAsRestricted = async (state: TenantStoreSnapshot): Promise<void> => {
+        const client = await restricted!.connect();
+        try {
+          await client.query("BEGIN");
+          await syncNormalizedState(client, state);
+          await client.query("COMMIT");
+        } catch (err) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          throw err;
+        } finally {
+          client.release();
+        }
+      };
+
+      await expect(syncAsRestricted(sampleState())).rejects.toBeInstanceOf(
+        TenantApiKeySchemaError,
+      );
+      await expect(hydrateNormalizedState(restricted)).rejects.toBeInstanceOf(
+        TenantApiKeySchemaError,
+      );
+      const unmodified = await admin.query(
+        "SELECT COUNT(*)::int AS n FROM tenant_api_keys",
+      );
+      expect(unmodified.rows[0].n).toBe(0);
+
+      await admin.query(
+        readFileSync(path.join(MIGRATION_DIR, "012_tenant_api_key_lifecycle.sql"), "utf8"),
+      );
+      const after = await admin.query(
+        "SELECT column_name FROM information_schema.columns " +
+          "WHERE table_schema = $1 AND table_name = 'tenant_api_keys' " +
+          "AND column_name IN ('expires_at', 'last_used_at') ORDER BY column_name",
+        [schema],
+      );
+      expect(after.rows.map((row) => row.column_name)).toEqual([
+        "expires_at",
+        "last_used_at",
+      ]);
+
+      await syncAsRestricted(sampleState());
+      const restored = await hydrateNormalizedState(restricted);
+      expect(restored?.apiKeys[0]).toMatchObject({
+        id: "k1",
+        scopes: ["projects:read"],
+        expiresAt: "2027-01-01T00:00:00.000Z",
+        lastUsedAt: "2026-12-23T00:00:00.000Z",
+      });
+    } finally {
+      if (restricted) await restricted.end();
+      await admin.end();
+      await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await bootstrap.query(`DROP ROLE IF EXISTS ${role}`);
+      await bootstrap.end();
+    }
+  }, 180_000);
 });

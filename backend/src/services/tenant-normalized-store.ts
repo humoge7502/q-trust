@@ -42,6 +42,27 @@ async function tableExists(client: Queryable, table: string): Promise<boolean> {
   return Boolean(res.rows[0] && res.rows[0].reg);
 }
 
+export class TenantApiKeySchemaError extends Error {
+  readonly code = "TENANT_API_KEY_SCHEMA_MISSING";
+  constructor() {
+    super(
+      "Tenant API-key lifecycle schema is missing; apply migration " +
+        "012_tenant_api_key_lifecycle.sql",
+    );
+    this.name = "TenantApiKeySchemaError";
+  }
+}
+
+async function assertTenantApiKeyLifecycleColumns(client: Queryable): Promise<void> {
+  const [hasExpires, hasLastUsed] = await Promise.all([
+    columnExists(client, "tenant_api_keys", "expires_at"),
+    columnExists(client, "tenant_api_keys", "last_used_at"),
+  ]);
+  if (!hasExpires || !hasLastUsed) {
+    throw new TenantApiKeySchemaError();
+  }
+}
+
 async function setOrgGuc(client: Queryable, orgId: string): Promise<void> {
   await client.query("SELECT set_config('app.current_org_id', $1, true)", [orgId]);
 }
@@ -77,6 +98,7 @@ export async function syncNormalizedState(
   if (!schemaReady) {
     return false;
   }
+  await assertTenantApiKeyLifecycleColumns(client);
   const usersHaveVerification =
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
@@ -357,6 +379,7 @@ export async function hydrateNormalizedState(
     "SELECT id, slug, name, plan_tier, created_at FROM organizations ORDER BY created_at",
   );
   if (!orgsRes.rowCount) return null;
+  await assertTenantApiKeyLifecycleColumns(pool);
   const orgs = orgsRes.rows.map((r) => ({
     id: String(r.id),
     slug: String(r.slug),

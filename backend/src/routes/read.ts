@@ -190,7 +190,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/advise", {
-    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: AdviseSchema },
   }, async (request) => {

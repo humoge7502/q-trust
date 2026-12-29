@@ -55,7 +55,7 @@ describe("QT-104 scan-history tenant isolation and retention", () => {
     const minted = tenantStore.createTenantApiKey({
       orgId: org.id,
       name: "qt104",
-      scopes: ["scan:read"],
+      scopes: ["projects:read"],
       createdBy: "test",
     });
     return minted.plaintextKey;

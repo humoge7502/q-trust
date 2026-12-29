@@ -462,7 +462,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/compliance/evaluate", {
-    preHandler: [requireApiKey, enforceUsageQuota("reports")],
+    preHandler: [requireApiKey, requireScope("evidence:read"), enforceUsageQuota("reports")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: {
       body: ComplianceEvaluateSchema,
@@ -492,7 +492,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/compliance/full-report", {
-    preHandler: [requireApiKey, enforceUsageQuota("reports")],
+    preHandler: [requireApiKey, requireScope("evidence:read"), enforceUsageQuota("reports")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: RiskScoreSchema },
   }, async (request) => {
@@ -836,4 +836,3 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     };
   });
 }
-

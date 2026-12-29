@@ -53,12 +53,12 @@ describe("QT-81 compute route policy, quotas and validation", () => {
     process.env = originalEnv;
   });
 
-  function mintTenantKey(): { orgId: string; key: string } {
+  function mintTenantKey(scopes: string[] = ["projects:read"]): { orgId: string; key: string } {
     const org = tenantStore.createOrganization("QT-81 quota org");
     const key = tenantStore.createTenantApiKey({
       orgId: org.id,
       name: "QT-81 key",
-      scopes: ["projects:read"],
+      scopes,
       createdBy: "qt81-test",
     }).plaintextKey;
     return { orgId: org.id, key };
@@ -82,17 +82,17 @@ describe("QT-81 compute route policy, quotas and validation", () => {
   );
 
   it.each([
-    ["AI recommendations", "/v1/ai/recommendations", { assets: [{ name: "a", algorithm: "RSA" }] }, "ai_queries", 50],
-    ["AI migration assist", "/v1/ai/migrate/assist", { code: "x", language: "typescript" }, "ai_queries", 50],
-    ["migration advice", "/v1/advise", { assets: [{}] }, "ai_queries", 50],
-    ["planner", "/v1/plans", { cbom: { assets: [{}] } }, "reports", 5],
-    ["compliance evaluate", "/v1/compliance/evaluate", { findings: [{}], framework: "NIST" }, "reports", 5],
-    ["compliance full report", "/v1/compliance/full-report", { findings: [{}] }, "reports", 5],
-    ["assurance report", "/v1/assurance/report", { findings: [{}] }, "reports", 5],
+    ["AI recommendations", "/v1/ai/recommendations", { assets: [{ name: "a", algorithm: "RSA" }] }, "ai_queries", 50, "scan:write"],
+    ["AI migration assist", "/v1/ai/migrate/assist", { code: "x", language: "typescript" }, "ai_queries", 50, "scan:write"],
+    ["migration advice", "/v1/advise", { assets: [{}] }, "ai_queries", 50, "scan:write"],
+    ["planner", "/v1/plans", { cbom: { assets: [{}] } }, "reports", 5, "projects:write"],
+    ["compliance evaluate", "/v1/compliance/evaluate", { findings: [{}], framework: "NIST" }, "reports", 5, "evidence:read"],
+    ["compliance full report", "/v1/compliance/full-report", { findings: [{}] }, "reports", 5, "evidence:read"],
+    ["assurance report", "/v1/assurance/report", { findings: [{}] }, "reports", 5, "scan:write"],
   ])(
     "enforces the tenant %s quota on the %s route",
-    async (_name, url, payload, metric, limit) => {
-      const { orgId, key } = mintTenantKey();
+    async (_name, url, payload, metric, limit, scope) => {
+      const { orgId, key } = mintTenantKey([scope as string]);
       tenantStore.recordUsage(orgId, metric as "ai_queries" | "reports", limit as number);
 
       const res = await app.inject({

@@ -213,7 +213,7 @@ describe("QT-72 tenant API-key scopes, expiry and quotas", () => {
       method: "POST",
       url: "/v1/plans",
       headers: { "x-api-key": projectsRead },
-      payload: {},
+      payload: { cbom: { assets: [{}] } },
     });
     expect(planWriteDenied.statusCode).toBe(403);
     expect(planWriteDenied.json()).toMatchObject({ required_scope: "projects:write" });
@@ -256,6 +256,88 @@ describe("QT-72 tenant API-key scopes, expiry and quotas", () => {
     });
     expect(certifyAllowed.statusCode).toBe(400);
     expect(certifyAllowed.json()).toMatchObject({ code: "invalid_org" });
+  });
+
+  it("enforces scope parity on merged compute/scan routes without charging denied calls", async () => {
+    const owner = await onboard();
+    const mint = async (scopes: string[]): Promise<string> => {
+      const created = await createKey(owner.accessToken, {
+        name: scopes.join("-"),
+        scopes,
+      });
+      expect(created.statusCode).toBe(201);
+      return created.json().plaintextKey as string;
+    };
+    const projectsRead = await mint(["projects:read"]);
+    const scanWrite = await mint(["scan:write"]);
+    const evidenceRead = await mint(["evidence:read"]);
+
+    const denied = [
+      { url: "/v1/advise", payload: { assets: [{}] }, scope: "scan:write" },
+      {
+        url: "/v1/ai/recommendations",
+        payload: { assets: [{ name: "rsa", algorithm: "RSA" }] },
+        scope: "scan:write",
+      },
+      {
+        url: "/v1/ai/migrate/assist",
+        payload: { code: "export const x = 1;", language: "typescript" },
+        scope: "scan:write",
+      },
+      {
+        url: "/v1/compliance/evaluate",
+        payload: { findings: [], framework: "NIST" },
+        scope: "evidence:read",
+      },
+      {
+        url: "/v1/compliance/full-report",
+        payload: { findings: [] },
+        scope: "evidence:read",
+      },
+    ];
+    for (const route of denied) {
+      const res = await server.inject({
+        method: "POST",
+        url: route.url,
+        headers: { "x-api-key": projectsRead },
+        payload: route.payload,
+      });
+      expect(res.statusCode, route.url).toBe(403);
+      expect(res.json()).toMatchObject({
+        code: "insufficient_scope",
+        required_scope: route.scope,
+      });
+    }
+
+    const gpuStatus = await server.inject({
+      method: "GET",
+      url: "/v1/gpu/status",
+      headers: { "x-api-key": projectsRead },
+    });
+    expect(gpuStatus.statusCode).toBe(403);
+    expect(gpuStatus.json()).toMatchObject({
+      code: "insufficient_scope",
+      required_scope: "scan:write",
+    });
+
+    const deniedUsage = tenantStore.getMonthlyUsage(owner.organization.id);
+    expect(deniedUsage.ai_queries).toBe(0);
+    expect(deniedUsage.reports).toBe(0);
+
+    const allowedRecommendations = await server.inject({
+      method: "POST",
+      url: "/v1/ai/recommendations",
+      headers: { "x-api-key": scanWrite },
+      payload: { assets: [{ name: "rsa", algorithm: "RSA" }] },
+    });
+    expect(allowedRecommendations.statusCode).toBe(200);
+    const allowedCompliance = await server.inject({
+      method: "POST",
+      url: "/v1/compliance/evaluate",
+      headers: { "x-api-key": evidenceRead },
+      payload: { findings: [], framework: "NIST" },
+    });
+    expect(allowedCompliance.statusCode).toBe(200);
   });
 
   it("rejects expired keys and records lastUsedAt on successful use", async () => {
