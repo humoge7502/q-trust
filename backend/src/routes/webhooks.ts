@@ -1,60 +1,13 @@
 
 import type { FastifyInstance } from "fastify";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { Redis } from "ioredis";
 import { bindingAddress, orgScopeViolation, requireApiKey, subjectAddress } from "../middleware/auth.js";
-import { isPublicHttpsUrl } from "../services/webhook.js"; // REG-19
+import { isPublicHttpsUrl, verifyWebhookDestination } from "../services/webhook.js"; // REG-19
 import { encryptSecret, decryptSecret } from "../services/secret-box.js";
 import { setSubscriberResolver } from "../services/webhook.js";
 import { isValidAddress } from "../config.js";
 import { WebhookSubscribeSchema, WebhookUnsubscribeSchema } from "../schemas/index.js";
-
-function safeChallengeEqual(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-/**
- * QT-83: prove the registered HTTPS endpoint is controlled by the caller.
- * The capability is sent to the destination and must be echoed in the
- * response header or JSON body. Redirects are not followed.
- */
-async function verifyWebhookDestination(url: string): Promise<boolean> {
-  const challenge = randomBytes(24).toString("base64url");
-  try {
-    // Request-forgery false positive: the caller validates this destination
-    // with isPublicHttpsUrl() before this helper is invoked (public HTTPS only,
-    // no localhost/private IPs); redirects are disabled and the request body
-    // contains only a random verification challenge, never tenant data.
-    // codeql[js/request-forgery]
-    const response = await fetch(url, {
-      method: "POST",
-      redirect: "manual",
-      signal: AbortSignal.timeout(5_000),
-      headers: {
-        "content-type": "application/json",
-        "x-qtrust-webhook-challenge": challenge,
-      },
-      body: JSON.stringify({
-        type: "qtrust.webhook.verification",
-        challenge,
-      }),
-    });
-    if (!response.ok) return false;
-    const header = response.headers.get("x-qtrust-webhook-challenge");
-    if (header && safeChallengeEqual(header.trim(), challenge)) return true;
-    const raw = await response.text();
-    if (Buffer.byteLength(raw, "utf8") > 4096) return false;
-    const body = JSON.parse(raw) as { challenge?: unknown };
-    return (
-      typeof body.challenge === "string" &&
-      safeChallengeEqual(body.challenge, challenge)
-    );
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Subscriber storage is Redis-backed when a healthy Redis connection exists

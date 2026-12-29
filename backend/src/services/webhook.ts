@@ -5,7 +5,7 @@
  *  - Bounded retries with exponential backoff + jitter
  *  - Fan-out to all registered webhooks for an org
  */
-import { createHmac, createHash } from "node:crypto";
+import { createHmac, createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import * as dns from "node:dns";
 import * as https from "node:https";
 import { pool as pgPool } from "./indexer.js";
@@ -164,6 +164,103 @@ export async function resolvePublicAddress(
     }
   }
   return results[0];
+}
+
+function safeChallengeEqual(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * QT-83: prove that the caller controls a registered HTTPS destination.
+ *
+ * This uses the same pinned-DNS HTTPS transport as webhook delivery: resolve
+ * once, reject private/reserved answers, then connect to the validated IP with
+ * SNI/Host bound to the original hostname. The per-request capability must be
+ * echoed in the response header or a tiny JSON body.
+ */
+export async function verifyWebhookDestination(url: string): Promise<boolean> {
+  if (!isPublicHttpsUrl(url)) return false;
+  const challenge = randomBytes(24).toString("base64url");
+  const body = JSON.stringify({
+    type: "qtrust.webhook.verification",
+    challenge,
+  });
+  try {
+    const parsed = new URL(url);
+    const { address } = await resolvePublicAddress(parsed.hostname);
+    return await new Promise<boolean>((resolve) => {
+      const req = https.request(
+        {
+          protocol: "https:",
+          hostname: address,
+          port: 443,
+          path: `${parsed.pathname}${parsed.search}`,
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-length": String(Buffer.byteLength(body)),
+            "x-qtrust-webhook-challenge": challenge,
+            host: parsed.hostname,
+          },
+          servername: parsed.hostname,
+          timeout: TIMEOUT_MS,
+        },
+        (res) => {
+          const status = res.statusCode ?? 0;
+          if (status < 200 || status >= 300) {
+            res.resume();
+            resolve(false);
+            return;
+          }
+          const rawHeader = res.headers["x-qtrust-webhook-challenge"];
+          const header = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+          if (typeof header === "string" && safeChallengeEqual(header.trim(), challenge)) {
+            res.resume();
+            resolve(true);
+            return;
+          }
+          const declared = Number(res.headers["content-length"] ?? 0);
+          if (declared > 4096) {
+            res.resume();
+            resolve(false);
+            return;
+          }
+          let received = 0;
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer) => {
+            received += chunk.length;
+            if (received > 4096) {
+              res.destroy();
+              resolve(false);
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on("end", () => {
+            try {
+              const parsedBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+                challenge?: unknown;
+              };
+              resolve(
+                typeof parsedBody.challenge === "string" &&
+                  safeChallengeEqual(parsedBody.challenge, challenge),
+              );
+            } catch {
+              resolve(false);
+            }
+          });
+          res.on("error", () => resolve(false));
+        },
+      );
+      req.on("timeout", () => req.destroy(new Error("timeout")));
+      req.on("error", () => resolve(false));
+      req.end(body);
+    });
+  } catch {
+    return false;
+  }
 }
 
 function signPayload(body: string, secret: string): string {
