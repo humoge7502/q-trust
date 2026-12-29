@@ -15,6 +15,25 @@ from scripts.check_automation_catalog import expected_shim, validate
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _posix_bash() -> str | None:
+    """Return a POSIX-capable bash; prefer Git Bash over WSL on Windows."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    program_files = os.environ.get("ProgramFiles", "")
+    candidates = [
+        Path(program_files) / "Git" / "bin" / "bash.exe",
+        Path(program_files) / "Git" / "usr" / "bin" / "bash.exe",
+        Path(os.environ.get("ProgramFiles(x86)", "")) / "Git" / "bin" / "bash.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+BASH = _posix_bash()
+
+
 class CatalogTests(unittest.TestCase):
     def setUp(self):
         self.entry = {"entrypoint": "scripts/example.py",
@@ -182,12 +201,13 @@ class ActualEntryPointTests(unittest.TestCase):
                 self.compare(pre + [str(ROOT / "planner/scripts" / name)] + args,
                              pre + [str(ROOT / "scripts" / name)] + args)
 
-    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    @unittest.skipUnless(BASH, "POSIX bash (Git Bash on Windows) is not installed")
     def test_backup_and_restore_help(self):
+        assert BASH is not None
         for name in ("backup_postgres.sh", "verify_backup_restore.sh"):
             with self.subTest(name=name):
-                self.compare(["bash", str(ROOT / "ops/scripts" / name), "--help"],
-                             ["bash", str(ROOT / "scripts" / name), "--help"])
+                self.compare([BASH, (ROOT / "ops/scripts" / name).as_posix(), "--help"],
+                             [BASH, (ROOT / "scripts" / name).as_posix(), "--help"])
 
 
 if __name__ == "__main__":
