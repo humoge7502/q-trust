@@ -42,6 +42,8 @@ Postgres-gated tests were run against disposable `postgres:16-alpine` containers
 
 | #360 | fix/qt108-session-family | `ae68dafda70517b5f160b7dbc5de03c8ffb45141` | qt108 focused 11 passed / 3 skipped without PG; **14/14 with real Postgres** (restricted-role shared revocation records shared across instances, expiry ignored, stale second replica after failed Redis write and recovery, missing migration 014 fail-closed, migration-owned DDL) | full backend 95 files, 856 passed / 5 skipped; typecheck clean; lint 0 errors / 11 pre-existing warnings; CI no failing checks at scan |
 
+| #363 | fix/qt72-tenant-key-scopes | `9ab2d42dd2b86fc1d6ab8e032fe4e562174d1b24` | qt72 scope/expiry/route/compute/quota focused 7/7; **PostgreSQL normalized-store tests 8/8** on disposable Postgres including migration 012 round-trip, fail-closed before 012, and existing-schema upgrade for a restricted role | full suite first run: 93 files passed + 1 qt87 hook timeout under concurrent load (qt87 alone 8/8; 846 passed / 12 skipped); typecheck clean; lint 0 errors / 11 pre-existing warnings; CI no failing/pending checks |
+
 ## Additional prior evidence (handoff)
 
 Earlier fixed commits in the mission trail include #303 `bc6e839`, #321 `3d3077b`, #338 `a4556ee`, #339 `a3c98b9`, #344 `f417ed0`, #349 `981a450`, #367 `3af6837`. These were not rerun in this report checkpoint; see the session progress note for their earlier local results.
