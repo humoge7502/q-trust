@@ -419,6 +419,7 @@ const INVITATION_TTL_SECONDS = 72 * 3600;
 export const RECOVERY_TOKEN_TTL_SECONDS = 30 * 60;
 
 export interface InvitationTokenPayload {
+  jti: string;
   orgId: string;
   email: string;
   fullName: string;
@@ -451,6 +452,7 @@ export function signInvitationToken(params: {
 }): { token: string; expiresAt: string } {
   const now = Math.floor(Date.now() / 1000);
   const payload: InvitationTokenPayload = {
+    jti: randomUUID(),
     orgId: params.orgId,
     email: params.email.trim().toLowerCase(),
     fullName: params.fullName.trim(),
@@ -476,6 +478,9 @@ export function verifyInvitationToken(token: string): InvitationTokenPayload | n
     const payload = JSON.parse(
       Buffer.from(payloadB64, "base64url").toString("utf8"),
     ) as InvitationTokenPayload;
+    if (typeof payload.jti !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.jti)) {
+      return null;
+    }
     if (typeof payload.orgId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.orgId)) {
       return null;
     }

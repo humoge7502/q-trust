@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID, scryptSync } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { tenantStore } from "../src/services/tenant-store.js";
+import { TenantStore, tenantStore } from "../src/services/tenant-store.js";
 import {
   hashPassword,
   hashPasswordAsync,
@@ -127,7 +127,15 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
       payload: { token, password: PASSWORD },
     });
     expect(replay.statusCode).toBe(409);
-    expect(replay.json()).toMatchObject({ code: "membership_exists" });
+    expect(replay.json()).toMatchObject({ code: "invitation_already_used" });
+
+    const tokenPayload = JSON.parse(
+      Buffer.from(token.split(".")[1]!, "base64url").toString("utf8"),
+    ) as { jti: string };
+    expect(tokenPayload.jti).toBeTruthy();
+    const restored = new TenantStore();
+    restored.importState(JSON.parse(JSON.stringify(tenantStore.exportState())));
+    expect(restored.isInvitationConsumed(tokenPayload.jti)).toBe(true);
 
     const duplicate = await server.inject({
       method: "POST",
@@ -151,6 +159,27 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
       user: { email: inviteeEmail, role: "analyst" },
       organization: { id: owner.organization.id },
     });
+
+    const invitee = tenantStore.getUserByEmail(inviteeEmail)!;
+    const membershipId = tenantStore
+      .listOrgMembers(owner.organization.id)
+      .find((m) => m.email === inviteeEmail)!.membershipId;
+    const removed = await server.inject({
+      method: "DELETE",
+      url: `/v1/enterprise/org/members/${membershipId}`,
+      headers,
+    });
+    expect(removed.statusCode).toBe(200);
+    const replayAfterRemoval = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/invitations/accept",
+      payload: { token, password: PASSWORD },
+    });
+    expect(replayAfterRemoval.statusCode).toBe(409);
+    expect(replayAfterRemoval.json()).toMatchObject({ code: "invitation_already_used" });
+    expect(
+      tenantStore.getMembershipForUser(invitee.id, owner.organization.id),
+    ).toBeNull();
   });
 
   it("requires explicit organization selection when a user belongs to multiple organizations", async () => {

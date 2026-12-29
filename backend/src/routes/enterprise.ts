@@ -420,27 +420,45 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           code: "invitation_invalid",
         });
       }
+      if (tenantStore.isInvitationConsumed(invitation.jti)) {
+        return reply.code(409).send({
+          error: "This invitation has already been accepted or used",
+          code: "invitation_already_used",
+        });
+      }
       let user = tenantStore.getUserByEmail(invitation.email);
       if (user) {
         const existing = tenantStore.getMembershipForUser(user.id, invitation.orgId);
         if (existing) {
+          tenantStore.consumeInvitation(invitation.jti);
           return reply.code(409).send({
             error: "This user is already a member of the organization",
             code: "membership_exists",
             membershipId: existing.id,
           });
         }
-      } else {
-        if (!body.password) {
-          return reply.code(400).send({
-            error: "A password is required to accept an invitation for a new account",
-            code: "password_required",
-          });
-        }
+      } else if (!body.password) {
+        return reply.code(400).send({
+          error: "A password is required to accept an invitation for a new account",
+          code: "password_required",
+        });
+      }
+      let passwordHash: string | undefined;
+      if (!user) {
+        passwordHash = await hashPasswordAsync(body.password!);
+      }
+      if (tenantStore.isInvitationConsumed(invitation.jti)) {
+        return reply.code(409).send({
+          error: "This invitation has already been accepted or used",
+          code: "invitation_already_used",
+        });
+      }
+      tenantStore.consumeInvitation(invitation.jti);
+      if (!user) {
         user = tenantStore.createUser({
           email: invitation.email,
           fullName: invitation.fullName,
-          passwordHash: await hashPasswordAsync(body.password),
+          passwordHash: passwordHash!,
         });
       }
       const membership = tenantStore.addMembership(

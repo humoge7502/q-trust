@@ -278,6 +278,8 @@ export interface TenantStoreSnapshot {
   usageRecords: UsageRecord[];
   /** CTO-J: optional so snapshots written before refresh tokens still load. */
   refreshTokens?: RefreshTokenRecord[];
+  /** QT-86: accepted invitation ids (single-use tokens). */
+  consumedInvitationIds?: string[];
   securityEvents: Array<{
     id: string;
     orgId: string;
@@ -300,6 +302,7 @@ export class TenantStore {
   private subscriptionsByOrg = new Map<string, SubscriptionRecord>();
   private usageRecords: UsageRecord[] = [];
   private refreshTokens = new Map<string, RefreshTokenRecord>();
+  private consumedInvitationIds = new Set<string>();
   private securityEvents: Array<{
     id: string;
     orgId: string;
@@ -321,6 +324,7 @@ export class TenantStore {
     this.subscriptionsByOrg.clear();
     this.usageRecords = [];
     this.refreshTokens.clear();
+    this.consumedInvitationIds.clear();
     this.securityEvents = [];
     this.lastPersistedHash = "";
     this.persistedVersion = 0;
@@ -355,6 +359,9 @@ export class TenantStore {
       subscriptionsByOrg: Object.fromEntries(this.subscriptionsByOrg),
       usageRecords: [...this.usageRecords],
       refreshTokens: Array.from(this.refreshTokens.values()),
+      ...(this.consumedInvitationIds.size > 0
+        ? { consumedInvitationIds: Array.from(this.consumedInvitationIds) }
+        : {}),
       securityEvents: [...this.securityEvents],
     };
   }
@@ -380,6 +387,11 @@ export class TenantStore {
     }
     this.usageRecords = [...(state.usageRecords ?? [])];
     for (const t of state.refreshTokens ?? []) this.refreshTokens.set(t.id, t);
+    for (const id of state.consumedInvitationIds ?? []) {
+      if (typeof id === "string" && id.length > 0 && id.length <= 128) {
+        this.consumeInvitation(id);
+      }
+    }
     this.securityEvents = [...(state.securityEvents ?? [])];
   }
 
@@ -444,6 +456,14 @@ export class TenantStore {
         normalized.securityEvents = [...(snapshotState.securityEvents ?? [])];
         if (!normalized.refreshTokens?.length && snapshotState.refreshTokens?.length) {
           normalized.refreshTokens = [...snapshotState.refreshTokens];
+        }
+        if (snapshotState.consumedInvitationIds?.length) {
+          normalized.consumedInvitationIds = Array.from(
+            new Set([
+              ...(normalized.consumedInvitationIds ?? []),
+              ...snapshotState.consumedInvitationIds,
+            ]),
+          );
         }
       }
       this.importState(normalized);
@@ -650,6 +670,19 @@ export class TenantStore {
 
   listMembershipsForUser(userId: string): MembershipRecord[] {
     return Array.from(this.memberships.values()).filter((m) => m.userId === userId);
+  }
+
+  isInvitationConsumed(invitationId: string): boolean {
+    return this.consumedInvitationIds.has(invitationId);
+  }
+
+  consumeInvitation(invitationId: string): void {
+    if (this.consumedInvitationIds.has(invitationId)) return;
+    if (this.consumedInvitationIds.size >= 10_000) {
+      const oldest = this.consumedInvitationIds.values().next().value;
+      if (oldest !== undefined) this.consumedInvitationIds.delete(oldest);
+    }
+    this.consumedInvitationIds.add(invitationId);
   }
 
   getMembershipById(orgId: string, membershipId: string): MembershipRecord | null {
