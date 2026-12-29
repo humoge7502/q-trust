@@ -1,4 +1,30 @@
 import { describe, expect, it, afterAll, vi } from "vitest";
+import { gzipSync } from "node:zlib";
+
+/**
+ * QT-92: a tiny but real gzipped tar archive. The success-path scans now
+ * compute the evidence digest from the extracted tree, so the mocked
+ * download must be a parseable tar.gz rather than arbitrary bytes.
+ */
+function tinyTarGz(content = "hello"): Buffer {
+  const data = Buffer.from(content, "utf8");
+  const header = Buffer.alloc(512);
+  header.write("repo-sha/hello.txt", 0, 100, "utf8");
+  header.write("000644 \0", 100, 8, "ascii");
+  header.write("0000000\0", 108, 8, "ascii");
+  header.write("0000000\0", 116, 8, "ascii");
+  header.write(data.length.toString(8).padStart(11, "0") + "\0", 124, 12, "ascii");
+  header.write("00000000000\0", 136, 12, "ascii");
+  header.write("        ", 148, 8, "ascii");
+  header.write("0", 156, 1, "ascii");
+  header.write("ustar\0", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
+  let sum = 0;
+  for (let i = 0; i < 512; i += 1) sum += header[i]!;
+  header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+  const pad = (512 - (data.length % 512)) % 512;
+  return gzipSync(Buffer.concat([header, data, Buffer.alloc(pad), Buffer.alloc(1024)]));
+}
 
 /**
  * Public-repository ingestion (`POST /v1/scan/repo`).
@@ -133,7 +159,7 @@ describe("POST /v1/scan/repo", () => {
   });
 
   it("fetches the tarball, forwards it to the scanner service, and returns findings", async () => {
-    const archive = Buffer.from("fake-tarball-bytes");
+    const archive = tinyTarGz("fake-tarball-contents");
     const resolvedSha = "a".repeat(40);
     stubFetch((url) => {
       if (url.startsWith("https://api.github.com/repos/octocat/Spoon-Knife/commits/")) {
@@ -175,6 +201,13 @@ describe("POST /v1/scan/repo", () => {
     expect(body.manifest.repository).toBe("octocat/Spoon-Knife");
     expect(body.manifest.assessment_id).toMatch(/^[0-9a-f]{64}$/);
     expect(body.manifest.findings_count).toBe(1);
+    // QT-92: the evidence digest is the canonical extracted-tree digest, not
+    // SHA-256 of the archive bytes (mtime/uid metadata would change that).
+    const { computeRepoTreeDigest } = await import("../src/services/repo-tree-digest.js");
+    expect(body.manifest.evidence_digest).toBe(await computeRepoTreeDigest(archive));
+    expect(body.manifest.evidence_digest).not.toBe(
+      (await import("node:crypto")).createHash("sha256").update(archive).digest("hex"),
+    );
     const resolveCall = fetchCalls[0];
     expect(resolveCall.url).toContain("api.github.com/repos/octocat/Spoon-Knife/commits/");
 
@@ -199,7 +232,7 @@ describe("POST /v1/scan/repo", () => {
         return jsonResponse(200, { sha: resolvedSha });
       }
       if (url === `https://codeload.github.com/octocat/Spoon-Knife/tar.gz/${resolvedSha}`) {
-        return new Response(new Uint8Array(Buffer.from("x")), { status: 200 });
+        return new Response(new Uint8Array(tinyTarGz("x")), { status: 200 });
       }
       if (url === "https://scanner.example/api/scan") {
         return jsonResponse(200, { findings: [], files_scanned: 1 });
@@ -283,6 +316,30 @@ describe("POST /v1/scan/repo", () => {
     await app.close();
   });
 
+  it("refuses a redirect that downgrades codeload from https to http", async () => {
+    const resolvedSha = "e".repeat(40);
+    stubFetch((url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
+      return new Response(null, {
+        status: 302,
+        headers: { location: "http://codeload.github.com/octocat/Spoon-Knife/tar.gz/evil" },
+      });
+    });
+    const app = await scannerApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/scan/repo",
+      headers: { "x-api-key": API_KEY },
+      payload: { repo: "octocat/Spoon-Knife" },
+    });
+    expect(res.statusCode).toBe(502);
+    expect(res.json().error).toContain("redirected off GitHub");
+    expect(fetchCalls).toHaveLength(2);
+    await app.close();
+  });
+
   it("rejects an archive whose declared size exceeds the cap", async () => {
     const resolvedSha = "d".repeat(40);
     stubFetch((url) => {
@@ -348,5 +405,38 @@ describe("POST /v1/scan/repo", () => {
     expect(failed.statusCode).toBe(503);
     expect(failed.json().error).toBe("hosted scanner service failed");
     await app2.close();
+  });
+
+  it.each([
+    ["HTTPS to HTTP downgrade", "http://scanner.example/api/scan"],
+    ["cross-origin HTTPS redirect", "https://evil.example/api/scan"],
+  ])("refuses a hosted-scanner %s without forwarding the archive", async (_kind, location) => {
+    const archive = Buffer.from("bytes");
+    const resolvedSha = "f".repeat(40);
+    stubFetch((url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return jsonResponse(200, { sha: resolvedSha });
+      }
+      if (url.startsWith("https://codeload.github.com/")) {
+        return new Response(new Uint8Array(archive), { status: 200 });
+      }
+      if (url === "https://scanner.example/api/scan") {
+        return new Response(null, { status: 307, headers: { location } });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    const app = await scannerApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/scan/repo",
+      headers: { "x-api-key": API_KEY },
+      payload: { repo: "octocat/Spoon-Knife" },
+    });
+    expect(res.statusCode).toBe(503);
+    expect(res.json().error).toBe("hosted scanner service redirected the scan request");
+    const scannerCalls = fetchCalls.filter((call) => call.url.endsWith("/api/scan"));
+    expect(scannerCalls).toHaveLength(1);
+    expect(scannerCalls[0]?.init?.redirect).toBe("manual");
+    await app.close();
   });
 });
