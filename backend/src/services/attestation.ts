@@ -12,8 +12,8 @@ import {
   recoverTypedDataAddress,
   keccak256,
   toBytes,
-  WaitForTransactionReceiptTimeoutError,
   type Address,
+  type TransactionReceipt,
 } from "viem";
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import * as dotenv from "dotenv";
@@ -33,6 +33,8 @@ import {
 } from "./relayer-guard.js";
 import { assertReceiptSucceeded, parseReceiptEventArg } from "./receipt-decode.js";
 import {
+  RelayerLeaseLostError,
+  RelayerNoncePendingError,
   RelayerReceiptTimeoutError,
   RelayerSerialQueue,
   type RelayerLease,
@@ -85,9 +87,11 @@ const RECEIPT_RECONCILE_TIMEOUT_MS = envInt(
 
 /**
  * QT-03: optional per-transaction budget hold (wei), reserved BEFORE the
- * broadcast and released after. Serialization (withRelayerQueue) makes the
- * check-and-send atomic in-process; the reservation covers sends that are
- * in flight while another path asserts the cap.
+ * broadcast. QT-69 review: the reservation is NOT released when broadcast
+ * returns a hash — it is transferred to receipt confirmation/reconciliation
+ * and released only after the receipt spend is recorded (or after a
+ * pre-broadcast failure), so concurrent writes cannot pass the cap while an
+ * earlier transaction is still unmined.
  */
 function txReserveWei(): bigint {
   const raw = Number(process.env.QTRUST_RELAYER_TX_RESERVE_ETH);
@@ -95,17 +99,81 @@ function txReserveWei(): bigint {
   return BigInt(Math.round(raw * 1e9)) * 10n ** 9n;
 }
 
+/** An idempotent release handle for a retained reservation or nonce claim. */
+interface PendingHold {
+  release(): void;
+}
+
+/**
+ * viem wraps errors thrown from an account hook in its own Contract/Transaction
+ * execution errors. Walk the cause chain so a lease loss during submission
+ * still surfaces as `RelayerLeaseLostError` (routes map it to 503 busy).
+ */
+function unwrapRelayerLeaseLost(err: unknown): unknown {
+  let current: unknown = err;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current instanceof RelayerLeaseLostError) return current;
+    if (!current || typeof current !== "object") return err;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return err;
+}
+
+/**
+ * QT-69 review: viem's local-account path awaits nonce, gas and fee RPC calls
+ * during preparation, then signs and submits. Wrapping the account's
+ * signTransaction re-proves (and extends) the distributed lease after that
+ * preparation and immediately before submission, so a lease lost mid-prep
+ * fails closed instead of broadcasting.
+ */
+function leaseFencedAccount(lease: RelayerLease | undefined): PrivateKeyAccount | null {
+  if (!lease) return null;
+  const account = getRelayerAccount();
+  const fenced: PrivateKeyAccount = {
+    ...account,
+    signTransaction: async (transaction, options) => {
+      await lease.assertHeld();
+      return account.signTransaction(transaction, options);
+    },
+  };
+  return fenced;
+}
+
+/** Extra writeContract options carrying the lease-fenced account. */
+function leaseWriteOptions(lease: RelayerLease | undefined): { account?: PrivateKeyAccount } {
+  const account = leaseFencedAccount(lease);
+  return account ? { account } : {};
+}
+
 async function withFinancialGuard<T>(
   scope: string | undefined,
   fn: () => Promise<T>,
   lease?: RelayerLease,
-): Promise<T> {
+  claim?: PendingHold,
+): Promise<{ value: T; releaseHold: () => void }> {
   const reserve = txReserveWei();
   relayerGuard.reserveSpend(reserve, scope);
+  let reservationReleased = false;
+  let claimReleased = false;
+  const releaseHold = (): void => {
+    if (!reservationReleased) {
+      reservationReleased = true;
+      relayerGuard.releaseReservation(reserve, scope);
+    }
+    if (claim && !claimReleased) {
+      claimReleased = true;
+      claim.release();
+    }
+  };
   try {
-    return await runGuarded(scope, fn, lease);
-  } finally {
-    relayerGuard.releaseReservation(reserve, scope);
+    const value = await runGuarded(scope, fn, lease);
+    // The hold stays alive until the receipt spend is recorded; the caller
+    // passes releaseHold to confirmRelayerReceipt / background reconciliation.
+    return { value, releaseHold };
+  } catch (err) {
+    // Pre-broadcast failure: nothing was sent, release immediately.
+    releaseHold();
+    throw unwrapRelayerLeaseLost(err);
   }
 }
 
@@ -128,10 +196,9 @@ async function runGuarded<T>(
     },
     scope,
   });
-  // Review follow-up: re-prove and extend the distributed nonce lease at the
-  // last possible moment before the broadcast. A replica that lost its lease
-  // (TTL expiry, Redis failure, or takeover) fails closed here and never
-  // reaches writeContract; any budget reservation is released by the caller.
+  // Re-prove and extend the distributed nonce lease before preparing the
+  // transaction; the lease-fenced account re-checks it again after viem's
+  // async preparation, immediately before signing/submission.
   if (lease) await lease.assertHeld();
   return fn();
 }
@@ -140,11 +207,12 @@ async function runGuarded<T>(
 async function recordReceiptSpend(
   receipt: { gasUsed: bigint; effectiveGasPrice?: bigint },
   scope?: string,
+  txHash?: `0x${string}`,
 ): Promise<void> {
   const costWei = receiptCostWei(receipt);
   if (costWei > 0n) {
     const gwei = receipt.effectiveGasPrice !== undefined ? Number(receipt.effectiveGasPrice) / 1e9 : 0;
-    await relayerGuard.recordSpendDurable(costWei, gwei, Date.now(), scope);
+    await relayerGuard.recordSpendDurable(costWei, gwei, Date.now(), scope, txHash);
   }
 }
 
@@ -165,24 +233,109 @@ function orgBudgetScope(address: Address): string {
   return `org:${address.toLowerCase()}`;
 }
 
+/**
+ * QT-69 review: pending signed requests keyed by (registry, signer, nonce).
+ * The EOA lease serializes broadcast and is released before receipt
+ * confirmation; while the transaction is unmined the contract nonce has not
+ * advanced, so an identical signed request could pass the stale nonce check
+ * and reach writeContract again. These claims live outside the lease and are
+ * retained until the pending transaction's receipt resolves.
+ */
+const pendingSignerNonces = new Set<string>();
+
+function signerNonceClaimKey(registry: Address, signer: Address, nonce: bigint): string {
+  return `${registry.toLowerCase()}:${signer.toLowerCase()}:${nonce.toString()}`;
+}
+
+function claimPendingSignerNonce(
+  registry: Address,
+  signer: Address,
+  nonce: bigint,
+  operation: string,
+): PendingHold {
+  const key = signerNonceClaimKey(registry, signer, nonce);
+  if (pendingSignerNonces.has(key)) {
+    throw new RelayerNoncePendingError(
+      `Relayer busy: an identical ${operation} request (nonce ${nonce.toString()}) is still pending confirmation; retry later`,
+    );
+  }
+  pendingSignerNonces.add(key);
+  let released = false;
+  return {
+    release: () => {
+      if (released) return;
+      released = true;
+      pendingSignerNonces.delete(key);
+    },
+  };
+}
+
+const RECEIPT_RECONCILE_RETRY_MIN_MS = 500;
+const RECEIPT_RECONCILE_RETRY_MAX_MS = 30_000;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+function warnReceiptReconcile(message: string): void {
+  process.emitWarning(message, { code: "QTRUST_RELAYER_RECEIPT_RECONCILE" });
+}
+
+/**
+ * Background spend reconciliation for a broadcast transaction whose receipt
+ * was not observed synchronously. QT-69 review: transient receipt-query
+ * failures and timeouts are retried until an outcome is observed (each wait
+ * is bounded by QTRUST_RELAYER_RECEIPT_RECONCILE_TIMEOUT_MS and failure
+ * retries back off). Once a receipt is observed, its spend is recorded
+ * exactly once — including for reverted transactions, which are a resolved
+ * outcome (warn) rather than an unresolved lookup. `releaseHold` (budget
+ * reservation + pending-nonce claim) is released only after the receipt
+ * outcome is accounted for.
+ */
 async function reconcileRelayerReceipt(
   txHash: `0x${string}`,
   scope: string,
   operation: string,
+  releaseHold: () => void = () => undefined,
 ): Promise<void> {
+  let backoffMs = RECEIPT_RECONCILE_RETRY_MIN_MS;
   try {
-    const receipt = await publicClient.waitForTransactionReceipt({
-      hash: txHash,
-      timeout: RECEIPT_RECONCILE_TIMEOUT_MS,
-    });
-    await recordReceiptSpend(receipt, scope);
-    assertReceiptSucceeded(receipt, operation);
-  } catch (err) {
-    process.emitWarning(
-      `Relayer receipt reconciliation failed for ${operation} ${txHash}: ` +
-        (err instanceof Error ? err.message : String(err)),
-      { code: "QTRUST_RELAYER_RECEIPT_RECONCILE" },
-    );
+    for (;;) {
+      let receipt: TransactionReceipt;
+      try {
+        receipt = await publicClient.waitForTransactionReceipt({
+          hash: txHash,
+          timeout: RECEIPT_RECONCILE_TIMEOUT_MS,
+        });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        // Still unresolved (query failure or wait timeout): warn and keep
+        // reconciling — the tx may still be mined and its spend must count.
+        warnReceiptReconcile(
+          `Relayer receipt reconciliation for ${operation} ${txHash} is still unresolved ` +
+            `(${detail}); retrying in ${backoffMs} ms`,
+        );
+        await delay(backoffMs);
+        backoffMs = Math.min(backoffMs * 2, RECEIPT_RECONCILE_RETRY_MAX_MS);
+        continue;
+      }
+      // A receipt was observed: record spend once, then classify the outcome.
+      await recordReceiptSpend(receipt, scope, txHash);
+      try {
+        assertReceiptSucceeded(receipt, operation);
+      } catch (err) {
+        warnReceiptReconcile(
+          `Relayer receipt reconciliation for ${operation} ${txHash} resolved as reverted: ` +
+            (err instanceof Error ? err.message : String(err)),
+        );
+      }
+      return;
+    }
+  } finally {
+    releaseHold();
   }
 }
 
@@ -190,24 +343,35 @@ async function confirmRelayerReceipt(
   txHash: `0x${string}`,
   scope: string,
   operation: string,
+  releaseHold: () => void = () => undefined,
 ) {
+  let receipt: TransactionReceipt;
   try {
-    const receipt = await publicClient.waitForTransactionReceipt({
+    receipt = await publicClient.waitForTransactionReceipt({
       hash: txHash,
       timeout: RECEIPT_TIMEOUT_MS,
     });
-    await recordReceiptSpend(receipt, scope);
+  } catch {
+    // QT-69 review: the hash is known, so a receipt timeout OR any receipt
+    // query failure after broadcast is "pending", not a failed write. Keep
+    // the reservation/claim with background reconciliation and return the
+    // hash to the caller (routes answer 202).
+    void reconcileRelayerReceipt(txHash, scope, operation, releaseHold).catch((err) => {
+      warnReceiptReconcile(
+        `Relayer receipt reconciliation crashed for ${operation} ${txHash}: ` +
+          (err instanceof Error ? err.message : String(err)),
+      );
+    });
+    throw new RelayerReceiptTimeoutError(txHash);
+  }
+  try {
+    await recordReceiptSpend(receipt, scope, txHash);
+    // Confirmed reverts stay fail-closed: gas is recorded above, then the
+    // revert error propagates to the caller.
     assertReceiptSucceeded(receipt, operation);
     return receipt;
-  } catch (err) {
-    const timedOut =
-      err instanceof WaitForTransactionReceiptTimeoutError ||
-      (err instanceof Error && err.name === "WaitForTransactionReceiptTimeoutError");
-    if (timedOut) {
-      void reconcileRelayerReceipt(txHash, scope, operation);
-      throw new RelayerReceiptTimeoutError(txHash);
-    }
-    throw err;
+  } finally {
+    releaseHold();
   }
 }
 
@@ -337,17 +501,28 @@ export async function withRelayerContractWrite(
   options: RelayerContractWriteOptions = {},
 ): Promise<`0x${string}`> {
   const scope = options.budgetScope ?? "system:relayer-contract-write";
-  const txHash = await withRelayerQueue((lease) =>
+  const write = await withRelayerQueue((lease) =>
     withFinancialGuard(
       scope,
       () =>
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        getWalletClient().writeContract({ address, abi, functionName, args } as any),
+        getWalletClient().writeContract({
+          address,
+          abi,
+          functionName,
+          args,
+          ...leaseWriteOptions(lease),
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any),
       lease,
     ),
   );
-  await confirmRelayerReceipt(txHash, scope, options.operation ?? functionName);
-  return txHash;
+  await confirmRelayerReceipt(
+    write.value,
+    scope,
+    options.operation ?? functionName,
+    write.releaseHold,
+  );
+  return write.value;
 }
 
 export interface RegisterCBOMPayload {
@@ -360,7 +535,7 @@ export async function registerCBOM(
   options: RelayerWriteOptions = {},
 ) {
   const scope = options.budgetScope ?? "operator:unscoped";
-  const txHash = await withRelayerQueue((lease) =>
+  const write = await withRelayerQueue((lease) =>
     withFinancialGuard(
       scope,
       async () => {
@@ -369,14 +544,15 @@ export async function registerCBOM(
           abi: AssetRegistryAbi,
           functionName: "registerCBOM",
           args: [payload.cbomHash as `0x${string}`, payload.metadataURI],
+          ...leaseWriteOptions(lease),
         });
         return txHash;
       },
       lease,
     ),
   );
-  await confirmRelayerReceipt(txHash, scope, "registerCBOM");
-  return { txHash };
+  await confirmRelayerReceipt(write.value, scope, "registerCBOM", write.releaseHold);
+  return { txHash: write.value };
 }
 
 export interface AttestProductPayload {
@@ -392,7 +568,7 @@ export async function attestProduct(
   options: RelayerWriteOptions = {},
 ) {
   const scope = options.budgetScope ?? "operator:unscoped";
-  const txHash = await withRelayerQueue((lease) =>
+  const write = await withRelayerQueue((lease) =>
     withFinancialGuard(
       scope,
       async () => {
@@ -407,14 +583,15 @@ export async function attestProduct(
             payload.supported,
             payload.evidenceURI,
           ],
+          ...leaseWriteOptions(lease),
         });
         return txHash;
       },
       lease,
     ),
   );
-  await confirmRelayerReceipt(txHash, scope, "attestProduct");
-  return { txHash };
+  await confirmRelayerReceipt(write.value, scope, "attestProduct", write.releaseHold);
+  return { txHash: write.value };
 }
 
 export interface MigrationPayload {
@@ -431,7 +608,7 @@ export async function recordMigration(
   options: RelayerWriteOptions = {},
 ) {
   const scope = options.budgetScope ?? "operator:unscoped";
-  const txHash = await withRelayerQueue((lease) =>
+  const write = await withRelayerQueue((lease) =>
     withFinancialGuard(
       scope,
       async () => {
@@ -447,14 +624,15 @@ export async function recordMigration(
             payload.evidenceHash as `0x${string}`,
             payload.evidenceURI,
           ],
+          ...leaseWriteOptions(lease),
         });
         return txHash;
       },
       lease,
     ),
   );
-  await confirmRelayerReceipt(txHash, scope, "recordMigration");
-  return { txHash };
+  await confirmRelayerReceipt(write.value, scope, "recordMigration", write.releaseHold);
+  return { txHash: write.value };
 }
 
 // ------------------------------------------------------------------
@@ -536,7 +714,7 @@ export async function relaySignedAttestation(
   // two concurrent same-nonce requests would otherwise both pass the read and
   // one transaction would revert on-chain, wasting gas).
   const scope = orgBudgetScope(signer);
-  const txHash = await withRelayerQueue(async (lease) => {
+  const write = await withRelayerQueue(async (lease) => {
     const onChainNonce = await publicClient.readContract({
       address: VENDOR_REGISTRY,
       abi: VendorRegistryAbi,
@@ -549,6 +727,14 @@ export async function relaySignedAttestation(
     }
     // Audit H-3: reject signers without VENDOR_ROLE before spending gas.
     await assertHasRole(VENDOR_REGISTRY, VendorRegistryAbi, VENDOR_ROLE, "VENDOR_ROLE", signer);
+    // QT-69 review: keep the (registry, signer, nonce) claim until the
+    // pending transaction's receipt resolves so a duplicate cannot resubmit.
+    const claim = claimPendingSignerNonce(
+      VENDOR_REGISTRY,
+      signer,
+      normalizeRelayNonce(payload.nonce),
+      "attestProductSigned",
+    );
 
     return withFinancialGuard(
       scope,
@@ -567,11 +753,18 @@ export async function relaySignedAttestation(
             normalizeRelayNonce(payload.deadline),
             payload.signature as `0x${string}`,
           ],
+          ...leaseWriteOptions(lease),
         }),
       lease,
+      claim,
     );
   });
-  const receipt = await confirmRelayerReceipt(txHash, scope, "attestProductSigned");
+  const receipt = await confirmRelayerReceipt(
+    write.value,
+    scope,
+    "attestProductSigned",
+    write.releaseHold,
+  );
   // QT-02: a mined-but-reverted tx still yields a receipt, and raw receipt
   // logs carry no eventName — see receipt-decode.ts.
   const attestationId = parseReceiptEventArg({
@@ -581,7 +774,7 @@ export async function relaySignedAttestation(
     argName: "attestationId",
   });
 
-  return { txHash, vendorDid: signer, attestationId: attestationId ?? "" };
+  return { txHash: write.value, vendorDid: signer, attestationId: attestationId ?? "" };
 }
 
 /** Fetch a vendor's current EIP-712 nonce (for signing). */
@@ -662,7 +855,7 @@ export async function relaySignedCBOMRegistration(
 
   // Check + broadcast serialized EOA-wide and across replicas (audit H-4).
   const scope = orgBudgetScope(signer);
-  const txHash = await withRelayerQueue(async (lease) => {
+  const write = await withRelayerQueue(async (lease) => {
     const onChainNonce = await publicClient.readContract({
       address: ASSET_REGISTRY,
       abi: AssetRegistryAbi,
@@ -675,6 +868,13 @@ export async function relaySignedCBOMRegistration(
     }
     // Audit H-3: reject signers without REGISTRAR_ROLE before spending gas.
     await assertHasRole(ASSET_REGISTRY, AssetRegistryAbi, REGISTRAR_ROLE, "REGISTRAR_ROLE", signer);
+    // QT-69 review: claim (registry, signer, nonce) until the receipt resolves.
+    const claim = claimPendingSignerNonce(
+      ASSET_REGISTRY,
+      signer,
+      normalizeRelayNonce(payload.nonce),
+      "registerCBOMSigned",
+    );
 
     return withFinancialGuard(
       scope,
@@ -690,11 +890,18 @@ export async function relaySignedCBOMRegistration(
             normalizeRelayNonce(payload.deadline),
             payload.signature as `0x${string}`,
           ],
+          ...leaseWriteOptions(lease),
         }),
       lease,
+      claim,
     );
   });
-  const receipt = await confirmRelayerReceipt(txHash, scope, "registerCBOMSigned");
+  const receipt = await confirmRelayerReceipt(
+    write.value,
+    scope,
+    "registerCBOMSigned",
+    write.releaseHold,
+  );
   // QT-02: revert check + ABI decode — see receipt-decode.ts.
   const assetId = parseReceiptEventArg({
     abi: AssetRegistryAbi,
@@ -703,7 +910,7 @@ export async function relaySignedCBOMRegistration(
     argName: "assetId",
   });
 
-  return { txHash, orgDid: signer, assetId: assetId ?? "" };
+  return { txHash: write.value, orgDid: signer, assetId: assetId ?? "" };
 }
 
 /** Fetch an org's current EIP-712 nonce for CBOM registration. */
@@ -796,7 +1003,7 @@ export async function relaySignedMigration(
 
   // Check + broadcast serialized EOA-wide and across replicas (audit H-4).
   const scope = orgBudgetScope(signer);
-  const txHash = await withRelayerQueue(async (lease) => {
+  const write = await withRelayerQueue(async (lease) => {
     const onChainNonce = await publicClient.readContract({
       address: MIGRATION_REGISTRY,
       abi: MigrationRegistryAbi,
@@ -809,6 +1016,13 @@ export async function relaySignedMigration(
     }
     // Audit H-3: reject signers without MIGRATOR_ROLE before spending gas.
     await assertHasRole(MIGRATION_REGISTRY, MigrationRegistryAbi, MIGRATOR_ROLE, "MIGRATOR_ROLE", signer);
+    // QT-69 review: claim (registry, signer, nonce) until the receipt resolves.
+    const claim = claimPendingSignerNonce(
+      MIGRATION_REGISTRY,
+      signer,
+      normalizeRelayNonce(payload.nonce),
+      "recordMigrationSigned",
+    );
 
     return withFinancialGuard(
       scope,
@@ -828,11 +1042,18 @@ export async function relaySignedMigration(
             normalizeRelayNonce(payload.deadline),
             payload.signature as `0x${string}`,
           ],
+          ...leaseWriteOptions(lease),
         }),
       lease,
+      claim,
     );
   });
-  const receipt = await confirmRelayerReceipt(txHash, scope, "recordMigrationSigned");
+  const receipt = await confirmRelayerReceipt(
+    write.value,
+    scope,
+    "recordMigrationSigned",
+    write.releaseHold,
+  );
   // QT-02: revert check + ABI decode — see receipt-decode.ts.
   const migrationId = parseReceiptEventArg({
     abi: MigrationRegistryAbi,
@@ -841,7 +1062,7 @@ export async function relaySignedMigration(
     argName: "migrationId",
   });
 
-  return { txHash, orgDid: signer, migrationId: migrationId ?? "" };
+  return { txHash: write.value, orgDid: signer, migrationId: migrationId ?? "" };
 }
 
 // ------------------------------------------------------------------
@@ -929,7 +1150,7 @@ export async function relaySignedAudit(
 
   // Check + broadcast serialized EOA-wide and across replicas (audit H-4).
   const scope = orgBudgetScope(signer);
-  const txHash = await withRelayerQueue(async (lease) => {
+  const write = await withRelayerQueue(async (lease) => {
     const onChainNonce = await publicClient.readContract({
       address: AUDIT_REGISTRY,
       abi: AuditRegistryAbi,
@@ -942,6 +1163,13 @@ export async function relaySignedAudit(
     }
     // Audit H-3: reject signers without AUDITOR_ROLE before spending gas.
     await assertHasRole(AUDIT_REGISTRY, AuditRegistryAbi, AUDITOR_ROLE, "AUDITOR_ROLE", signer);
+    // QT-69 review: claim (registry, signer, nonce) until the receipt resolves.
+    const claim = claimPendingSignerNonce(
+      AUDIT_REGISTRY,
+      signer,
+      normalizeRelayNonce(payload.nonce),
+      "postAuditSigned",
+    );
 
     return withFinancialGuard(
       scope,
@@ -961,11 +1189,18 @@ export async function relaySignedAudit(
             normalizeRelayNonce(payload.deadline),
             payload.signature as `0x${string}`,
           ],
+          ...leaseWriteOptions(lease),
         }),
       lease,
+      claim,
     );
   });
-  const receipt = await confirmRelayerReceipt(txHash, scope, "postAuditSigned");
+  const receipt = await confirmRelayerReceipt(
+    write.value,
+    scope,
+    "postAuditSigned",
+    write.releaseHold,
+  );
   // QT-02: revert check + ABI decode — see receipt-decode.ts.
   const auditId = parseReceiptEventArg({
     abi: AuditRegistryAbi,
@@ -974,7 +1209,7 @@ export async function relaySignedAudit(
     argName: "auditId",
   });
 
-  return { txHash, auditorDid: signer, orgDid: payload.orgDid, auditId: auditId ?? "" };
+  return { txHash: write.value, auditorDid: signer, orgDid: payload.orgDid, auditId: auditId ?? "" };
 }
 
 /** Fetch an auditor's current EIP-712 nonce for audit posting. */

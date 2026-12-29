@@ -16,8 +16,10 @@
  *  3. EIP-1559 fee ceiling — broadcast is refused when baseFee exceeds
  *     QTRUST_RELAYER_MAX_BASE_FEE_GWEI, instead of bidding into a spike.
  *
- * All thresholds are optional; when unset the corresponding guard is
- * disabled so local anvil development is unaffected by default.
+ * All thresholds are optional in local development; when unset the
+ * corresponding guard is disabled so local anvil development is unaffected by
+ * default. In production, when QTRUST_RELAYER_PRIVATE_KEY is set, runtime
+ * configuration validation requires all four thresholds.
  */
 
 import type { Address } from "viem";
@@ -49,29 +51,57 @@ export type SpendEntry = {
   timestamp: number;
   /** Tenant/org bucket charged for this transaction. */
   scope?: string;
+  /** Transaction identity used to deduplicate hydrated receipts. */
+  txHash?: string;
 };
+
+/** Budget bucket for spend recorded without an org/tenant scope. */
+export const DEFAULT_SPEND_SCOPE = "unscoped";
+
+/** Normalize an omitted scope to the shared default bucket (QT-69 review). */
+function normalizeScope(scope?: string): string {
+  return typeof scope === "string" && scope.length > 0 ? scope : DEFAULT_SPEND_SCOPE;
+}
+
+/**
+ * Receipt identity for spend dedupe: the transaction hash when known (two
+ * distinct receipts can share a millisecond, gas cost and scope), falling
+ * back to the legacy composite key for scope-only/legacy entries.
+ */
+function spendIdentity(entry: SpendEntry): string {
+  if (typeof entry.txHash === "string" && entry.txHash.length > 0) {
+    return `tx:${entry.txHash.toLowerCase()}`;
+  }
+  return `${entry.timestamp}:${entry.gasWei.toString()}:${normalizeScope(entry.scope)}`;
+}
 
 /**
  * QT-03: durable spend ledger. The old guard kept spend in process memory,
  * so a restart or a second replica reset the daily cap and allowed budget
  * overrun. When shared Redis is configured, entries persist in a bounded
- * list (24h window) shared across instances; the in-memory array remains
- * the fallback for local dev.
+ * sorted set (score = timestamp, pruned by the trailing 24 h window) shared
+ * across instances; the in-memory array remains the fallback for local dev.
+ *
+ * QT-69 review: the ledger used to be a 1,000-entry list, so a busy 24 h
+ * window silently dropped older receipts from hydrated totals. A time-bound
+ * sorted set keeps every receipt inside the window regardless of volume.
+ * The legacy list key (`qtrust:relayer:spend`) is ignored and left to expire;
+ * this revision writes `qtrust:relayer:spend:v2`.
  */
 export interface RelayerSpendPersistence {
-  load(): Promise<SpendEntry[]>;
+  load(timestamp?: number): Promise<SpendEntry[]>;
   append(entry: SpendEntry): Promise<void>;
 }
 
-const SPEND_REDIS_KEY = "qtrust:relayer:spend";
+const SPEND_REDIS_KEY = "qtrust:relayer:spend:v2";
 
 export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
   const redis = getSharedRedis();
   if (!redis) return null;
   return {
-    async load(): Promise<SpendEntry[]> {
+    async load(timestamp = Date.now()): Promise<SpendEntry[]> {
       if (!isSharedRedisReady(redis)) return [];
-      const raw = await redis.lrange(SPEND_REDIS_KEY, 0, 999);
+      const raw = await redis.zrangebyscore(SPEND_REDIS_KEY, timestamp - DAY_MS, "+inf");
       const out: SpendEntry[] = [];
       for (const item of raw) {
         try {
@@ -80,13 +110,15 @@ export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
             baseFeePerGasGwei?: number;
             timestamp?: number;
             scope?: string;
+            txHash?: string;
           };
           if (typeof p.gasWei === "string" && typeof p.timestamp === "number") {
             out.push({
               gasWei: BigInt(p.gasWei),
               baseFeePerGasGwei: typeof p.baseFeePerGasGwei === "number" ? p.baseFeePerGasGwei : 0,
               timestamp: p.timestamp,
-              ...(typeof p.scope === "string" && p.scope.length > 0 ? { scope: p.scope } : {}),
+              scope: normalizeScope(p.scope),
+              ...(typeof p.txHash === "string" && p.txHash.length > 0 ? { txHash: p.txHash } : {}),
             });
           }
         } catch {
@@ -101,10 +133,13 @@ export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
         gasWei: entry.gasWei.toString(),
         baseFeePerGasGwei: entry.baseFeePerGasGwei,
         timestamp: entry.timestamp,
-        scope: entry.scope,
+        scope: normalizeScope(entry.scope),
+        ...(entry.txHash ? { txHash: entry.txHash } : {}),
       });
-      await redis.lpush(SPEND_REDIS_KEY, payload);
-      await redis.ltrim(SPEND_REDIS_KEY, 0, 999);
+      // Sorted-set member = receipt payload, score = timestamp. Prune by time,
+      // not count, so a busy window cannot evict receipts still in range.
+      await redis.zadd(SPEND_REDIS_KEY, entry.timestamp, payload);
+      await redis.zremrangebyscore(SPEND_REDIS_KEY, "-inf", `(${entry.timestamp - DAY_MS}`);
       await redis.expire(SPEND_REDIS_KEY, 48 * 60 * 60);
     },
   };
@@ -148,13 +183,15 @@ export class RelayerGuard {
     baseFeePerGasGwei: number,
     timestamp = Date.now(),
     scope?: string,
+    txHash?: string,
   ): void {
     this.prune(timestamp);
     this.spend.push({
       gasWei: gasUsedWei,
       baseFeePerGasGwei,
       timestamp,
-      ...(scope ? { scope } : {}),
+      scope: normalizeScope(scope),
+      ...(txHash ? { txHash } : {}),
     });
   }
 
@@ -164,11 +201,18 @@ export class RelayerGuard {
     baseFeePerGasGwei: number,
     timestamp = Date.now(),
     scope?: string,
+    txHash?: string,
   ): Promise<void> {
-    this.recordSpend(gasUsedWei, baseFeePerGasGwei, timestamp, scope);
+    this.recordSpend(gasUsedWei, baseFeePerGasGwei, timestamp, scope, txHash);
     if (!this.persistence) return;
     try {
-      await this.persistence.append({ gasWei: gasUsedWei, baseFeePerGasGwei, timestamp, scope });
+      await this.persistence.append({
+        gasWei: gasUsedWei,
+        baseFeePerGasGwei,
+        timestamp,
+        scope: normalizeScope(scope),
+        ...(txHash ? { txHash } : {}),
+      });
     } catch {
       // Memory record already registered; a persistence outage must not
       // hide the spend locally.
@@ -180,18 +224,17 @@ export class RelayerGuard {
     if (!this.persistence) return;
     let remote: SpendEntry[] = [];
     try {
-      remote = await this.persistence.load();
+      remote = await this.persistence.load(timestamp);
     } catch {
       return;
     }
-    const known = new Set(
-      this.spend.map((e) => `${e.timestamp}:${e.gasWei.toString()}:${e.scope ?? ""}`),
-    );
+    const known = new Set(this.spend.map((e) => spendIdentity(e)));
     for (const entry of remote) {
       if (timestamp - entry.timestamp > DAY_MS) continue;
-      const key = `${entry.timestamp}:${entry.gasWei.toString()}:${entry.scope ?? ""}`;
+      const normalized: SpendEntry = { ...entry, scope: normalizeScope(entry.scope) };
+      const key = spendIdentity(normalized);
       if (!known.has(key)) {
-        this.spend.push(entry);
+        this.spend.push(normalized);
         known.add(key);
       }
     }
@@ -204,31 +247,32 @@ export class RelayerGuard {
   private readonly reservedByScope = new Map<string, bigint>();
 
   reserveSpend(estimatedWei: bigint, scope?: string): void {
+    const bucket = normalizeScope(scope);
     this.reservedWei += estimatedWei;
-    if (scope) {
-      this.reservedByScope.set(scope, (this.reservedByScope.get(scope) ?? 0n) + estimatedWei);
-    }
+    this.reservedByScope.set(bucket, (this.reservedByScope.get(bucket) ?? 0n) + estimatedWei);
   }
 
   releaseReservation(estimatedWei: bigint, scope?: string): void {
+    const bucket = normalizeScope(scope);
     this.reservedWei = this.reservedWei > estimatedWei ? this.reservedWei - estimatedWei : 0n;
-    if (scope) {
-      const remaining = (this.reservedByScope.get(scope) ?? 0n) - estimatedWei;
-      if (remaining > 0n) this.reservedByScope.set(scope, remaining);
-      else this.reservedByScope.delete(scope);
-    }
+    const remaining = (this.reservedByScope.get(bucket) ?? 0n) - estimatedWei;
+    if (remaining > 0n) this.reservedByScope.set(bucket, remaining);
+    else this.reservedByScope.delete(bucket);
   }
 
   /** Current in-flight reservation in wei (test/diagnostics). */
   reservedSpendWei(scope?: string): bigint {
-    return scope ? (this.reservedByScope.get(scope) ?? 0n) : this.reservedWei;
+    return scope === undefined
+      ? this.reservedWei
+      : (this.reservedByScope.get(normalizeScope(scope)) ?? 0n);
   }
 
   /** Gas spent (ETH) over the trailing 24 h. */
   spendLast24h(timestamp = Date.now(), scope?: string): number {
     this.prune(timestamp);
+    const bucket = scope === undefined ? undefined : normalizeScope(scope);
     return this.spend
-      .filter((e) => scope === undefined || e.scope === scope)
+      .filter((e) => bucket === undefined || normalizeScope(e.scope) === bucket)
       .reduce((acc, e) => acc + Number(e.gasWei) / Number(ETH), 0);
   }
 
@@ -245,7 +289,7 @@ export class RelayerGuard {
     scope?: string;
   }): Promise<void> {
     const { relayerAddress, getBalance, getBaseFeeGwei } = input;
-    const budgetScope = input.scope ?? "unscoped";
+    const budgetScope = normalizeScope(input.scope);
 
     if (this.config.maxBaseFeeGwei !== null) {
       const baseFee = await getBaseFeeGwei();

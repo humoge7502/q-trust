@@ -1,6 +1,7 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { orgScopeViolation, requireApiKey, requireApiKeyOrEnterprise, requireOrgScopedWrite } from "../middleware/auth.js";
+import { bindingLabel, subjectAddress } from "../services/org-binding.js";
 import { registerCBOM, attestProduct, recordMigration, relayerAddress } from "../services/attestation.js";
 import { RelayerBusyError, RelayerReceiptTimeoutError } from "../services/relayer-queue.js";
 import { evaluate } from "../services/evaluate.js";
@@ -22,13 +23,24 @@ import {
  */
 const operatorWrite = [requireApiKeyOrEnterprise, requireOrgScopedWrite];
 
+function orgBudgetKey(value: string): string {
+  // Canonicalize equivalent address/DID forms (bare 0x address, did:ethr:0x…,
+  // did:pkh:eip155:…:0x…) to the same `org:<address>` budget bucket.
+  const address = subjectAddress(value);
+  return address ? `org:${address}` : `org:${value.trim().toLowerCase()}`;
+}
+
 function relayerBudgetScope(request: FastifyRequest, bodyOrgDid?: string): string {
-  const declared = typeof bodyOrgDid === "string" ? bodyOrgDid.trim() : "";
-  if (declared) return `org:${declared.toLowerCase()}`;
+  // QT-69 review: an org-bound credential is charged to its authenticated
+  // binding. body.orgDid only authorises the write (orgScopeViolation allows
+  // descendants and address aliases); it must not select a separate tenant
+  // allowance.
   const binding = request.operatorAuth?.org;
   if (binding) {
-    return binding.kind === "address" ? `org:${binding.address}` : `org:${binding.did.toLowerCase()}`;
+    return orgBudgetKey(bindingLabel(binding));
   }
+  const declared = typeof bodyOrgDid === "string" ? bodyOrgDid.trim() : "";
+  if (declared) return orgBudgetKey(declared);
   if (request.enterpriseUser?.orgId) return `enterprise:${request.enterpriseUser.orgId}`;
   const fingerprint = request.operatorAuth?.keyFingerprint;
   return fingerprint ? `operator:${fingerprint}` : "operator:anonymous";
