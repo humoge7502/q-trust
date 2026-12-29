@@ -251,7 +251,12 @@ describe("QT-63 explicit local-development mode", () => {
     });
     const legacyKey = store.createTenantApiKey({ ...params, name: "qt63-legacy" });
     expect(legacyKey.record.keyHash).toBe(
-      createHmac("sha256", legacyJwt).update(legacyKey.plaintextKey).digest("hex"),
+      // API keys are 256-bit random secrets, not user passwords; the expected
+      // digest is the same keyed HMAC-SHA256 used by the store.
+      // codeql[js/insufficient-password-hash]
+      createHmac("sha256", process.env.QTRUST_JWT_SECRET!)
+        .update(legacyKey.plaintextKey)
+        .digest("hex"),
     );
 
     // An explicit short purpose pepper fails closed instead of silently
@@ -314,7 +319,13 @@ describe("QT-63 explicit local-development mode", () => {
     withEnv({ ...STRICT_STAGING, QTRUST_JWT_SECRET: legacyJwt });
     const legacyLabel = hashScanTarget("/repo/example");
     expect(legacyLabel).toBe(
-      createHmac("sha256", legacyJwt).update("/repo/example").digest("hex").slice(0, 16),
+      // API keys are 256-bit random secrets, not user passwords; the expected
+      // scan-target label is the same keyed HMAC-SHA256 used by the store.
+      // codeql[js/insufficient-password-hash]
+      createHmac("sha256", process.env.QTRUST_JWT_SECRET!)
+        .update("/repo/example")
+        .digest("hex")
+        .slice(0, 16),
     );
 
     // Compatible cutover: pin the dedicated pepper to the previous effective

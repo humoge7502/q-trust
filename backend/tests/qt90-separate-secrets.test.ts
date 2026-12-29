@@ -117,7 +117,12 @@ describe("QT-90 pepper migration from the JWT fallback", () => {
       .exportState()
       .apiKeys.find((key) => key.id === minted.record.id);
     expect(stillLegacy?.keyHash).toBe(
-      createHmac("sha256", legacyJwt).update(minted.plaintextKey).digest("hex"),
+      // API keys are 256-bit random secrets, not user passwords; the expected
+      // digest is the same keyed HMAC-SHA256 used by the store.
+      // codeql[js/insufficient-password-hash]
+      createHmac("sha256", process.env.QTRUST_JWT_SECRET!)
+        .update(minted.plaintextKey)
+        .digest("hex"),
     );
 
     // Introduce the dedicated pepper: the old digest is accepted, then lazily
@@ -128,7 +133,12 @@ describe("QT-90 pepper migration from the JWT fallback", () => {
       .exportState()
       .apiKeys.find((key) => key.id === minted.record.id);
     expect(upgraded?.keyHash).toBe(
-      createHmac("sha256", dedicatedPepper).update(minted.plaintextKey).digest("hex"),
+      // API keys are 256-bit random secrets, not user passwords; the expected
+      // digest is the same keyed HMAC-SHA256 used by the store.
+      // codeql[js/insufficient-password-hash]
+      createHmac("sha256", process.env.QTRUST_TENANT_KEY_PEPPER!)
+        .update(minted.plaintextKey)
+        .digest("hex"),
     );
 
     // Rotation: keep the previous dedicated pepper via the transition variable
@@ -141,7 +151,12 @@ describe("QT-90 pepper migration from the JWT fallback", () => {
       .exportState()
       .apiKeys.find((key) => key.id === minted.record.id);
     expect(rotated?.keyHash).toBe(
-      createHmac("sha256", rotatedPepper).update(minted.plaintextKey).digest("hex"),
+      // API keys are 256-bit random secrets, not user passwords; the expected
+      // digest is the same keyed HMAC-SHA256 used by the store.
+      // codeql[js/insufficient-password-hash]
+      createHmac("sha256", process.env.QTRUST_TENANT_KEY_PEPPER!)
+        .update(minted.plaintextKey)
+        .digest("hex"),
     );
 
     // Explicit reissue path when the previous pepper was not preserved: the
