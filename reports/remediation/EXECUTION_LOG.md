@@ -50,7 +50,7 @@
 ### QT-67 / issue #248 (round 2)
 
 - Branch: `fix/qt67-chain-read-failures` (worktree `C:/Users/shubh/Qtrust-qt67`)
-- Commit: `e4179f4554dba7b15ab34e2f7834db4b6316b300`
+- Commit: `e4179f4554dba7b15ab34e2f8474db4b6316b300`
 - PR: https://github.com/humoge7502/q-trust/pull/336 (Fixes #248)
 - Root cause: revocation, policy, schema and trust-anchor reads caught every exception and
   returned HTTP 200 defaults, so RPC outages looked like an authoritative zero/false/not-found.
@@ -77,9 +77,13 @@
 
 ## Resume checklist
 
-1. Use the tracker status column to pick `NOT_STARTED` high-severity issues.
-2. Verify the root cause on current `origin/main`, create a dedicated worktree/branch, add
-   regression coverage, run local checks, open a PR with `Fixes #...` only when acceptance is met.
+1. No tracked finding is `NOT_STARTED`. Pick the `PR_OPEN` rows in
+   `MASTER_REMEDIATION_TRACKER.md` and work from the linked PR and its recorded
+   `Remaining blocker` (review state, outstanding requested changes, or owner merge).
+2. Resume the existing remediation branch/PR for that finding rather than opening a
+   duplicate: check out the PR head, re-read its unresolved review threads, implement the
+   requested change, add regression coverage, run the focused checks, and push to the same
+   source branch. Update the tracker row when its evidence or blocker changes.
 3. Never merge without owner authorization; never close issues merely because a PR exists.
 
 ## Review-response and QT-55 progress (2026-12-27 17:50 UTC)
