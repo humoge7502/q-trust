@@ -201,22 +201,24 @@ The following GitHub-native protections are configured on this repository:
   `applies-to: version-updates` groups do not cap or delay them, and GitHub
   applies its own fixed open-PR limit to security updates.
 - Dependabot version updates: enabled via `.github/dependabot.yml`; one entry
-  per ecosystem (GitHub Actions, npm, pip, Docker) lists every first-party
-  directory in `directories` (or `directory` for the single Actions root),
-  collapses same-ecosystem locations into one update job, and groups
-  minor/patch updates by dependency name across directories
+  per ecosystem (GitHub Actions, npm, pip, Docker, Docker Compose) lists every
+  first-party directory in `directories` (or `directory` for the single Docker
+  Compose root), collapses same-ecosystem locations into one update job, and
+  groups minor/patch updates by dependency name across directories
   (`group-by: dependency-name`), with majors left individual. Each entry is
-  capped at `open-pull-requests-limit: 1` with a 7-day cooldown, so at most 4
+  capped at `open-pull-requests-limit: 1` with a 7-day cooldown, so at most 5
   version-update PRs are open repo-wide; weekly schedules are staggered
-  Monday-Thursday. `tests/test_dependabot_coverage.py` fails if a first-party
-  manifest loses coverage or these limits, grouping, stagger, cooldown, and
-  version-update-only group rules drift. Covered directories: npm (`backend`,
-  `frontend`, `docs-v2`, `deploy/demo-estate`), pip (`deploy/demo-estate`,
-  `inspector`, `planner`, `planner-service`, `scanner-service`, `sdk`,
-  `services/ml-inference`), Docker (`backend`, `frontend`, `planner`,
-  `services/ml-inference`), and root GitHub Actions. Foundry
-  (`contracts/foundry.lock`) is not a Dependabot ecosystem,
-  `benchmarks/external/**` is vendored benchmark fixture data, and
+  Monday-Thursday (Docker and Docker Compose share Thursday at distinct times).
+  `tests/test_dependabot_coverage.py` fails if a first-party manifest loses
+  coverage or these limits, grouping, stagger, cooldown, and version-update-only
+  group rules drift. Covered directories: npm (`backend`, `frontend`, `docs-v2`,
+  `deploy/demo-estate`), pip (`deploy/demo-estate`, `inspector`, `planner`,
+  `planner-service`, `scanner-service`, `sdk`, `services/ml-inference`), Docker
+  (`backend`, `frontend`, `planner`, `services/ml-inference`), Docker Compose
+  (`/`), and GitHub Actions (`/` for the root action and workflows, plus
+  `/.github`, `/.github/actions/qtrust-scan` and `/cbom-action` for the nested
+  composite actions). Foundry (`contracts/foundry.lock`) is not a Dependabot
+  ecosystem, `benchmarks/external/**` is vendored benchmark fixture data, and
   `brag-output/**/package.json` declares no dependencies.
 - Private vulnerability reporting: enabled; see
   [`SECURITY.md`](https://github.com/humoge7502/q-trust/blob/main/SECURITY.md).

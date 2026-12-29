@@ -9,10 +9,11 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / ".github" / "dependabot.yml"
-EXPECTED_ECOSYSTEMS = {"github-actions", "npm", "pip", "docker"}
-EXPECTED_MANIFEST_COUNT = 16
-MAX_VERSION_UPDATE_PRS = 4
+EXPECTED_ECOSYSTEMS = {"github-actions", "npm", "pip", "docker", "docker-compose"}
+EXPECTED_MANIFEST_COUNT = 20
+MAX_VERSION_UPDATE_PRS = 5
 WEEKDAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+STAGGERED_WEEKDAYS = {"monday", "tuesday", "wednesday", "thursday"}
 
 
 def tracked_files() -> list[str]:
@@ -22,8 +23,89 @@ def tracked_files() -> list[str]:
     return [item for item in out.decode("utf-8").split("\0") if item]
 
 
+def _strip_comment(line: str) -> str:
+    """Remove a YAML comment that sits outside quoted scalars.
+
+    A ``#`` starts a comment only at the start of the line or after
+    whitespace, and only when it is not inside a single- or double-quoted
+    scalar. Values such as ``prefix: "chore(deps) #1"`` keep their ``#``.
+    """
+    quote: str | None = None
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote is not None:
+            if quote == '"' and char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#" and (index == 0 or line[index - 1].isspace()):
+            return line[:index]
+        index += 1
+    if quote is not None:
+        raise ValueError(f"unterminated quoted scalar: {line!r}")
+    return line
+
+
+def _split_flow_items(inner: str) -> list[str]:
+    """Split a flow sequence body on top-level commas, respecting quotes."""
+    items: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    depth = 0
+    for index, char in enumerate(inner):
+        if quote is not None:
+            current.append(char)
+            if quote == '"' and char == "\\" and index + 1 < len(inner):
+                continue
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            current.append(char)
+        elif char == "[":
+            depth += 1
+            current.append(char)
+        elif char == "]":
+            if depth == 0:
+                raise ValueError(f"unexpected ']' in flow sequence: {inner!r}")
+            depth -= 1
+            current.append(char)
+        elif char == "," and depth == 0:
+            items.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    if quote is not None:
+        raise ValueError(f"unterminated quoted scalar in flow sequence: {inner!r}")
+    if depth != 0:
+        raise ValueError(f"unterminated nested flow sequence: {inner!r}")
+    tail = "".join(current).strip()
+    if tail or items:
+        items.append(tail)
+    return items
+
+
 def _parse_scalar(value: str) -> Any:
     value = value.strip()
+    if value.startswith("{"):
+        raise ValueError(
+            "flow mappings are not supported by this YAML subset parser; "
+            f"use a block mapping instead of {value!r}"
+        )
+    if value.startswith("["):
+        if not value.endswith("]"):
+            raise ValueError(f"unterminated flow sequence: {value!r}")
+        body = value[1:-1].strip()
+        if not body:
+            return []
+        return [_parse_scalar(item) for item in _split_flow_items(body)]
+    if value.endswith("]"):
+        raise ValueError(f"unexpected ']' in scalar: {value!r}")
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
         return value[1:-1]
     if value.isdigit():
@@ -37,10 +119,11 @@ def parse_config(text: str) -> dict[str, Any]:
     """Parse the small YAML subset used by dependabot.yml without third-party deps."""
     lines: list[tuple[int, str]] = []
     for raw in text.splitlines():
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#"):
+        cleaned = _strip_comment(raw).rstrip()
+        stripped = cleaned.strip()
+        if not stripped:
             continue
-        lines.append((len(raw) - len(raw.lstrip(" ")), stripped))
+        lines.append((len(cleaned) - len(cleaned.lstrip(" ")), stripped))
     if not lines:
         raise ValueError("empty configuration")
 
@@ -183,6 +266,7 @@ class DependabotCoverageTests(unittest.TestCase):
 
     def test_schedules_are_weekly_and_staggered(self) -> None:
         slots: list[tuple[str, Any]] = []
+        days: set[str] = set()
         for entry in self.entries:
             schedule = entry.get("schedule")
             self.assertIsInstance(schedule, dict)
@@ -190,7 +274,16 @@ class DependabotCoverageTests(unittest.TestCase):
             self.assertEqual(schedule.get("interval"), "weekly")
             day = schedule.get("day")
             self.assertIn(day, WEEKDAYS)
-            slots.append((day, schedule.get("time")))
+            days.add(str(day))
+            slots.append((str(day), schedule.get("time")))
+        # Policy (docs/GITHUB_GOVERNANCE.md): weekly schedules are spread over
+        # Monday through Thursday. Collapsing every entry onto one day, even
+        # at different times or with distinct time slots, violates that.
+        self.assertEqual(
+            days,
+            STAGGERED_WEEKDAYS,
+            "weekly update schedules must cover Monday through Thursday",
+        )
         self.assertEqual(len(slots), len(set(slots)), "update entries must not share a schedule slot")
 
     def test_every_update_entry_has_a_seven_day_cooldown(self) -> None:
@@ -205,19 +298,37 @@ class DependabotCoverageTests(unittest.TestCase):
             )
 
     def test_first_party_manifests_are_covered(self) -> None:
-        expected: set[tuple[str, str]] = {("github-actions", "/")}
+        expected: set[tuple[str, str]] = set()
+
+        def repo_dir(path: Path) -> str:
+            parent = path.parent.relative_to(ROOT).as_posix()
+            return "/" if parent == "." else f"/{parent}"
+
         for rel in tracked_files():
             if rel.startswith("benchmarks/external/"):
                 continue
             path = ROOT / rel
             name = path.name.lower()
             if name == "package.json" and package_json_has_dependencies(path):
-                expected.add(("npm", f"/{path.parent.relative_to(ROOT).as_posix()}"))
+                expected.add(("npm", repo_dir(path)))
             if name == "pyproject.toml" or (name.startswith("requirements") and name.endswith(".txt")):
-                parent = path.parent.relative_to(ROOT).as_posix()
-                expected.add(("pip", "/" if parent == "." else f"/{parent}"))
+                expected.add(("pip", repo_dir(path)))
             if name == "dockerfile" or name.startswith("dockerfile."):
-                expected.add(("docker", f"/{path.parent.relative_to(ROOT).as_posix()}"))
+                expected.add(("docker", repo_dir(path)))
+            if name in ("action.yml", "action.yaml"):
+                # Composite/JavaScript actions declare their dependencies with
+                # ``uses:`` steps; Dependabot only scans ``/.github/workflows``
+                # and the root action from ``/``, so every other action
+                # directory needs its own configured directory.
+                action_text = path.read_text(encoding="utf-8")
+                if any(
+                    line.lstrip().startswith("- uses:")
+                    or line.lstrip().startswith("uses:")
+                    for line in action_text.splitlines()
+                ):
+                    expected.add(("github-actions", repo_dir(path)))
+            if name.startswith("docker-compose") and name.endswith((".yml", ".yaml")):
+                expected.add(("docker-compose", repo_dir(path)))
 
         configured: list[tuple[str, str]] = []
         for entry in self.entries:
@@ -227,6 +338,40 @@ class DependabotCoverageTests(unittest.TestCase):
         self.assertEqual(len(configured), len(set(configured)), "duplicate configured manifest locations")
         self.assertEqual(len(configured), EXPECTED_MANIFEST_COUNT)
         self.assertEqual(set(configured), expected)
+
+
+class ParserSubsetTests(unittest.TestCase):
+    """The stdlib parser must not silently mis-read valid YAML edits."""
+
+    def test_trailing_comment_is_stripped_from_scalars_and_sequences(self) -> None:
+        parsed = parse_config(
+            "version: 2 # config version\n"
+            "updates:\n"
+            "  - package-ecosystem: \"npm\" # ecosystem\n"
+            "    directories: [\"/backend\", \"/frontend\"] # dirs\n"
+            "    open-pull-requests-limit: 1 # cap\n"
+        )
+        self.assertEqual(parsed["version"], 2)
+        entry = parsed["updates"][0]
+        self.assertEqual(entry["package-ecosystem"], "npm")
+        self.assertEqual(entry["directories"], ["/backend", "/frontend"])
+        self.assertEqual(entry["open-pull-requests-limit"], 1)
+
+    def test_hash_inside_quotes_is_preserved(self) -> None:
+        parsed = parse_config('version: 2\nprefix: "chore(deps) #1" # real comment\n')
+        self.assertEqual(parsed["prefix"], "chore(deps) #1")
+
+    def test_flow_sequence_is_parsed(self) -> None:
+        parsed = parse_config('version: 2\nupdates:\n  - patterns: ["*", "foo"]\n')
+        self.assertEqual(parsed["updates"][0]["patterns"], ["*", "foo"])
+
+    def test_unsupported_flow_mapping_is_rejected_clearly(self) -> None:
+        with self.assertRaisesRegex(ValueError, "flow mappings are not supported"):
+            parse_config("version: 2\nupdates:\n  - groups: {a: b}\n")
+
+    def test_unterminated_flow_sequence_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unterminated flow sequence"):
+            parse_config("version: 2\nupdates:\n  - patterns: [a, b\n")
 
 
 if __name__ == "__main__":
