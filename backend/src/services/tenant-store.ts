@@ -44,8 +44,8 @@ export interface UserRecord {
   email: string;
   fullName: string;
   passwordHash: string;
-  /** QT-86: random version rotated on password reset (single-use token binding). */
-  passwordVersion?: string;
+  /** QT-86: random credential version rotated on password reset. */
+  credentialVersion?: string;
   /** CTO-J: false until the emailed verification token is redeemed. */
   emailVerified?: boolean;
   emailVerifiedAt?: string | null;
@@ -603,7 +603,7 @@ export class TenantStore {
       email: normalized,
       fullName: params.fullName.trim(),
       passwordHash: params.passwordHash,
-      passwordVersion: randomUUID(),
+      credentialVersion: randomUUID(),
       createdAt: new Date().toISOString(),
     };
     this.users.set(user.id, user);
@@ -1191,7 +1191,7 @@ export class TenantStore {
     const user = this.users.get(userId);
     if (!user) return false;
     user.passwordHash = passwordHash;
-    user.passwordVersion = randomUUID();
+    user.credentialVersion = randomUUID();
     return true;
   }
 

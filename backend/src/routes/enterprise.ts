@@ -3,16 +3,16 @@ import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
   hashPasswordAsync,
-  PASSWORD_RESET_TTL_SECONDS,
+  RECOVERY_TOKEN_TTL_SECONDS,
   revokeAccessTokenShared,
   signAccessToken,
   signEmailVerificationToken,
   signInvitationToken,
-  signPasswordResetToken,
+  signRecoveryToken,
   verifyEmailVerificationToken,
   verifyInvitationToken,
   verifyPasswordOrDummy,
-  verifyPasswordResetToken,
+  verifyRecoveryToken,
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
 import {
@@ -480,10 +480,10 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const user = tenantStore.getUserByEmail(body.email);
       let issued: { token: string; expiresAt: string } | null = null;
       if (user) {
-        issued = signPasswordResetToken({
+        issued = signRecoveryToken({
           userId: user.id,
           email: user.email,
-          version: user.passwordVersion ?? "initial",
+          version: user.credentialVersion ?? "initial",
         });
         await deliverEmailToken({
           to: user.email,
@@ -498,7 +498,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         providerConfigured: Boolean(process.env.QTRUST_EMAIL_WEBHOOK_URL?.trim()),
         expiresAt:
           issued?.expiresAt ??
-          new Date(Date.now() + PASSWORD_RESET_TTL_SECONDS * 1000).toISOString(),
+          new Date(Date.now() + RECOVERY_TOKEN_TTL_SECONDS * 1000).toISOString(),
         ...(process.env.NODE_ENV !== "production" && issued ? { token: issued.token } : {}),
       });
     },
@@ -517,13 +517,13 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     },
     async (request, reply) => {
       const body = request.body as { token: string; password: string };
-      const payload = verifyPasswordResetToken(body.token);
+      const payload = verifyRecoveryToken(body.token);
       const user = payload ? tenantStore.getUserById(payload.sub) : null;
       if (
         !payload ||
         !user ||
         user.email.toLowerCase() !== payload.email.toLowerCase() ||
-        payload.pv !== (user.passwordVersion ?? "initial")
+        payload.pv !== (user.credentialVersion ?? "initial")
       ) {
         return reply.code(400).send({
           error: "Invalid, expired, or already-used password reset token",

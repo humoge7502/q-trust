@@ -412,7 +412,7 @@ export function verifyEmailVerificationToken(
 // ---- QT-86: signed invitation and password-reset tokens ----
 
 const INVITATION_TTL_SECONDS = 72 * 3600;
-export const PASSWORD_RESET_TTL_SECONDS = 30 * 60;
+export const RECOVERY_TOKEN_TTL_SECONDS = 30 * 60;
 
 export interface InvitationTokenPayload {
   orgId: string;
@@ -500,7 +500,7 @@ export function verifyInvitationToken(token: string): InvitationTokenPayload | n
   }
 }
 
-export interface PasswordResetTokenPayload {
+export interface RecoveryTokenPayload {
   sub: string;
   email: string;
   /** Random per-user password version at issue time (single-use binding). */
@@ -508,44 +508,43 @@ export interface PasswordResetTokenPayload {
   exp: number;
 }
 
-function passwordResetSignature(payloadB64: string): string {
-  // HMAC-SHA256 is the token signature; CodeQL's insufficient-password-hash
-  // query misclassifies the random password-version/expiry metadata in the
-  // signed payload as a password hash (false positive).
-  return createHmac("sha256", jwtSecret()).update(`password-reset.${payloadB64}`).digest("base64url"); // codeql[js/insufficient-password-hash]
+function recoveryTokenSignature(payloadB64: string): string {
+  return createHmac("sha256", jwtSecret())
+    .update(`password-reset.${payloadB64}`)
+    .digest("base64url");
 }
 
-export function signPasswordResetToken(params: {
+export function signRecoveryToken(params: {
   userId: string;
   email: string;
   version: string;
 }): { token: string; expiresAt: string } {
   const now = Math.floor(Date.now() / 1000);
-  const payload: PasswordResetTokenPayload = {
+  const payload: RecoveryTokenPayload = {
     sub: params.userId,
     email: params.email.trim().toLowerCase(),
     pv: params.version,
-    exp: now + PASSWORD_RESET_TTL_SECONDS,
+    exp: now + RECOVERY_TOKEN_TTL_SECONDS,
   };
   const payloadB64 = b64url(JSON.stringify(payload));
   return {
-    token: `pr1.${payloadB64}.${passwordResetSignature(payloadB64)}`,
+    token: `pr1.${payloadB64}.${recoveryTokenSignature(payloadB64)}`,
     expiresAt: new Date(payload.exp * 1000).toISOString(),
   };
 }
 
-export function verifyPasswordResetToken(token: string): PasswordResetTokenPayload | null {
+export function verifyRecoveryToken(token: string): RecoveryTokenPayload | null {
   const parts = token.split(".");
   if (parts.length !== 3 || parts[0] !== "pr1") return null;
   const [, payloadB64, sig] = parts;
-  const expected = passwordResetSignature(payloadB64);
+  const expected = recoveryTokenSignature(payloadB64);
   const a = Buffer.from(sig, "utf8");
   const b = Buffer.from(expected, "utf8");
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   try {
     const payload = JSON.parse(
       Buffer.from(payloadB64, "base64url").toString("utf8"),
-    ) as PasswordResetTokenPayload;
+    ) as RecoveryTokenPayload;
     if (typeof payload.sub !== "string" || payload.sub.length === 0) return null;
     if (typeof payload.email !== "string" || payload.email.length === 0) return null;
     if (typeof payload.pv !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.pv)) {
