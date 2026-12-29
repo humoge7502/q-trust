@@ -137,9 +137,37 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
       for (const name of LEGACY_MIGRATION_FILES) {
         await existingPool.query(readFileSync(path.join(DB_DIR, "migrations", name), "utf8"));
       }
+      // These three tables were created lazily by the pre-runner application,
+      // not by migrations 000-004. Adoption must tolerate and preserve them.
+      await existingPool.query(
+        "CREATE TABLE tenant_state_snapshots (" +
+          "scope TEXT PRIMARY KEY, state JSONB NOT NULL, " +
+          "updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+      );
+      await existingPool.query(
+        "ALTER TABLE tenant_state_snapshots " +
+          "ADD COLUMN version BIGINT NOT NULL DEFAULT 0",
+      );
+      await existingPool.query(
+        "CREATE TABLE evidence_chain (" +
+          "chain_index BIGINT PRIMARY KEY, version TEXT NOT NULL, " +
+          "data JSONB NOT NULL, previous_hash TEXT NOT NULL, " +
+          "integrity_hash TEXT NOT NULL, " +
+          "created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+      );
+      await existingPool.query(
+        "CREATE TABLE scan_history (" +
+          "id BIGSERIAL PRIMARY KEY, target_hash TEXT NOT NULL, " +
+          "scan_type TEXT NOT NULL, findings_count INTEGER NOT NULL, " +
+          "created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+      );
       await existingPool.query(
         "INSERT INTO organizations (id, slug, name, plan_tier, status) " +
           "VALUES ('legacy-org', 'legacy', 'Legacy', 'free', 'active')",
+      );
+      await existingPool.query(
+        "INSERT INTO tenant_state_snapshots (scope, state, version) " +
+          "VALUES ('singleton', '{\"organizations\":[\"preserved\"]}'::jsonb, 7)",
       );
       const adopted = await runMigrations(existingPool);
       expect(adopted).toEqual({ applied: [], skipped: [], adopted: EXPECTED });
@@ -147,6 +175,13 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
         "SELECT name FROM organizations WHERE id = 'legacy-org'",
       );
       expect(preserved.rows[0].name).toBe("Legacy");
+      const preservedSnapshot = await existingPool.query(
+        "SELECT state, version FROM tenant_state_snapshots WHERE scope = 'singleton'",
+      );
+      expect(preservedSnapshot.rows[0]).toEqual({
+        state: { organizations: ["preserved"] },
+        version: "7",
+      });
       const adoptedAgain = await runMigrations(existingPool);
       expect(adoptedAgain).toEqual({ applied: [], skipped: EXPECTED, adopted: [] });
     } finally {
@@ -226,6 +261,7 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
       { name: "column", sql: "ALTER TABLE users DROP COLUMN email_verified" },
       { name: "index", sql: "DROP INDEX idx_assets_org" },
       { name: "policy", sql: "DROP POLICY tenant_isolation_projects ON projects" },
+      { name: "unexpected table", sql: "CREATE TABLE unexpected_legacy_table (id INT)" },
     ];
     try {
       for (const [index, corruption] of corruptions.entries()) {
