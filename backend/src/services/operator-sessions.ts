@@ -65,6 +65,17 @@ export function sha256Hex(value: string): string {
 
 const FINGERPRINT_SALT = "qtrust:operator-key-fingerprint:v1";
 const fingerprintCache = new Map<string, string>();
+// QT-90: the memo is keyed by a SHA-256 digest of the credential, never by the
+// credential itself, so no plaintext key is retained in this cache.
+function fingerprintCacheKey(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+/** Test seam: the memo's keys, to assert plaintext credentials are not retained. */
+export function fingerprintCacheKeysForTests(): string[] {
+  return Array.from(fingerprintCache.keys());
+}
+
 // QT-97: the cache is a memo, not a registry — bound it so distinct credentials
 // (e.g. many tenant keys) cannot grow process memory without limit.
 const MAX_FINGERPRINT_CACHE = 4096;
@@ -83,11 +94,12 @@ function boundFingerprintCache(): void {
  * persisting the secret.
  */
 export function keyFingerprint(value: string): string {
-  let fp = fingerprintCache.get(value);
+  const cacheKey = fingerprintCacheKey(value);
+  let fp = fingerprintCache.get(cacheKey);
   if (fp === undefined) {
     fp = scryptSync(value, FINGERPRINT_SALT, 32).toString("hex").slice(0, 16);
     boundFingerprintCache();
-    fingerprintCache.set(value, fp);
+    fingerprintCache.set(cacheKey, fp);
   }
   return fp;
 }
@@ -99,12 +111,13 @@ export function keyFingerprint(value: string): string {
  */
 const scryptAsync = promisify(scrypt);
 export async function keyFingerprintAsync(value: string): Promise<string> {
-  let fp = fingerprintCache.get(value);
+  const cacheKey = fingerprintCacheKey(value);
+  let fp = fingerprintCache.get(cacheKey);
   if (fp === undefined) {
     const derived = (await scryptAsync(value, FINGERPRINT_SALT, 32)) as Buffer;
     fp = derived.toString("hex").slice(0, 16);
     boundFingerprintCache();
-    fingerprintCache.set(value, fp);
+    fingerprintCache.set(cacheKey, fp);
   }
   return fp;
 }

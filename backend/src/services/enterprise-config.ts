@@ -69,21 +69,33 @@ export function enterpriseConfigIssues(env: NodeJS.ProcessEnv = process.env): st
     issues.push("QTRUST_BILLING_WEBHOOK_SECRET must not use the known development placeholder");
   }
 
+  // QT-90 + QT-63: purpose-scoped peppers are separate from the JWT secret so
+  // rotating one credential class does not invalidate another. They remain
+  // optional for upgrading existing deployments: when absent, both stores fall
+  // back to the previous effective pepper (QTRUST_JWT_SECRET), preserving
+  // pre-existing tenant-key digests and scan-target labels. A value that is
+  // explicitly set but too short is a misconfiguration and fails closed; known
+  // development placeholders are only permitted under explicit local dev.
   const tenantPepper = env.QTRUST_TENANT_KEY_PEPPER?.trim() ?? "";
-  if (tenantPepper.length < 16) {
-    issues.push(
-      `QTRUST_TENANT_KEY_PEPPER must be set to at least 16 characters outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
-    );
+  if (tenantPepper.length > 0 && tenantPepper.length < 16) {
+    issues.push("QTRUST_TENANT_KEY_PEPPER must be at least 16 characters when set");
   } else if (tenantPepper === DEV_TENANT_KEY_PEPPER) {
     issues.push("QTRUST_TENANT_KEY_PEPPER must not use the known development placeholder");
   }
   const scanPepper = env.QTRUST_SCAN_TARGET_PEPPER?.trim() ?? "";
-  if (scanPepper.length < 16) {
-    issues.push(
-      `QTRUST_SCAN_TARGET_PEPPER must be set to at least 16 characters outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
-    );
+  if (scanPepper.length > 0 && scanPepper.length < 16) {
+    issues.push("QTRUST_SCAN_TARGET_PEPPER must be at least 16 characters when set");
   } else if (scanPepper === DEV_SCAN_TARGET_PEPPER) {
     issues.push("QTRUST_SCAN_TARGET_PEPPER must not use the known development placeholder");
+  }
+  for (const previous of (env.QTRUST_TENANT_KEY_PEPPER_PREVIOUS ?? "").split(",")) {
+    const trimmed = previous.trim();
+    if (trimmed.length === 0) continue;
+    if (trimmed.length < 16) {
+      issues.push("QTRUST_TENANT_KEY_PEPPER_PREVIOUS entries must be at least 16 characters when set");
+    } else if (trimmed === DEV_TENANT_KEY_PEPPER) {
+      issues.push("QTRUST_TENANT_KEY_PEPPER_PREVIOUS must not use the known development placeholder");
+    }
   }
 
   return issues;

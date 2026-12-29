@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -37,6 +38,8 @@ const STRICT_STAGING = {
   QTRUST_KMS_MASTER_KEY: undefined,
   QTRUST_BILLING_WEBHOOK_SECRET: undefined,
   QTRUST_TENANT_KEY_PEPPER: undefined,
+  QTRUST_SCAN_TARGET_PEPPER: undefined,
+  QTRUST_TENANT_KEY_PEPPER_PREVIOUS: undefined,
 } as const;
 
 afterEach(() => {
@@ -63,15 +66,55 @@ describe("QT-63 explicit local-development mode", () => {
   });
 
   it("requires real secrets in strict mode and exempts only explicit local dev", () => {
-    expect(enterpriseConfigIssues({ NODE_ENV: "staging" } as NodeJS.ProcessEnv)).toHaveLength(5);
-    expect(enterpriseConfigIssues({ NODE_ENV: "production" } as NodeJS.ProcessEnv)).toHaveLength(5);
-    expect(enterpriseConfigIssues({ NODE_ENV: "test" } as NodeJS.ProcessEnv)).toHaveLength(5);
+    expect(enterpriseConfigIssues({ NODE_ENV: "staging" } as NodeJS.ProcessEnv)).toHaveLength(3);
+    expect(enterpriseConfigIssues({ NODE_ENV: "production" } as NodeJS.ProcessEnv)).toHaveLength(3);
+    expect(enterpriseConfigIssues({ NODE_ENV: "test" } as NodeJS.ProcessEnv)).toHaveLength(3);
     expect(
       enterpriseConfigIssues({ NODE_ENV: "test", [LOCAL_DEV_ENV]: "1" } as NodeJS.ProcessEnv),
     ).toEqual([]);
     expect(
       enterpriseConfigIssues({ NODE_ENV: "production", [LOCAL_DEV_ENV]: "1" } as NodeJS.ProcessEnv),
-    ).toHaveLength(5);
+    ).toHaveLength(3);
+  });
+
+  it("keeps absent purpose peppers compatible via the legacy JWT fallback, but fails closed on explicit short or placeholder values", () => {
+    const production = {
+      NODE_ENV: "production",
+      QTRUST_JWT_SECRET: "j".repeat(40),
+      QTRUST_KMS_MASTER_KEY: "a".repeat(64),
+      QTRUST_BILLING_WEBHOOK_SECRET: "b".repeat(32),
+    } as NodeJS.ProcessEnv;
+    // Existing deployments without the dedicated purpose peppers keep booting.
+    expect(enterpriseConfigIssues(production)).toEqual([]);
+    expect(enterpriseConfigIssues({ ...production, NODE_ENV: "staging" })).toEqual([]);
+
+    // Explicitly configured but too-short values are misconfiguration.
+    expect(
+      enterpriseConfigIssues({
+        ...production,
+        QTRUST_TENANT_KEY_PEPPER: "too-short",
+        QTRUST_SCAN_TARGET_PEPPER: "also-short",
+      } as NodeJS.ProcessEnv),
+    ).toEqual([
+      expect.stringContaining("QTRUST_TENANT_KEY_PEPPER must be at least 16 characters"),
+      expect.stringContaining("QTRUST_SCAN_TARGET_PEPPER must be at least 16 characters"),
+    ]);
+
+    // Known development placeholders are never accepted outside explicit local dev.
+    expect(
+      enterpriseConfigIssues({
+        ...production,
+        QTRUST_TENANT_KEY_PEPPER: DEV_TENANT_KEY_PEPPER,
+        QTRUST_SCAN_TARGET_PEPPER: DEV_SCAN_TARGET_PEPPER,
+      } as NodeJS.ProcessEnv),
+    ).toEqual([
+      expect.stringContaining(
+        "QTRUST_TENANT_KEY_PEPPER must not use the known development placeholder",
+      ),
+      expect.stringContaining(
+        "QTRUST_SCAN_TARGET_PEPPER must not use the known development placeholder",
+      ),
+    ]);
   });
 
   it("rejects every known development secret outside local development", () => {
@@ -198,6 +241,41 @@ describe("QT-63 explicit local-development mode", () => {
     process.env.QTRUST_TENANT_KEY_PEPPER = DEV_TENANT_KEY_PEPPER;
     expect(() => store.createTenantApiKey(params)).toThrow(/known development placeholder/);
 
+    // Pre-existing strict/production deployments without the dedicated pepper
+    // keep deriving digests with the legacy effective JWT pepper.
+    const legacyJwt = "qt63-legacy-tenant-jwt-pepper-0123456789";
+    withEnv({
+      ...STRICT_STAGING,
+      NODE_ENV: "production",
+      QTRUST_JWT_SECRET: legacyJwt,
+    });
+    const legacyKey = store.createTenantApiKey({ ...params, name: "qt63-legacy" });
+    expect(legacyKey.record.keyHash).toBe(
+      createHmac("sha256", legacyJwt).update(legacyKey.plaintextKey).digest("hex"),
+    );
+
+    // An explicit short purpose pepper fails closed instead of silently
+    // falling back to the legacy JWT secret.
+    withEnv({
+      ...STRICT_STAGING,
+      NODE_ENV: "production",
+      QTRUST_JWT_SECRET: legacyJwt,
+      QTRUST_TENANT_KEY_PEPPER: "too-short",
+    });
+    expect(() => store.createTenantApiKey({ ...params, name: "qt63-short" })).toThrow(
+      /at least 16 characters/,
+    );
+
+    // The known dev JWT placeholder is not a valid legacy fallback in strict mode.
+    withEnv({
+      ...STRICT_STAGING,
+      NODE_ENV: "production",
+      QTRUST_JWT_SECRET: DEV_JWT_SECRET,
+    });
+    expect(() => store.createTenantApiKey({ ...params, name: "qt63-dev-jwt" })).toThrow(
+      /known development placeholder/,
+    );
+
     withEnv({
       NODE_ENV: "test",
       [LOCAL_DEV_ENV]: "1",
@@ -224,12 +302,41 @@ describe("QT-63 explicit local-development mode", () => {
     expect(await createSession("qt63-local-session")).not.toBeNull();
   });
 
-  it("requires a dedicated scan-target pepper outside local dev and keeps the dev fallback local-only", () => {
+  it("accepts absent scan-target pepper via the legacy fallback and keeps the dev fallback local-only", () => {
     withEnv(STRICT_STAGING);
     expect(() => hashScanTarget("/repo/example")).toThrow(/QTRUST_SCAN_TARGET_PEPPER/);
 
     withEnv({ ...STRICT_STAGING, QTRUST_SCAN_TARGET_PEPPER: DEV_SCAN_TARGET_PEPPER });
     expect(() => hashScanTarget("/repo/example")).toThrow(/known development placeholder/);
+
+    // Legacy fallback: strict staging keeps the historical JWT-derived labels.
+    const legacyJwt = "qt63-legacy-scan-jwt-pepper-0123456789";
+    withEnv({ ...STRICT_STAGING, QTRUST_JWT_SECRET: legacyJwt });
+    const legacyLabel = hashScanTarget("/repo/example");
+    expect(legacyLabel).toBe(
+      createHmac("sha256", legacyJwt).update("/repo/example").digest("hex").slice(0, 16),
+    );
+
+    // Compatible cutover: pin the dedicated pepper to the previous effective
+    // value before rotating the JWT secret; labels stay continuous.
+    withEnv({
+      ...STRICT_STAGING,
+      QTRUST_JWT_SECRET: "qt63-rotated-scan-jwt-0123456789",
+      QTRUST_SCAN_TARGET_PEPPER: legacyJwt,
+    });
+    expect(hashScanTarget("/repo/example")).toBe(legacyLabel);
+
+    // Explicit short value fails closed instead of falling back.
+    withEnv({
+      ...STRICT_STAGING,
+      QTRUST_JWT_SECRET: legacyJwt,
+      QTRUST_SCAN_TARGET_PEPPER: "too-short",
+    });
+    expect(() => hashScanTarget("/repo/example")).toThrow(/at least 16 characters/);
+
+    // Legitimately configured scan pepper outside local dev still works.
+    withEnv({ ...STRICT_STAGING, QTRUST_SCAN_TARGET_PEPPER: "scan-pepper-real-0123456789" });
+    expect(hashScanTarget("/repo/example")).toMatch(/^[0-9a-f]{16}$/);
 
     withEnv({
       NODE_ENV: "test",
@@ -237,9 +344,6 @@ describe("QT-63 explicit local-development mode", () => {
       QTRUST_SCAN_TARGET_PEPPER: undefined,
       QTRUST_JWT_SECRET: undefined,
     });
-    expect(hashScanTarget("/repo/example")).toMatch(/^[0-9a-f]{16}$/);
-
-    withEnv({ ...STRICT_STAGING, QTRUST_SCAN_TARGET_PEPPER: "scan-pepper-real-0123456789" });
     expect(hashScanTarget("/repo/example")).toMatch(/^[0-9a-f]{16}$/);
   });
 
@@ -269,6 +373,39 @@ describe("QT-63 explicit local-development mode", () => {
       expect(await createSession("qt63-strict-server-session")).toBeNull();
     } finally {
       await strictApp.close();
+    }
+
+    // Combined mode: strict staging without Redis AND without the optional
+    // purpose peppers (legacy JWT-derived effective pepper fallback).
+    withEnv({
+      ...STRICT_STAGING,
+      NODE_ENV: "staging",
+      QTRUST_JWT_SECRET: "j".repeat(32),
+      QTRUST_KMS_MASTER_KEY: "a".repeat(64),
+      QTRUST_BILLING_WEBHOOK_SECRET: "b".repeat(32),
+      QTRUST_TENANT_KEY_PEPPER: undefined,
+      QTRUST_SCAN_TARGET_PEPPER: undefined,
+      QTRUST_TENANT_KEY_PEPPER_PREVIOUS: undefined,
+      QTRUST_REDIS_URL: undefined,
+      REDIS_URL: undefined,
+      QTRUST_STANDALONE: "0",
+      QTRUST_SERVERLESS: "1",
+      QTRUST_RATE_LIMIT_MAX: "0",
+      QTRUST_CORS_ORIGINS: "https://app.example",
+    });
+    expect(() => assertEnterpriseConfig()).not.toThrow();
+    expect(hashScanTarget("/repo/example")).toBe(
+      createHmac("sha256", "j".repeat(32)).update("/repo/example").digest("hex").slice(0, 16),
+    );
+    expect(await createSession("qt63-strict-legacy-server-session")).toBeNull();
+    vi.resetModules();
+    const legacyServer = await import("../src/server.js");
+    const legacyApp = await legacyServer.buildServer();
+    try {
+      const res = await legacyApp.inject({ method: "GET", url: "/health" });
+      expect(res.statusCode).toBe(200);
+    } finally {
+      await legacyApp.close();
     }
 
     withEnv({

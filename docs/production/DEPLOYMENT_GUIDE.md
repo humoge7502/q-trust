@@ -36,7 +36,8 @@ disposable local/demo behavior (and is ignored when `NODE_ENV=production`).
 | `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI (non-superuser role, SSL enabled) |
 | `QTRUST_REDIS_URL` | `api`, `planner` | Authenticated Redis 7 URI (`rediss://...`) |
 | `QTRUST_JWT_SECRET` | `api` | Random high-entropy secret (`>= 32` characters) |
-| `QTRUST_TENANT_KEY_PEPPER` / `QTRUST_SCAN_TARGET_PEPPER` | `api` | Independent purpose-scoped peppers (`>= 16` chars each), required outside explicit local development |
+| `QTRUST_TENANT_KEY_PEPPER` / `QTRUST_SCAN_TARGET_PEPPER` | `api` | Purpose-scoped peppers (`>= 16` chars when set); optional during transition — absent falls back to `QTRUST_JWT_SECRET` so existing tenant-key digests and scan-target labels keep working |
+| `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` | `api` | Optional comma-separated retired tenant peppers accepted during rotation (lazy rehash) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |
 | `QTRUST_API_KEYS` | `api` | Comma-separated operator API keys (server-side only) |
 | `QTRUST_CORS_ORIGINS` | `api` | Exact allowed frontend origin(s), e.g. `https://app.qtrust.example` |
@@ -46,6 +47,12 @@ disposable local/demo behavior (and is ignored when `NODE_ENV=production`).
 | `QTRUST_BILLING_WEBHOOK_SECRET` | `api` | Stripe / billing provider webhook signing secret |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
+
+**QT-90 pepper cutover (compatible upgrade):**
+1. Existing production deployments may upgrade with `QTRUST_TENANT_KEY_PEPPER` and `QTRUST_SCAN_TARGET_PEPPER` still unset. Both stores fall back to `QTRUST_JWT_SECRET` (the previous effective pepper), so existing tenant-key digests and scan-target labels keep working and boot is not rejected.
+2. Before rotating `QTRUST_JWT_SECRET`, set both dedicated peppers to that same previous effective value (normally the current `QTRUST_JWT_SECRET`, `>= 16` chars) in one release. Do **not** generate fresh random values here: that would invalidate stored tenant-key digests and silently segment scan-target labels.
+3. Once the dedicated values are in place, `QTRUST_JWT_SECRET` can be rotated without affecting tenant keys or scan labels. To rotate the tenant pepper later, set `QTRUST_TENANT_KEY_PEPPER` to a fresh value and `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` to the retired value(s); successful legacy lookups are lazily rehashed to the current pepper. Remove the previous value after the transition window.
+4. Scan-target labels are one-way and cannot be re-derived from history: changing `QTRUST_SCAN_TARGET_PEPPER` to a different value intentionally starts new labels for future scans while old rows remain. If previous pepper material is lost, existing tenant keys must be explicitly reissued; scan-target history cannot be restored. Never put these secrets in `NEXT_PUBLIC_*` variables.
 
 ## 4. Database Migrations & Backup / Restore
 
