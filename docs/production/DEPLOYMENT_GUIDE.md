@@ -49,8 +49,9 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
+6. `backend/src/db/migrations/010_proxy_accounting_operation_id.sql` (QT-80 proxy accounting operation ids; append-only)
 
-All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+The 001–004 baseline files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances. Later append-only migrations, including `010_proxy_accounting_operation_id.sql`, are applied by the migration runner rather than mounted individually.
 
 ### Backup & Restore Verification Procedure
 ```bash

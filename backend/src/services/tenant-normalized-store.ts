@@ -81,8 +81,8 @@ export async function syncNormalizedState(
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
   const refreshTokensTable = await tableExists(client, "enterprise_refresh_tokens");
-  // Deployment applies migration 002 for this column. Installations that have
-  // not rerun it keep working with the old normalized insert; their JSONB
+  // The migration runner applies 010 for this column. Installations that have
+  // not run it keep working with the old normalized insert; their JSONB
   // snapshot still carries operation ids and hydrateFromPostgres merges them
   // back by usage-record id.
   const usageHasOperationId = await columnExists(client, "usage_records", "operation_id");
