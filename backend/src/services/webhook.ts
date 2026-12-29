@@ -384,7 +384,6 @@ export async function processOutboxOnce(
 ): Promise<number> {
   if (!db) return 0;
   let delivered = 0;
-  let deadLettered = false;
   // Claim ONE row per transaction/delivery, so each row gets a fresh lease
   // and its own unique token. The token fences completion/release updates:
   // an expired attempt cannot delete or release a newer worker's claim.
@@ -445,7 +444,6 @@ export async function processOutboxOnce(
         [id, failureReason, claimToken],
       );
       if ((res.rowCount ?? 0) > 0) {
-        deadLettered = true;
         console.warn("Webhook delivery dead-lettered after", attempts + 1, "attempts:", url, id, failureReason);
       }
     } else {
@@ -462,13 +460,13 @@ export async function processOutboxOnce(
       break;
     }
   }
-  if (deadLettered) {
-    try {
-      const count = await db.query("SELECT COUNT(*)::int AS count FROM webhook_outbox WHERE status = 'dead'");
-      setWebhookDeadLetterCount(Number(count.rows[0]?.count ?? 0));
-    } catch {
-      // Metrics are best-effort; delivery state has already been persisted.
-    }
+  try {
+    // Refresh the persisted backlog gauge every cycle, even when no new dead
+    // letter was created in this cycle.
+    const count = await db.query("SELECT COUNT(*)::int AS count FROM webhook_outbox WHERE status = 'dead'");
+    setWebhookDeadLetterCount(Number(count.rows[0]?.count ?? 0));
+  } catch {
+    // Metrics are best-effort; delivery state has already been persisted.
   }
   return delivered;
 }
@@ -510,9 +508,10 @@ export async function listDeadLetters(
 let outboxTimer: NodeJS.Timeout | null = null;
 let outboxProcessing = false;
 let outboxActive: Promise<void> | null = null;
+let outboxStopping = false;
 
 function runOutboxCycle(): void {
-  if (outboxProcessing) return;
+  if (outboxStopping || outboxProcessing) return;
   outboxProcessing = true;
   outboxActive = processOutboxOnce()
     .then(() => undefined)
@@ -524,8 +523,9 @@ function runOutboxCycle(): void {
 }
 
 /** Start the background outbox worker (idempotent; no-op without Postgres). */
-export function startOutboxWorker(): void {
-  if (!pgPool || outboxTimer) return;
+export function startOutboxWorker(options: { resetStopping?: boolean } = {}): void {
+  if (options.resetStopping) outboxStopping = false;
+  if (outboxStopping || !pgPool || outboxTimer) return;
   outboxTimer = setInterval(runOutboxCycle, OUTBOX_POLL_MS);
   outboxTimer.unref?.();
   // QT-56: process pending/expired-lease rows immediately on boot, not after
@@ -534,6 +534,7 @@ export function startOutboxWorker(): void {
 }
 
 export async function stopOutboxWorker(): Promise<void> {
+  outboxStopping = true;
   const active = outboxActive;
   if (outboxTimer) {
     clearInterval(outboxTimer);
@@ -542,6 +543,13 @@ export async function stopOutboxWorker(): Promise<void> {
   // Drain the in-flight cycle before the caller closes Postgres; otherwise its
   // final lease update would race the pool shutdown and could be lost.
   if (active) await active.catch(() => undefined);
+}
+
+/** Wake the worker after an enqueue without bypassing shutdown. */
+function wakeOutboxWorker(): void {
+  if (outboxStopping) return;
+  startOutboxWorker();
+  runOutboxCycle();
 }
 
 export async function deliverWebhook(url: string, event: WebhookEvent, secret?: string): Promise<boolean> {
@@ -559,10 +567,12 @@ export async function deliverWebhook(url: string, event: WebhookEvent, secret?: 
     // (fire-and-forget wake), retries survive restarts.
     try {
       const enqueued = await enqueueWebhook(url, body, secret);
-      startOutboxWorker();
-      runOutboxCycle();
+      wakeOutboxWorker();
       return enqueued;
     } catch (err) {
+      // This also covers a missing migration 015: the row was not persisted,
+      // so the inline retry below is explicitly non-durable and cannot produce
+      // a dead letter. Apply migration 015 before relying on durable delivery.
       console.warn("Webhook outbox enqueue failed; falling back to inline delivery:", err);
     }
   }

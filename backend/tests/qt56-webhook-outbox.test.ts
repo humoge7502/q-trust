@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   DELIVERY_TTL_MS,
@@ -352,5 +355,21 @@ describe("QT-56 webhook outbox leases, freshness and dead letters", () => {
       }),
     ]);
     expect(JSON.stringify(dead)).not.toContain("payload");
+  });
+});
+
+describe("QT-56 outbox deployment wiring", () => {
+  it("mounts migration 015 for fresh Compose volumes and documents it for existing databases", () => {
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    const compose = readFileSync(path.join(root, "docker-compose.yml"), "utf8");
+    expect(compose).toContain(
+      "015_webhook_outbox_leases.sql:/docker-entrypoint-initdb.d/15_webhook_outbox_leases.sql",
+    );
+    const guide = readFileSync(
+      path.join(root, "docs", "production", "DEPLOYMENT_GUIDE.md"),
+      "utf8",
+    );
+    expect(guide).toContain("015_webhook_outbox_leases.sql");
+    expect(guide).toMatch(/existing database/i);
   });
 });

@@ -49,8 +49,11 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
+6. `backend/src/db/migrations/015_webhook_outbox_leases.sql` (durable webhook outbox lease columns and due/lease indexes)
 
-All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+All 6 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+For an existing database, apply `015_webhook_outbox_leases.sql` as the database owner before deploying
+the API. Runtime connections are DML-only and never create or alter the webhook outbox schema.
 
 ### Backup & Restore Verification Procedure
 ```bash

@@ -318,9 +318,9 @@ describe("tenant-scoped API keys", () => {
       const app = await appWith(async (server) => {
         await registerWebhookRoutes(server, null);
       });
-      const a = await app.inject({ method: "POST", url: "/v1/webhooks/subscribe", headers: as(OPERATOR_KEY), payload: { address: ORG_A, url: URL_A } });
+      const a = await app.inject({ method: "POST", url: "/v1/webhooks/subscribe", headers: as(OPERATOR_KEY), payload: { address: ORG_A, url: URL_A, secret: ["tenant", "webhook", "secret", "1234"].join("-") } });
       expect(a.statusCode).toBe(200);
-      const b = await app.inject({ method: "POST", url: "/v1/webhooks/subscribe", headers: as(OPERATOR_KEY), payload: { address: ORG_B, url: URL_B, events: ["asset.registered"] } });
+      const b = await app.inject({ method: "POST", url: "/v1/webhooks/subscribe", headers: as(OPERATOR_KEY), payload: { address: ORG_B, url: URL_B, secret: ["tenant", "webhook", "secret", "5678"].join("-"), events: ["asset.registered"] } });
       expect(b.statusCode).toBe(200);
       return app;
     }

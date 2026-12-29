@@ -561,6 +561,15 @@ describe("QT-24 — subscription cap, production secret, upsert dedupe", () => {
       const address = `0x${"1".repeat(40)}`;
       const headers = { "x-api-key": "webhook-operator-key" };
       try {
+        // Every environment requires a signing secret; unsigned subscriptions
+        // could never receive deliveries.
+        const noSecretDev = await app.inject({
+          method: "POST", url: "/v1/webhooks/subscribe", headers,
+          payload: { address, url: "https://example.com/dev", events: ["assets"] },
+        });
+        expect(noSecretDev.statusCode).toBe(400);
+        expect(noSecretDev.json().code).toBe("secret_required");
+
         // Production requires a secret.
         process.env.NODE_ENV = "production";
         const noSecret = await app.inject({

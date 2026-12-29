@@ -144,8 +144,10 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     }
     // QT-24: unsigned deliveries are not acceptable in production — a
     // receiver cannot authenticate origin without the HMAC secret.
-    if (process.env.NODE_ENV === "production" && (!secret || secret.length < 16)) {
-      return reply.status(400).send({ error: "secret (>= 16 chars) is required in production", code: "secret_required" });
+    // Unsigned deliveries are refused by the delivery guard in every
+    // environment, so reject an unusable subscription up front.
+    if (!secret || secret.length < 16) {
+      return reply.status(400).send({ error: "secret (>= 16 chars) is required", code: "secret_required" });
     }
     const eventList = events && events.length ? events : ["*"];
     let stored: string;

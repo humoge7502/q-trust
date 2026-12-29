@@ -491,7 +491,7 @@ if (isStandalone) {
         process.exit(1);
       }
       await startIndexer();
-      startOutboxWorker();
+      startOutboxWorker({ resetStopping: true });
       if (!allContractsConfigured()) {
         server.log.warn(
           "Contract addresses are NOT configured (0x0). On-chain read/write and the indexer are DISABLED — scans/plans still work against local data. Run deploy-contracts.ps1 or set the QTRUST_*_ADDRESS env vars to enable on-chain features."
