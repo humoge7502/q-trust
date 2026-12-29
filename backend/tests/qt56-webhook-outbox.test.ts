@@ -30,7 +30,9 @@ function fakeDb(): OutboxDb & { rows: Map<string, Row>; now: number } {
     now: 1_000_000,
     async query(sql: string, params: unknown[] = []) {
       const p = params;
-      if (sql.includes("CREATE TABLE") || sql.includes("ALTER TABLE")) return { rows: [] };
+      if (/\b(?:CREATE|ALTER)\s+(?:TABLE|INDEX)\b/i.test(sql)) {
+        throw new Error("runtime outbox DDL is forbidden");
+      }
       if (sql.includes("INSERT INTO webhook_outbox")) {
         const [id, url, secretEnc, body] = p as [string, string, string, string];
         if (state.rows.has(id)) return { rows: [], rowCount: 0 };
@@ -162,6 +164,35 @@ describe("QT-56 webhook outbox leases, freshness and dead letters", () => {
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(db.rows.has("e1")).toBe(false);
     expect(db.rows.get("e2")?.status).toBe("processing");
+  });
+
+  it("fails closed when the lease migration is missing and never emits runtime DDL", async () => {
+    const queries: string[] = [];
+    const db: OutboxDb = {
+      async query(sql: string) {
+        queries.push(sql);
+        if (/\b(?:CREATE|ALTER|DROP)\s+(?:TABLE|INDEX)\b/i.test(sql)) {
+          throw new Error("runtime outbox DDL is forbidden");
+        }
+        if (sql.includes("lease_owner") || sql.includes("lease_expires_at")) {
+          const err = new Error('column "lease_owner" of relation "webhook_outbox" does not exist') as Error & {
+            code?: string;
+          };
+          err.code = "42703";
+          throw err;
+        }
+        return { rows: [] };
+      },
+    };
+    const body = buildDeliveryBody({ type: "assets", orgDid: "0xorg", payload: { eventId: "missing" } });
+    await expect(
+      enqueueWebhook("https://example.com/hook", body, "secret-one-1234", db),
+    ).rejects.toMatchObject({ code: "42703" });
+    await expect(processOutboxOnce(db, vi.fn(async () => true))).rejects.toMatchObject({
+      code: "42703",
+    });
+    expect(queries).toHaveLength(2);
+    expect(queries.some((sql) => /\b(?:CREATE|ALTER|DROP)\s+(?:TABLE|INDEX)\b/i.test(sql))).toBe(false);
   });
 
   it("prevents concurrent workers from claiming and delivering the same lease", async () => {

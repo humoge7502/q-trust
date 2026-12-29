@@ -321,37 +321,10 @@ const OUTBOX_LEASE_MS = 30_000;
 const OUTBOX_DELIVERY_TIMEOUT_MS = 20_000;
 const OUTBOX_WORKER_ID = `outbox:${process.pid}:${randomUUID()}`;
 
-const OUTBOX_DDL = `CREATE TABLE IF NOT EXISTS webhook_outbox (
-  id TEXT PRIMARY KEY,
-  url TEXT NOT NULL,
-  secret_enc TEXT NOT NULL DEFAULT '',
-  body TEXT NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'pending',
-  next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  last_error TEXT,
-  lease_owner TEXT,
-  lease_expires_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-ALTER TABLE webhook_outbox ADD COLUMN IF NOT EXISTS lease_owner TEXT;
-ALTER TABLE webhook_outbox ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ;
-CREATE INDEX IF NOT EXISTS idx_webhook_outbox_due ON webhook_outbox (status, next_attempt_at);
-CREATE INDEX IF NOT EXISTS idx_webhook_outbox_lease ON webhook_outbox (status, lease_expires_at);`;
-
-let outboxSchemaReady: Promise<void> | null = null;
-let outboxSchemaDb: OutboxDb | null = null;
-function ensureOutboxSchema(db: OutboxDb): Promise<void> {
-  if (outboxSchemaDb !== db) {
-    outboxSchemaDb = db;
-    outboxSchemaReady = null;
-  }
-  outboxSchemaReady ??= db.query(OUTBOX_DDL).then(() => undefined).catch((err) => {
-    outboxSchemaReady = null;
-    throw err;
-  });
-  return outboxSchemaReady;
-}
+// The outbox base table and its lease columns/indexes are owned by the
+// append-only schema migration (015_webhook_outbox_leases.sql). Runtime
+// connections are DML-only: a missing migration fails closed on the first
+// statement that needs the lease schema, and the service never self-heals DDL.
 
 type OutboxDeliverer = (url: string, body: string, secret?: string) => Promise<boolean>;
 
@@ -369,12 +342,15 @@ export async function enqueueWebhook(
   db: OutboxDb | null = pgPool as unknown as OutboxDb | null,
 ): Promise<boolean> {
   if (!db || !secret) return false;
-  await ensureOutboxSchema(db);
   const id = (JSON.parse(body) as { id?: unknown }).id;
   if (typeof id !== "string" || !id) return false;
   const secretEnc = secret ? encryptSecret(secret) : "";
+  // Reference the lease columns on insert as well as during processing. An
+  // unmigrated existing outbox table must reject the row instead of accepting
+  // work that no worker can claim.
   const res = await db.query(
-    `INSERT INTO webhook_outbox (id, url, secret_enc, body) VALUES ($1,$2,$3,$4)
+    `INSERT INTO webhook_outbox (id, url, secret_enc, body, lease_owner, lease_expires_at)
+     VALUES ($1,$2,$3,$4,NULL,NULL)
      ON CONFLICT (id) DO NOTHING`,
     [id, url, secretEnc, body],
   );
@@ -407,7 +383,6 @@ export async function processOutboxOnce(
   deliver: OutboxDeliverer = defaultDeliverer,
 ): Promise<number> {
   if (!db) return 0;
-  await ensureOutboxSchema(db);
   let delivered = 0;
   let deadLettered = false;
   // Claim ONE row per transaction/delivery, so each row gets a fresh lease
@@ -512,7 +487,6 @@ export async function listDeadLetters(
   limit = 100,
 ): Promise<DeadLetterSummary[]> {
   if (!db) return [];
-  await ensureOutboxSchema(db);
   const safeLimit = Math.min(500, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : 100));
   const { rows } = await db.query(
     `SELECT id, url, attempts, last_error, created_at FROM webhook_outbox

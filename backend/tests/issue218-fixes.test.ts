@@ -463,7 +463,9 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
     const rows = new Map<string, Row>();
     const db: OutboxDb = {
       async query(sql: string, params: unknown[] = []) {
-        if (sql.includes("CREATE TABLE")) return { rows: [] };
+        if (/\b(?:CREATE|ALTER)\s+(?:TABLE|INDEX)\b/i.test(sql)) {
+          throw new Error("runtime outbox DDL is forbidden");
+        }
         if (sql.includes("INSERT INTO webhook_outbox")) {
           const [id, url, secretEnc, body] = params as [string, string, string, string];
           if (rows.has(id)) return { rows: [], rowCount: 0 };
