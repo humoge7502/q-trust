@@ -142,11 +142,12 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     if (!isPublicHttpsUrl(url)) {
       return reply.status(400).send({ error: "URL must be public HTTPS (no localhost/private)" });
     }
-    // QT-24: unsigned deliveries are not acceptable in production — a
-    // receiver cannot authenticate origin without the HMAC secret.
-    // Unsigned deliveries are refused by the delivery guard in every
-    // environment, so reject an unusable subscription up front.
-    if (!secret || secret.length < 16) {
+    // QT-24 + QT-56: deliveries are HMAC-signed and unsigned delivery is
+    // refused at send time in every environment. A subscription without a
+    // usable secret could never receive anything, so reject it here in every
+    // environment with an actionable error instead of accepting a
+    // subscription that silently cannot work.
+    if (!secret || secret.trim().length < 16) {
       return reply.status(400).send({ error: "secret (>= 16 chars) is required", code: "secret_required" });
     }
     const eventList = events && events.length ? events : ["*"];
@@ -165,7 +166,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       await removeSubscriptionRecords(address, url);
       stored = JSON.stringify({
         url, address,
-        secret: encryptSecret(secret ?? "", () => app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED")),
+        secret: encryptSecret(secret, () => app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED")),
       });
       for (const event of eventList) {
         const key = event === "*" ? "subscribers:*" : `subscribers:${event}`;
@@ -302,7 +303,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
           if (eventAddress && typeof parsed.address === "string" && parsed.address.toLowerCase() !== eventAddress) continue;
           seen.add(`${parsed.address ?? ""}|${parsed.url}`);
           let secret: string | undefined;
-          try { secret = parsed.secret ? decryptSecret(parsed.secret) : undefined; } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret — delivering unsigned`); }
+          try { secret = parsed.secret ? decryptSecret(parsed.secret) : undefined; } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret — delivery refused`); }
           out.push({ url: parsed.url, secret });
         } catch { continue; }
       }

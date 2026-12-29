@@ -459,8 +459,11 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
       attempts: number;
       status: string;
       lease_owner: string | null;
+      // QT-56: claim only rows whose backoff has elapsed, like the real SQL.
+      next_attempt_at: number;
     }
     const rows = new Map<string, Row>();
+    let clock = 1_000_000;
     const db: OutboxDb = {
       async query(sql: string, params: unknown[] = []) {
         if (/\b(?:CREATE|ALTER)\s+(?:TABLE|INDEX)\b/i.test(sql)) {
@@ -477,11 +480,14 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
             attempts: 0,
             status: "pending",
             lease_owner: null,
+            next_attempt_at: clock - 1,
           });
           return { rows: [], rowCount: 1 };
         }
         if (sql.includes("WITH due AS")) {
-          const row = [...rows.values()].find((entry) => entry.status === "pending");
+          const row = [...rows.values()].find(
+            (entry) => entry.status === "pending" && entry.next_attempt_at <= clock,
+          );
           if (!row) return { rows: [] };
           row.status = "processing";
           row.lease_owner = String(params[0]);
@@ -517,6 +523,7 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
           if (!row || row.lease_owner !== String(params[3])) return { rows: [], rowCount: 0 };
           row.status = "pending";
           row.attempts += 1;
+          row.next_attempt_at = clock + Number(params[1]);
           row.lease_owner = null;
           return { rows: [], rowCount: 1 };
         }
@@ -535,7 +542,9 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
       return calls >= 3; // fail, fail, succeed
     };
     expect(await processOutboxOnce(db, deliver)).toBe(0);
+    clock += 60_000; // let the retry backoff elapse
     expect(await processOutboxOnce(db, deliver)).toBe(0);
+    clock += 60_000;
     expect(rows.get("0xtx:0")?.attempts).toBe(2);
     expect(await processOutboxOnce(db, deliver)).toBe(1);
     expect(rows.has("0xtx:0")).toBe(false);

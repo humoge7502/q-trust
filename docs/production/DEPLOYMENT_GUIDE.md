@@ -55,6 +55,21 @@ All 6 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.y
 For an existing database, apply `015_webhook_outbox_leases.sql` as the database owner before deploying
 the API. Runtime connections are DML-only and never create or alter the webhook outbox schema.
 
+### Existing Databases (Owner-Run Migration 015)
+The webhook outbox (`backend/src/services/webhook.ts`) is DML-only at runtime and never
+issues DDL. A database created before migration 015 must be migrated by the database
+owner before deploying this release — otherwise every outbox insert/claim fails closed
+(`column "lease_owner" ... does not exist`) and deliveries fall back to non-durable
+inline sends:
+
+```bash
+psql "$QTRUST_PG_URL" -v ON_ERROR_STOP=1 -f backend/src/db/migrations/015_webhook_outbox_leases.sql
+```
+
+The file is idempotent (`ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`) and
+preserves existing `webhook_outbox` rows. Do not grant the application role DDL
+privileges to work around a missing migration — runtime DDL stays disabled.
+
 ### Backup & Restore Verification Procedure
 ```bash
 # Logical backup (custom format, compressed)
