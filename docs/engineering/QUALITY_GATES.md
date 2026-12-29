@@ -59,7 +59,7 @@ Before merge, confirm:
 
 ## 6. Deployment and operations gates
 
-- Provision `QTRUST_TENANT_KEY_PEPPER` and `QTRUST_SCAN_TARGET_PEPPER` (>=16 chars) outside explicit local dev; on initial rollout use previous effective value for label/key continuity and support `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` for tenant rotation.
+- Provision `QTRUST_TENANT_KEY_PEPPER` and `QTRUST_SCAN_TARGET_PEPPER` (>=16 chars) outside explicit local dev; on initial rollout use the previous effective value for label/key continuity. Current tenant key lookup accepts only the current pepper (falling back to the JWT secret when unset), so do not silently replace it: rotate only through a verified dual-read-and-rehash migration or require affected tenants to reissue keys. Scan target labels are one-way HMACs and cannot be rehashed; changing the scan pepper requires an explicit label-segmentation/migration plan.
 - Keep production secrets in a secret manager; never commit `.env`.
 - For schema/data changes: backup, migration/rehearsal, rollback plan and owner approval; verify indexer readiness/failover and Redis/PG outage behavior.
 - Monitor drop/error telemetry (security-event drops, outbox dead letters, indexer fallback, RPC chain verification failures) and alert before relying on durable sinks.
