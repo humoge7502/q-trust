@@ -152,6 +152,20 @@ export interface BillingWebhookInboxRecord {
   processedAt: string;
 }
 
+/** Exact in-memory transition that must be reverted if its event is not durable. */
+export interface BillingTransitionRollback {
+  orgId: string;
+  previousSubscription: SubscriptionRecord | null;
+  previousOrgPlan: PlanTier | null;
+  auditEntryId: string | null;
+}
+
+interface PendingBillingWebhookEntry {
+  record: BillingWebhookInboxRecord;
+  queuedAtMs: number;
+  transition: BillingTransitionRollback | null;
+}
+
 export interface UsageRecord {
   id: string;
   orgId: string;
@@ -214,6 +228,8 @@ export class BillingWebhookDuplicateError extends Error {
 }
 
 export const MAX_PENDING_BILLING_WEBHOOKS = 256;
+/** Uncommitted inbox entries and their in-memory transitions expire after 5 minutes. */
+export const PENDING_BILLING_WEBHOOK_TTL_MS = 5 * 60 * 1000;
 
 export class BillingWebhookCapacityError extends Error {
   readonly code = "BILLING_WEBHOOK_CAPACITY";
@@ -394,7 +410,7 @@ export function mergeTenantSnapshots(
   local: TenantStoreSnapshot,
   remote: TenantStoreSnapshot,
 ): TenantStoreSnapshot {
-  return {
+  const merged = {
     version: 1,
     orgs: mergeKeyedArray("orgs", (v) => v.id, base.orgs, local.orgs, remote.orgs),
     users: mergeKeyedArray("users", (v) => v.id, base.users, local.users, remote.users),
@@ -447,7 +463,33 @@ export function mergeTenantSnapshots(
       local.securityEvents,
       remote.securityEvents,
     ),
+  } as TenantStoreSnapshot & {
+    /** QT-99 / #376 adds per-org checkout intents; merge them when present. */
+    billingCheckoutIntentsByOrg?: Record<string, unknown>;
   };
+  const ext = (snapshot: TenantStoreSnapshot) =>
+    snapshot as TenantStoreSnapshot & {
+      billingCheckoutIntentsByOrg?: Record<string, unknown>;
+    };
+  const baseIntents = ext(base).billingCheckoutIntentsByOrg;
+  const localIntents = ext(local).billingCheckoutIntentsByOrg;
+  const remoteIntents = ext(remote).billingCheckoutIntentsByOrg;
+  if (
+    baseIntents !== undefined ||
+    localIntents !== undefined ||
+    remoteIntents !== undefined
+  ) {
+    const intents = mergeKeyedRecord(
+      "billingCheckoutIntentsByOrg",
+      baseIntents,
+      localIntents,
+      remoteIntents,
+    );
+    if (Object.keys(intents).length > 0) {
+      merged.billingCheckoutIntentsByOrg = intents;
+    }
+  }
+  return merged;
 }
 
 export class TenantStore {
@@ -463,7 +505,7 @@ export class TenantStore {
   private usageRecords: UsageRecord[] = [];
   private refreshTokens = new Map<string, RefreshTokenRecord>();
   private processedBillingWebhookEvents = new Map<string, BillingWebhookInboxRecord>();
-  private pendingBillingWebhookEvents = new Map<string, BillingWebhookInboxRecord>();
+  private pendingBillingWebhookEvents = new Map<string, PendingBillingWebhookEntry>();
   private securityEvents: Array<{
     id: string;
     orgId: string;
@@ -647,15 +689,18 @@ export class TenantStore {
   async flush(): Promise<void> {
     const pool = this.persistencePool();
     if (!pool) {
+      this.pruneExpiredPendingBillingWebhookEvents();
       this.commitPendingBillingWebhookEvents();
       return;
     }
+    this.pruneExpiredPendingBillingWebhookEvents();
     if (this.flushInFlight) {
       try {
         await this.flushInFlight;
       } catch {
         // fall through and retry with current state
       }
+      this.pruneExpiredPendingBillingWebhookEvents();
     }
     const state = this.exportState();
     const json = JSON.stringify(state);
@@ -666,8 +711,10 @@ export class TenantStore {
     const pendingBatch = new Map(this.pendingBillingWebhookEvents);
     if (!stateChanged && pendingBatch.size === 0) return;
     this.flushInFlight = (async () => {
-      const client = await pool.connect();
+      let client: TenantPersistenceClient | null = null;
+      let committed = false;
       try {
+        client = await pool.connect();
         await client.query("BEGIN");
         await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
           TENANT_SNAPSHOT_LOCK_KEY,
@@ -687,7 +734,8 @@ export class TenantStore {
         }
         if (pendingBatch.size > 0) {
           const conflicts: string[] = [];
-          for (const event of pendingBatch.values()) {
+          for (const entry of pendingBatch.values()) {
+            const event = entry.record;
             const inserted = await client.query(
               "INSERT INTO billing_webhook_events " +
                 "(event_key, provider, event_type, org_id, processed_at) " +
@@ -704,7 +752,6 @@ export class TenantStore {
             if (!inserted.rowCount) conflicts.push(event.eventKey);
           }
           if (conflicts.length > 0) {
-            for (const key of conflicts) this.pendingBillingWebhookEvents.delete(key);
             throw new BillingWebhookDuplicateError(conflicts);
           }
           await client.query(
@@ -737,26 +784,36 @@ export class TenantStore {
           );
         }
         await client.query("COMMIT");
+        committed = true;
         if (stateChanged) {
           this.persistedVersion = snapshotVersion;
           this.lastPersistedJson = json;
         }
         this.committedSnapshot = cloneValue(state);
-        for (const event of pendingBatch.values()) {
-          if (this.pendingBillingWebhookEvents.get(event.eventKey) === event) {
+        for (const entry of pendingBatch.values()) {
+          const event = entry.record;
+          if (this.pendingBillingWebhookEvents.get(event.eventKey) === entry) {
             this.pendingBillingWebhookEvents.delete(event.eventKey);
           }
           this.rememberProcessedBillingWebhookEvent(event);
         }
       } catch (err) {
-        try {
-          await client.query("ROLLBACK");
-        } catch {
-          // connection may already be gone; surface the original error
+        if (client) {
+          try {
+            await client.query("ROLLBACK");
+          } catch {
+            // connection may already be gone; surface the original error
+          }
+        }
+        if (!committed) {
+          // A failed or ambiguous commit must not leave an unacknowledged
+          // transition in memory or a pending inbox entry that a later flush
+          // could persist without its event. The provider retries the event.
+          this.rollbackPendingBillingWebhookBatch(pendingBatch);
         }
         throw err;
       } finally {
-        client.release();
+        client?.release();
       }
     })();
     try {
@@ -1240,14 +1297,21 @@ export class TenantStore {
 
   /** QT-100: an event whose transition is in memory but not yet committed. */
   getPendingBillingWebhookEvent(eventKey: string): BillingWebhookInboxRecord | null {
-    return this.pendingBillingWebhookEvents.get(eventKey) ?? null;
+    this.pruneExpiredPendingBillingWebhookEvents();
+    return this.pendingBillingWebhookEvents.get(eventKey)?.record ?? null;
   }
 
   isBillingWebhookProcessedInCache(eventKey: string): boolean {
     return this.processedBillingWebhookEvents.has(eventKey);
   }
 
+  pendingBillingWebhookCount(): number {
+    this.pruneExpiredPendingBillingWebhookEvents();
+    return this.pendingBillingWebhookEvents.size;
+  }
+
   hasPendingBillingWebhookCapacity(eventKey: string): boolean {
+    this.pruneExpiredPendingBillingWebhookEvents();
     return (
       this.pendingBillingWebhookEvents.has(eventKey) ||
       this.pendingBillingWebhookEvents.size < MAX_PENDING_BILLING_WEBHOOKS
@@ -1255,7 +1319,26 @@ export class TenantStore {
   }
 
   discardPendingBillingWebhookEvent(eventKey: string): void {
+    // Removes only the inbox entry. Callers that queued a transition must
+    // roll it back (see billingPersistenceFailure) or let flush do so.
     this.pendingBillingWebhookEvents.delete(eventKey);
+  }
+
+  /**
+   * QT-100: fail closed when PostgreSQL is configured but the durable inbox
+   * schema has not been applied. No billing DDL is created at runtime.
+   */
+  async assertBillingWebhookInboxSchema(): Promise<void> {
+    const pool = this.persistencePool();
+    if (!pool) throw new Error("Durable billing persistence is unavailable");
+    const res = await pool.query(
+      "SELECT to_regclass('public.billing_webhook_events') AS reg",
+    );
+    if (!res.rowCount || !res.rows[0]?.reg) {
+      throw new Error(
+        "billing_webhook_events is missing; apply migration 011_billing_webhook_inbox.sql",
+      );
+    }
   }
 
   /**
@@ -1296,16 +1379,29 @@ export class TenantStore {
     return record;
   }
 
-  /** QT-100: record a transition that must commit atomically on next flush. */
-  queueBillingWebhookEvent(record: BillingWebhookInboxRecord): void {
+  /**
+   * QT-100: record a transition that must commit atomically on next flush.
+   * Pending work is bounded by entry count and TTL; expiry rolls back the
+   * associated transition so it cannot be persisted without its inbox row.
+   */
+  queueBillingWebhookEvent(
+    record: BillingWebhookInboxRecord,
+    transition: BillingTransitionRollback | null = null,
+  ): void {
+    this.pruneExpiredPendingBillingWebhookEvents();
     if (this.processedBillingWebhookEvents.has(record.eventKey)) return;
+    if (this.pendingBillingWebhookEvents.has(record.eventKey)) return;
     if (
       !this.pendingBillingWebhookEvents.has(record.eventKey) &&
       this.pendingBillingWebhookEvents.size >= MAX_PENDING_BILLING_WEBHOOKS
     ) {
       throw new BillingWebhookCapacityError();
     }
-    this.pendingBillingWebhookEvents.set(record.eventKey, record);
+    this.pendingBillingWebhookEvents.set(record.eventKey, {
+      record,
+      queuedAtMs: Date.now(),
+      transition,
+    });
   }
 
   /**
@@ -1313,12 +1409,7 @@ export class TenantStore {
    * failure, preserving unrelated local tenant mutations. Removing a
    * non-terminal audit entry re-links the remaining hash chain.
    */
-  rollbackBillingTransition(params: {
-    orgId: string;
-    previousSubscription: SubscriptionRecord | null;
-    previousOrgPlan: PlanTier | null;
-    auditEntryId: string | null;
-  }): void {
+  rollbackBillingTransition(params: BillingTransitionRollback): void {
     if (params.previousSubscription) {
       this.subscriptionsByOrg.set(params.orgId, cloneValue(params.previousSubscription));
     } else {
@@ -1338,7 +1429,46 @@ export class TenantStore {
           entry.entryHash = hashAuditEntry({ ...entry, prevHash });
           prevHash = entry.entryHash;
         }
+        if (logs.length === 0) {
+          this.auditLogsByOrg.delete(params.orgId);
+        }
       }
+    }
+  }
+
+  /**
+   * QT-100: expire uncommitted pending work after PENDING_BILLING_WEBHOOK_TTL_MS.
+   * Entries are rolled back newest-first; if an older entry for an organisation
+   * expires, newer pending transitions for that same organisation are rolled
+   * back too because they were applied on top of it. Providers retry them.
+   */
+  pruneExpiredPendingBillingWebhookEvents(nowMs: number = Date.now()): void {
+    if (this.pendingBillingWebhookEvents.size === 0) return;
+    const expiredOrgs = new Set<string>();
+    const remove: Array<[string, PendingBillingWebhookEntry]> = [];
+    for (const [key, entry] of this.pendingBillingWebhookEvents) {
+      const orgKey = entry.transition?.orgId ?? entry.record.orgId ?? `event:${key}`;
+      if (nowMs - entry.queuedAtMs >= PENDING_BILLING_WEBHOOK_TTL_MS) {
+        expiredOrgs.add(orgKey);
+        remove.push([key, entry]);
+      } else if (expiredOrgs.has(orgKey)) {
+        remove.push([key, entry]);
+      }
+    }
+    for (const [key, entry] of remove.reverse()) {
+      if (this.pendingBillingWebhookEvents.get(key) !== entry) continue;
+      if (entry.transition) this.rollbackBillingTransition(entry.transition);
+      this.pendingBillingWebhookEvents.delete(key);
+    }
+  }
+
+  private rollbackPendingBillingWebhookBatch(
+    batch: Map<string, PendingBillingWebhookEntry>,
+  ): void {
+    for (const [key, entry] of Array.from(batch.entries()).reverse()) {
+      if (this.pendingBillingWebhookEvents.get(key) !== entry) continue;
+      if (entry.transition) this.rollbackBillingTransition(entry.transition);
+      this.pendingBillingWebhookEvents.delete(key);
     }
   }
 
@@ -1351,6 +1481,7 @@ export class TenantStore {
   async recoverFromPersistenceConflict(): Promise<void> {
     const persistence = this.persistencePool();
     if (!persistence) throw new Error("Durable tenant persistence is unavailable");
+    this.pruneExpiredPendingBillingWebhookEvents();
     const base = this.committedSnapshot;
     if (!base) throw new TenantRecoveryConflictError("committed snapshot");
     const result = await persistence.query(
@@ -1363,8 +1494,15 @@ export class TenantStore {
       throw new TenantRecoveryConflictError("persisted snapshot missing");
     }
     const remoteVersion = Number(result.rows[0].version ?? 0);
+    const pending = new Map(this.pendingBillingWebhookEvents);
+    const processed = new Map(this.processedBillingWebhookEvents);
     const merged = mergeTenantSnapshots(base, this.exportState(), remote);
     this.importState(merged);
+    // importState resets in-memory caches. Pending billing work and the
+    // processed cache are not part of the snapshot, so preserve them across
+    // version-conflict recovery instead of discarding unrelated events.
+    this.pendingBillingWebhookEvents = pending;
+    this.processedBillingWebhookEvents = processed;
     this.persistedVersion = Number.isFinite(remoteVersion) ? remoteVersion : 0;
     this.lastPersistedJson = JSON.stringify(remote);
     this.committedSnapshot = cloneValue(remote);
@@ -1386,8 +1524,8 @@ export class TenantStore {
   }
 
   private commitPendingBillingWebhookEvents(): void {
-    for (const event of this.pendingBillingWebhookEvents.values()) {
-      this.rememberProcessedBillingWebhookEvent(event);
+    for (const entry of this.pendingBillingWebhookEvents.values()) {
+      this.rememberProcessedBillingWebhookEvent(entry.record);
     }
     this.pendingBillingWebhookEvents.clear();
   }

@@ -143,6 +143,41 @@ async function billingPersistenceFailure(
 }
 
 /**
+ * QT-100: a production webhook may not be processed or acknowledged unless the
+ * durable inbox store exists. When persistence is enabled (all environments),
+ * verify the schema; in production a missing durable store is always fatal.
+ */
+async function ensureBillingWebhookDurableStore(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<boolean> {
+  if (!tenantStore.persistenceEnabled()) {
+    if (process.env.NODE_ENV === "production") {
+      reply.code(503).send({
+        error: "Billing webhook durable persistence is not configured",
+        code: "billing_webhook_durability_unavailable",
+      });
+      return false;
+    }
+    return true;
+  }
+  try {
+    await tenantStore.assertBillingWebhookInboxSchema();
+    return true;
+  } catch (err) {
+    request.log.error(
+      { err },
+      "Billing webhook durable inbox schema is unavailable",
+    );
+    reply.code(503).send({
+      error: "Billing webhook durable persistence schema is unavailable",
+      code: "billing_webhook_durability_unavailable",
+    });
+    return false;
+  }
+}
+
+/**
  * QT-100: reject a webhook before applying any transition unless its durable
  * inbox status is known. A database lookup failure is a retryable 503.
  */
@@ -202,14 +237,18 @@ function queueBillingWebhookEvent(
   provider: BillingWebhookProvider,
   eventType: string,
   orgId: string | null,
+  transition: BillingTransitionSnapshot | null,
 ): void {
-  tenantStore.queueBillingWebhookEvent({
-    eventKey,
-    provider,
-    eventType: eventType.slice(0, 128),
-    orgId,
-    processedAt: new Date().toISOString(),
-  });
+  tenantStore.queueBillingWebhookEvent(
+    {
+      eventKey,
+      provider,
+      eventType: eventType.slice(0, 128),
+      orgId,
+      processedAt: new Date().toISOString(),
+    },
+    transition,
+  );
 }
 
 const billingWebhookChains = new Map<string, Promise<void>>();
@@ -420,12 +459,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
           typeof event.id === "string" && event.id.length > 0
             ? `stripe:${event.id}`
             : `stripe-sig:${stripeSig}`;
-        if (process.env.NODE_ENV === "production" && !tenantStore.persistenceEnabled()) {
-          return reply.code(503).send({
-            error: "Billing webhook durable persistence is not configured",
-            code: "billing_webhook_durability_unavailable",
-          });
-        }
+        if (!(await ensureBillingWebhookDurableStore(request, reply))) return reply;
         return await serializeBillingWebhook(BILLING_WEBHOOK_SERIALIZATION_KEY, async () => {
           const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
           if (alreadyHandled) return reply;
@@ -444,9 +478,37 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
               if (transitionRef.current) transitionRef.current.auditEntryId = auditEntryId;
             },
           };
-          const result = processStripeBillingEvent(event, hooks);
+          let result: ReturnType<typeof processStripeBillingEvent>;
+          try {
+            result = processStripeBillingEvent(event, hooks);
+          } catch (err) {
+            if (transitionRef.current) {
+              tenantStore.rollbackBillingTransition(transitionRef.current);
+            }
+            throw err;
+          }
           if (!result.handled) {
-            queueBillingWebhookEvent(replayKey, "stripe", event.type ?? "unknown", result.orgId);
+            try {
+              queueBillingWebhookEvent(
+                replayKey,
+                "stripe",
+                event.type ?? "unknown",
+                result.orgId,
+                transitionRef.current,
+              );
+            } catch (err) {
+              if (transitionRef.current) {
+                tenantStore.rollbackBillingTransition(transitionRef.current);
+              }
+              request.log.error(
+                { err, eventKey: replayKey },
+                "Billing webhook could not be queued",
+              );
+              return reply.code(503).send({
+                error: "Billing webhook queue is full; provider must retry",
+                code: "billing_webhook_busy",
+              });
+            }
             try {
               await tenantStore.flush();
             } catch (err) {
@@ -464,7 +526,27 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
           if (!result.subscription) {
             return reply.code(404).send({ error: "Organization subscription not found" });
           }
-          queueBillingWebhookEvent(replayKey, "stripe", event.type ?? "unknown", result.orgId);
+          try {
+            queueBillingWebhookEvent(
+              replayKey,
+              "stripe",
+              event.type ?? "unknown",
+              result.orgId,
+              transitionRef.current,
+            );
+          } catch (err) {
+            if (transitionRef.current) {
+              tenantStore.rollbackBillingTransition(transitionRef.current);
+            }
+            request.log.error(
+              { err, eventKey: replayKey },
+              "Billing webhook could not be queued",
+            );
+            return reply.code(503).send({
+              error: "Billing webhook queue is full; provider must retry",
+              code: "billing_webhook_busy",
+            });
+          }
           try {
             await tenantStore.flush();
           } catch (err) {
@@ -526,12 +608,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         typeof eventId === "string" && eventId.trim() !== ""
           ? `id:${eventId.trim()}`
           : `sig:${signatureKey}`;
-      if (process.env.NODE_ENV === "production" && !tenantStore.persistenceEnabled()) {
-        return reply.code(503).send({
-          error: "Billing webhook durable persistence is not configured",
-          code: "billing_webhook_durability_unavailable",
-        });
-      }
+      if (!(await ensureBillingWebhookDurableStore(request, reply))) return reply;
       return await serializeBillingWebhook(BILLING_WEBHOOK_SERIALIZATION_KEY, async () => {
         const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
         if (alreadyHandled) return reply;
@@ -550,14 +627,42 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
             if (transitionRef.current) transitionRef.current.auditEntryId = auditEntryId;
           },
         };
-        const updated = processBillingWebhookEvent(
-          internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
-          hooks,
-        );
+        let updated: ReturnType<typeof processBillingWebhookEvent>;
+        try {
+          updated = processBillingWebhookEvent(
+            internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
+            hooks,
+          );
+        } catch (err) {
+          if (transitionRef.current) {
+            tenantStore.rollbackBillingTransition(transitionRef.current);
+          }
+          throw err;
+        }
         if (!updated) {
           return reply.code(404).send({ error: "Organization subscription not found" });
         }
-        queueBillingWebhookEvent(replayKey, "internal", internalEvent.type, updated.orgId);
+        try {
+          queueBillingWebhookEvent(
+            replayKey,
+            "internal",
+            internalEvent.type,
+            updated.orgId,
+            transitionRef.current,
+          );
+        } catch (err) {
+          if (transitionRef.current) {
+            tenantStore.rollbackBillingTransition(transitionRef.current);
+          }
+          request.log.error(
+            { err, eventKey: replayKey },
+            "Billing webhook could not be queued",
+          );
+          return reply.code(503).send({
+            error: "Billing webhook queue is full; provider must retry",
+            code: "billing_webhook_busy",
+          });
+        }
         try {
           await tenantStore.flush();
         } catch (err) {

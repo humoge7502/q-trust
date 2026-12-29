@@ -100,7 +100,13 @@ Unrun checks are marked BLOCKED / NOT RUN.
   with subscription state before commit, retried once after a 503, duplicate
   inbox rows do not reapply transitions, lost COMMIT acknowledgement is
   recognized from PostgreSQL, and normalized RLS subscription rows stay in the
-  same transaction. Real PostgreSQL cases are gated by `QTRUST_TEST_PG_URL`.
+  same transaction. Pending work is bounded by entry count and a TTL, expired
+  transitions are rolled back, multiple distinct events commit/rollback
+  atomically, and version-conflict recovery merges unrelated tenant writes
+  while preserving pending events and the processed cache. Missing durable
+  configuration or schema fails closed in production. Real PostgreSQL
+  multi-event, multi-replica failure/recovery and missing-schema cases are
+  gated by `QTRUST_TEST_PG_URL`.
 - **`backend/tests/tenant-normalized-store.test.ts`** (F-06) — normalized
   mirror no-ops without schema; writes run after per-org RLS `set_config` GUC
   with stale-row cleanup; hydrate maps all normalized tables back into a

@@ -37,7 +37,7 @@ describe("QT-100 durable billing webhook inbox (routes)", () => {
     return res.json().organization as { id: string };
   }
 
-  function signedInternalEvent(orgId: string) {
+  function signedInternalEvent(orgId: string, eventId = `evt_qt100_${orgId}`) {
     const raw = JSON.stringify({
       type: "subscription.updated",
       orgId,
@@ -48,7 +48,7 @@ describe("QT-100 durable billing webhook inbox (routes)", () => {
       headers: {
         "content-type": "application/json",
         "x-qtrust-billing-signature": `sha256=${signBillingWebhookPayload(raw)}`,
-        "x-qtrust-billing-event-id": `evt_qt100_${orgId}`,
+        "x-qtrust-billing-event-id": eventId,
       },
     };
   }
@@ -121,6 +121,66 @@ describe("QT-100 durable billing webhook inbox (routes)", () => {
       expect(tenantStore.getAuditLogs(org.id, 500).totalEntries).toBe(auditBefore);
     } finally {
       process.env.NODE_ENV = previous;
+    }
+  });
+
+  it("fails closed before acknowledging or processing when the durable inbox schema is missing", async () => {
+    const processedOrg = await onboard("qt100-missing-schema-processed@example.com");
+    const processedEvent = signedInternalEvent(processedOrg.id);
+    const first = await server.inject({
+      method: "POST",
+      url: "/v1/billing/webhook",
+      headers: processedEvent.headers,
+      payload: processedEvent.raw,
+    });
+    expect(first.statusCode).toBe(200);
+    expect(
+      tenantStore.isBillingWebhookProcessedInCache(`id:evt_qt100_${processedOrg.id}`),
+    ).toBe(
+      true,
+    );
+    const processedAudit = tenantStore.getAuditLogs(processedOrg.id, 500).totalEntries;
+
+    const freshOrg = await onboard("qt100-missing-schema-fresh@example.com");
+    const freshEvent = signedInternalEvent(freshOrg.id);
+    const freshAudit = tenantStore.getAuditLogs(freshOrg.id, 500).totalEntries;
+
+    const persistenceSpy = vi
+      .spyOn(tenantStore, "persistenceEnabled")
+      .mockReturnValue(true);
+    const schemaSpy = vi
+      .spyOn(tenantStore, "assertBillingWebhookInboxSchema")
+      .mockRejectedValue(
+        new Error(
+          "billing_webhook_events is missing; apply migration 011_billing_webhook_inbox.sql",
+        ),
+      );
+    try {
+      const duplicate = await server.inject({
+        method: "POST",
+        url: "/v1/billing/webhook",
+        headers: processedEvent.headers,
+        payload: processedEvent.raw,
+      });
+      expect(duplicate.statusCode).toBe(503);
+      expect(duplicate.json().code).toBe("billing_webhook_durability_unavailable");
+      expect(duplicate.json().duplicate).toBeUndefined();
+      expect(tenantStore.getSubscription(processedOrg.id)?.planTier).toBe("pro");
+      expect(tenantStore.getAuditLogs(processedOrg.id, 500).totalEntries).toBe(processedAudit);
+
+      const fresh = await server.inject({
+        method: "POST",
+        url: "/v1/billing/webhook",
+        headers: freshEvent.headers,
+        payload: freshEvent.raw,
+      });
+      expect(fresh.statusCode).toBe(503);
+      expect(fresh.json().code).toBe("billing_webhook_durability_unavailable");
+      expect(tenantStore.getSubscription(freshOrg.id)?.planTier).toBe("free");
+      expect(tenantStore.getAuditLogs(freshOrg.id, 500).totalEntries).toBe(freshAudit);
+    } finally {
+      schemaSpy.mockRestore();
+      persistenceSpy.mockRestore();
     }
   });
 

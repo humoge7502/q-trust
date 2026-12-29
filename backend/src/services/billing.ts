@@ -2,6 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   currentPeriodKey,
   tenantStore,
+  type BillingTransitionRollback,
   type PlanTier,
   type SubscriptionRecord,
   type SubscriptionStatus,
@@ -18,12 +19,7 @@ import {
   warnProcessLocalFallback,
 } from "./shared-redis.js";
 
-export interface BillingTransitionSnapshot {
-  orgId: string;
-  previousSubscription: SubscriptionRecord | null;
-  previousOrgPlan: PlanTier | null;
-  auditEntryId: string | null;
-}
+export type BillingTransitionSnapshot = BillingTransitionRollback;
 
 export interface BillingTransitionHooks {
   onTransition?: (snapshot: BillingTransitionSnapshot) => void;

@@ -1,7 +1,8 @@
--- Migration 006: Durable billing webhook inbox.
+-- Migration 011: Durable billing webhook inbox.
 -- QT-100: the event key is inserted in the same transaction that persists the
 -- subscription transition, so a processed event is acknowledged only after
 -- both records commit and provider retries can be answered idempotently.
+-- Applied by the QT-85 migration runner (#377); not mounted into initdb.
 
 BEGIN;
 
