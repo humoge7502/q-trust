@@ -195,6 +195,50 @@ describe("POST /v1/certify/verify", () => {
     expect(bad.json().code).toBe("invalid_trust_anchor");
     expect(tooLong.statusCode).toBe(400);
   });
+
+  it("forwards allow_any_issuer only when true and rejects non-boolean opt-ins", async () => {
+    vi.mocked(verifyCertificationBundle).mockResolvedValue({ valid: true } as never);
+    const app = await buildApp();
+
+    const optedIn = await app.inject({
+      method: "POST",
+      url: "/v1/certify/verify",
+      payload: {
+        bundle: { schema: "qtrust.certification.v1" },
+        allow_any_issuer: true,
+      },
+    });
+    expect(optedIn.statusCode).toBe(200);
+    expect(verifyCertificationBundle).toHaveBeenLastCalledWith(expect.anything(), {
+      check_chain: false,
+      allow_any_issuer: true,
+    });
+
+    const explicitFalse = await app.inject({
+      method: "POST",
+      url: "/v1/certify/verify",
+      payload: {
+        bundle: { schema: "qtrust.certification.v1" },
+        allow_any_issuer: false,
+      },
+    });
+    expect(explicitFalse.statusCode).toBe(200);
+    expect(verifyCertificationBundle).toHaveBeenLastCalledWith(expect.anything(), {
+      check_chain: false,
+    });
+
+    const bad = await app.inject({
+      method: "POST",
+      url: "/v1/certify/verify",
+      payload: {
+        bundle: { schema: "qtrust.certification.v1" },
+        allow_any_issuer: "yes",
+      },
+    });
+    await app.close();
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().code).toBe("invalid_trust_anchor");
+  });
 });
 
 describe("GET /v1/certify/policies", () => {
