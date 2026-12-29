@@ -97,6 +97,19 @@ node backend/dist/db/migrate.js
 runner works without the source tree. Serverless deployments must run the migration command as a
 deploy step before starting the new API revision.
 
+```bash
+# Development/source checkout
+npm --prefix backend run migrate
+
+# Built production artifact / runtime image
+npm --prefix backend run migrate:prod
+node backend/dist/db/migrate.js
+```
+
+`backend` `npm run build` copies `schema.sql` and `migrations/` into `dist/db/`, so the compiled
+runner works without the source tree. Serverless deployments must run the migration command as a
+deploy step before starting the new API revision.
+
 ### Backup & Restore Verification Procedure
 ```bash
 # Logical backup (custom format, compressed)

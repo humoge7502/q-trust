@@ -1,0 +1,310 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  listMigrationFiles,
+  runMigrations,
+  type MigrationClient,
+  type MigrationPool,
+  type MigrationQueryResult,
+} from "../src/db/migrate.js";
+
+const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
+const DB_DIR = fileURLToPath(new URL("../src/db/", import.meta.url));
+const EXPECTED = [
+  "000_baseline",
+  "001_dependency_scans",
+  "002_enterprise_saas",
+  "003_enterprise_auth",
+  "004_enterprise_roles_expansion",
+];
+const LEGACY_MIGRATION_FILES = [
+  "001_dependency_scans.sql",
+  "002_enterprise_saas.sql",
+  "003_enterprise_auth.sql",
+  "004_enterprise_roles_expansion.sql",
+];
+
+class FakeMigrationClient implements MigrationClient {
+  readonly queries: Array<{ sql: string; values: unknown[] }> = [];
+  readonly versions = new Map<string, string>();
+
+  async query(sql: string, values: unknown[] = []): Promise<MigrationQueryResult> {
+    this.queries.push({ sql, values });
+    if (/SELECT current_schema\(\)/.test(sql)) {
+      return {
+        rows: [{ schema: "fake_schema", search_path: "fake_schema" }],
+        rowCount: 1,
+      };
+    }
+    if (/SELECT COUNT\(\*\)::int AS n FROM pg_class/.test(sql)) {
+      return { rows: [{ n: 0 }], rowCount: 1 };
+    }
+    if (/FROM schema_migrations/.test(sql)) {
+      return {
+        rows: [...this.versions.entries()].map(([version, checksum]) => ({ version, checksum })),
+        rowCount: this.versions.size,
+      };
+    }
+    if (/INSERT INTO schema_migrations/.test(sql)) {
+      this.versions.set(String(values[0]), String(values[1]));
+      return { rows: [], rowCount: 1 };
+    }
+    return { rows: [], rowCount: null };
+  }
+
+  release(): void {
+    // no-op fake
+  }
+}
+
+class FakeMigrationPool implements MigrationPool {
+  constructor(readonly client: FakeMigrationClient) {}
+  async connect(): Promise<MigrationClient> {
+    return this.client;
+  }
+}
+
+describe("QT-85 versioned migration runner", () => {
+  it("applies ordered migrations once under an advisory lock and skips applied versions", async () => {
+    expect((await listMigrationFiles()).map((entry) => entry.version)).toEqual(EXPECTED);
+    const client = new FakeMigrationClient();
+    const pool = new FakeMigrationPool(client);
+
+    const first = await runMigrations(pool);
+    expect(first).toEqual({ applied: EXPECTED, skipped: [], adopted: [] });
+    expect(client.versions.size).toBe(EXPECTED.length);
+    expect(client.queries.some((q) => q.sql.includes("pg_advisory_lock"))).toBe(true);
+    expect(client.queries.some((q) => q.sql.includes("pg_advisory_unlock"))).toBe(true);
+
+    const enterpriseInsert = client.queries.find((q) =>
+      q.sql.includes("CREATE TABLE IF NOT EXISTS organizations"),
+    );
+    expect(enterpriseInsert).toBeDefined();
+    expect(enterpriseInsert!.sql).not.toMatch(/^[ \t]*(?:BEGIN|COMMIT)[ \t]*;/m);
+
+    const second = await runMigrations(pool);
+    expect(second).toEqual({ applied: [], skipped: EXPECTED, adopted: [] });
+    expect(client.versions.size).toBe(EXPECTED.length);
+  });
+
+  it("refuses a previously applied migration whose file checksum changed", async () => {
+    const client = new FakeMigrationClient();
+    const pool = new FakeMigrationPool(client);
+    await runMigrations(pool);
+    client.versions.set("001_dependency_scans", "not-the-original-checksum");
+    await expect(runMigrations(pool)).rejects.toThrow(/checksum mismatch/i);
+  });
+});
+
+describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
+  it("migrates fresh and pre-existing schemas and records checksums idempotently", async () => {
+    const pg = await import("pg");
+    const stamp = `${process.pid}_${Date.now()}`;
+    const freshSchema = `qt85_fresh_${stamp}`;
+    const existingSchema = `qt85_existing_${stamp}`;
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await bootstrap.query(`CREATE SCHEMA ${freshSchema}`);
+    await bootstrap.query(`CREATE SCHEMA ${existingSchema}`);
+    const freshPool = new pg.default.Pool({
+      connectionString: PG_TEST_URL,
+      options: `-c search_path=${freshSchema}`,
+    });
+    const existingPool = new pg.default.Pool({
+      connectionString: PG_TEST_URL,
+      options: `-c search_path=${existingSchema}`,
+    });
+    try {
+      const fresh = await runMigrations(freshPool);
+      expect(fresh).toEqual({ applied: EXPECTED, skipped: [], adopted: [] });
+      const again = await runMigrations(freshPool);
+      expect(again).toEqual({ applied: [], skipped: EXPECTED, adopted: [] });
+      const count = await freshPool.query("SELECT COUNT(*)::int AS n FROM schema_migrations");
+      expect(count.rows[0].n).toBe(EXPECTED.length);
+      const orgTable = await freshPool.query("SELECT to_regclass('organizations') AS reg");
+      expect(orgTable.rows[0].reg).toBeTruthy();
+
+      await freshPool.query(
+        "UPDATE schema_migrations SET checksum = 'bad-checksum' WHERE version = '001_dependency_scans'",
+      );
+      await expect(runMigrations(freshPool)).rejects.toThrow(/checksum mismatch/i);
+
+      // Simulate an existing deployment initialized by docker-entrypoint-initdb.d:
+      // schema + migrations were applied without a schema_migrations table.
+      const schemaSql = readFileSync(path.join(DB_DIR, "schema.sql"), "utf8");
+      await existingPool.query(schemaSql);
+      for (const name of LEGACY_MIGRATION_FILES) {
+        await existingPool.query(readFileSync(path.join(DB_DIR, "migrations", name), "utf8"));
+      }
+      await existingPool.query(
+        "INSERT INTO organizations (id, slug, name, plan_tier, status) " +
+          "VALUES ('legacy-org', 'legacy', 'Legacy', 'free', 'active')",
+      );
+      const adopted = await runMigrations(existingPool);
+      expect(adopted).toEqual({ applied: [], skipped: [], adopted: EXPECTED });
+      const preserved = await existingPool.query(
+        "SELECT name FROM organizations WHERE id = 'legacy-org'",
+      );
+      expect(preserved.rows[0].name).toBe("Legacy");
+      const adoptedAgain = await runMigrations(existingPool);
+      expect(adoptedAgain).toEqual({ applied: [], skipped: EXPECTED, adopted: [] });
+    } finally {
+      await freshPool.end();
+      await existingPool.end();
+      await bootstrap.query(`DROP SCHEMA IF EXISTS ${freshSchema} CASCADE`);
+      await bootstrap.query(`DROP SCHEMA IF EXISTS ${existingSchema} CASCADE`);
+      await bootstrap.end();
+    }
+  }, 180_000);
+
+  it("rolls back an interrupted legacy adoption and adopts cleanly on restart", async () => {
+    const pg = await import("pg");
+    const schema = `qt85_interrupted_${process.pid}_${Date.now()}`;
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await bootstrap.query(`CREATE SCHEMA ${schema}`);
+    const targetPool = new pg.default.Pool({
+      connectionString: PG_TEST_URL,
+      options: `-c search_path=${schema}`,
+    });
+    try {
+      await targetPool.query(readFileSync(path.join(DB_DIR, "schema.sql"), "utf8"));
+      for (const name of LEGACY_MIGRATION_FILES) {
+        await targetPool.query(
+          readFileSync(path.join(DB_DIR, "migrations", name), "utf8"),
+        );
+      }
+
+      let adoptionInserts = 0;
+      const interruptingPool: MigrationPool = {
+        async connect(): Promise<MigrationClient> {
+          const client = await targetPool.connect();
+          return {
+            async query(sql: string, values?: unknown[]): Promise<MigrationQueryResult> {
+              if (/INSERT INTO schema_migrations/.test(sql)) {
+                adoptionInserts += 1;
+                if (adoptionInserts === 2) {
+                  throw new Error("simulated interruption during adoption");
+                }
+              }
+              return client.query(sql, values);
+            },
+            release(): void {
+              client.release();
+            },
+          };
+        },
+      };
+
+      await expect(runMigrations(interruptingPool)).rejects.toThrow(
+        /simulated interruption during adoption/,
+      );
+      const interrupted = await targetPool.query(
+        "SELECT COUNT(*)::int AS n FROM schema_migrations",
+      );
+      expect(interrupted.rows[0].n).toBe(0);
+
+      const restarted = await runMigrations(targetPool);
+      expect(restarted).toEqual({ applied: [], skipped: [], adopted: EXPECTED });
+      const committed = await targetPool.query(
+        "SELECT version FROM schema_migrations ORDER BY version",
+      );
+      expect(committed.rows.map((row) => row.version)).toEqual(EXPECTED);
+    } finally {
+      await targetPool.end();
+      await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await bootstrap.end();
+    }
+  }, 180_000);
+
+  it("rejects legacy databases with missing tables, columns, indexes or policies", async () => {
+    const pg = await import("pg");
+    const stamp = `${process.pid}_${Date.now()}`;
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    const corruptions = [
+      { name: "table", sql: "DROP TABLE usage_records CASCADE" },
+      { name: "column", sql: "ALTER TABLE users DROP COLUMN email_verified" },
+      { name: "index", sql: "DROP INDEX idx_assets_org" },
+      { name: "policy", sql: "DROP POLICY tenant_isolation_projects ON projects" },
+    ];
+    try {
+      for (const [index, corruption] of corruptions.entries()) {
+        const schema = `qt85_missing_${stamp}_${index}`;
+        await bootstrap.query(`CREATE SCHEMA ${schema}`);
+        const pool = new pg.default.Pool({
+          connectionString: PG_TEST_URL,
+          options: `-c search_path=${schema}`,
+        });
+        try {
+          await pool.query(readFileSync(path.join(DB_DIR, "schema.sql"), "utf8"));
+          for (const name of LEGACY_MIGRATION_FILES) {
+            await pool.query(
+              readFileSync(path.join(DB_DIR, "migrations", name), "utf8"),
+            );
+          }
+          await pool.query(corruption.sql);
+          await expect(runMigrations(pool), `missing ${corruption.name}`).rejects.toThrow(
+            /partially initialized|does not match the supported legacy baseline/i,
+          );
+          const versions = await pool.query(
+            "SELECT COUNT(*)::int AS n FROM schema_migrations",
+          );
+          expect(versions.rows[0].n).toBe(0);
+        } finally {
+          await pool.end();
+          await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+        }
+      }
+    } finally {
+      await bootstrap.end();
+    }
+  }, 180_000);
+
+  it("serializes concurrent runners on a fresh schema", async () => {
+    const pg = await import("pg");
+    const schema = `qt85_concurrent_${process.pid}_${Date.now()}`;
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await bootstrap.query(`CREATE SCHEMA ${schema}`);
+    const pool = new pg.default.Pool({
+      connectionString: PG_TEST_URL,
+      options: `-c search_path=${schema}`,
+    });
+    try {
+      const [first, second] = await Promise.all([runMigrations(pool), runMigrations(pool)]);
+      expect([...first.applied, ...second.applied].sort()).toEqual(
+        [...EXPECTED].sort(),
+      );
+      expect([...first.skipped, ...second.skipped].sort()).toEqual(
+        [...EXPECTED].sort(),
+      );
+      const count = await pool.query("SELECT COUNT(*)::int AS n FROM schema_migrations");
+      expect(count.rows[0].n).toBe(EXPECTED.length);
+    } finally {
+      await pool.end();
+      await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await bootstrap.end();
+    }
+  }, 180_000);
+
+  it("refuses a partially initialized unversioned schema without replaying DDL", async () => {
+    const pg = await import("pg");
+    const schema = `qt85_partial_${process.pid}_${Date.now()}`;
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await bootstrap.query(`CREATE SCHEMA ${schema}`);
+    const pool = new pg.default.Pool({
+      connectionString: PG_TEST_URL,
+      options: `-c search_path=${schema}`,
+    });
+    try {
+      await pool.query(readFileSync(path.join(DB_DIR, "schema.sql"), "utf8"));
+      await pool.query(
+        readFileSync(path.join(DB_DIR, "migrations", "002_enterprise_saas.sql"), "utf8"),
+      );
+      await expect(runMigrations(pool)).rejects.toThrow(/partially initialized/i);
+    } finally {
+      await pool.end();
+      await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await bootstrap.end();
+    }
+  }, 180_000);
+});
