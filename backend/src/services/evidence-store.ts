@@ -295,12 +295,14 @@ export async function verifyChainCached(
     typeof store.head === "function" && typeof store.verifyBatched === "function";
   const snapshotHead = canPinSnapshot ? await store.head() : undefined;
   let key: string;
+  let retainedCount: number | undefined;
   if (snapshotHead !== undefined) {
     key = snapshotHead
       ? `head:${snapshotHead.chainIndex}:${snapshotHead.integrityHash}`
       : "empty";
   } else {
     const [chainLength, tail] = await Promise.all([store.count(), store.listRecent(1)]);
+    retainedCount = chainLength;
     const headHash = tail.length > 0 ? tail[tail.length - 1].integrityHash : GENESIS_HASH;
     key = `count:${chainLength}:${headHash}`;
   }
@@ -314,11 +316,16 @@ export async function verifyChainCached(
       ? { throughChainIndex: snapshotHead ? snapshotHead.chainIndex : null }
       : undefined,
   );
+  // QT-60 review: `chainLength` is the retained-entry count the public ledger
+  // endpoints have always exposed, not verification progress. A failed pass
+  // still retains the whole snapshot, so report `count()` here and leave
+  // progress to `verifiedThroughIndex`.
+  const chainLength = retainedCount ?? (await store.count());
   const result: CachedChainVerification = {
     valid: verified.valid,
     ...(verified.reason ? { reason: verified.reason } : {}),
     ...(verified.failedIndex !== undefined ? { failedIndex: verified.failedIndex } : {}),
-    chainLength: verified.chainLength,
+    chainLength,
     snapshotThroughIndex: verified.snapshotThroughIndex,
     verifiedThroughIndex: verified.verifiedThroughIndex,
   };
@@ -815,6 +822,42 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
 /* JSONL backend (local dev / no database)                                     */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Store-owned metadata persisted alongside a JSONL ledger line (QT-60 review).
+ * It lives outside the hashed `data` payload and is stripped on load, so the
+ * submitted payload and the chain hash are unchanged.
+ */
+interface JsonlEntryMeta {
+  orgId?: string;
+  appendedAt?: number;
+}
+
+type PersistedJsonlEntry = LedgerEntry & { meta?: JsonlEntryMeta };
+
+/** Rolling window for the per-org daily append quota. */
+const DAILY_QUOTA_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function parseJsonlEntryMeta(value: unknown): JsonlEntryMeta {
+  if (!value || typeof value !== "object") return {};
+  const raw = value as Record<string, unknown>;
+  const meta: JsonlEntryMeta = {};
+  if (typeof raw.orgId === "string" && raw.orgId.length > 0) meta.orgId = raw.orgId;
+  if (typeof raw.appendedAt === "number" && Number.isFinite(raw.appendedAt)) {
+    meta.appendedAt = raw.appendedAt;
+  }
+  return meta;
+}
+
+/** Legacy fallback only: payload timestamp for lines written without store metadata. */
+function payloadTimestampMs(data: unknown): number | null {
+  const timestamp =
+    data && typeof data === "object"
+      ? (data as Record<string, unknown>).timestamp
+      : undefined;
+  const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function createJsonlStore(): EvidenceStore {
   const filePath =
     process.env.QTRUST_EVIDENCE_DB_PATH ||
@@ -822,6 +865,26 @@ function createJsonlStore(): EvidenceStore {
 
   const chain: LedgerEntry[] = [];
   const orgIds = new Map<number, string>();
+  // Rolling daily append usage per org, keyed by store-owned append time.
+  // Independent of the retained (evictable) memory window; rebuilt from the
+  // append log on load and expired by time on each quota check.
+  const dailyAppends = new Map<string, number[]>();
+
+  function recentDailyAppends(orgId: string, now: number): number[] {
+    const cutoff = now - DAILY_QUOTA_WINDOW_MS;
+    const recorded = dailyAppends.get(orgId);
+    if (!recorded) return [];
+    const recent = recorded.filter((at) => at > cutoff);
+    if (recent.length === 0) dailyAppends.delete(orgId);
+    else if (recent.length !== recorded.length) dailyAppends.set(orgId, recent);
+    return recent;
+  }
+
+  function recordDailyAppend(orgId: string, at: number): void {
+    const recorded = dailyAppends.get(orgId);
+    if (recorded) recorded.push(at);
+    else dailyAppends.set(orgId, [at]);
+  }
 
   function push(entry: LedgerEntry, orgId?: string): void {
     chain.push(entry);
@@ -851,19 +914,42 @@ function createJsonlStore(): EvidenceStore {
     }
     const lines = raw.split("\n");
     while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+    const loadedAt = Date.now();
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (!line) continue;
       try {
-        const entry = JSON.parse(line) as LedgerEntry;
+        const persisted = JSON.parse(line) as PersistedJsonlEntry;
         if (
-          typeof entry.chainIndex !== "number" ||
-          typeof entry.previousHash !== "string" ||
-          typeof entry.integrityHash !== "string"
+          typeof persisted.chainIndex !== "number" ||
+          typeof persisted.previousHash !== "string" ||
+          typeof persisted.integrityHash !== "string"
         ) {
           throw new Error("entry missing chain metadata");
         }
-        push(entry, orgIdFromData(entry.data) ?? undefined);
+        // Strip the store metadata so callers only ever see ledger fields.
+        const entry: LedgerEntry = {
+          version: persisted.version,
+          data: persisted.data,
+          integrityHash: persisted.integrityHash,
+          previousHash: persisted.previousHash,
+          chainIndex: persisted.chainIndex,
+        };
+        const meta = parseJsonlEntryMeta(persisted.meta);
+        const orgId = meta.orgId ?? orgIdFromData(entry.data) ?? undefined;
+        push(entry, orgId);
+        if (orgId) {
+          // Lines written before store metadata existed fall back to their
+          // payload timestamp; new lines always carry the store-owned time.
+          const appendedAt = meta.appendedAt ?? payloadTimestampMs(entry.data);
+          if (
+            appendedAt !== null &&
+            appendedAt > loadedAt - DAILY_QUOTA_WINDOW_MS &&
+            appendedAt <= loadedAt
+          ) {
+            recordDailyAppend(orgId, appendedAt);
+          }
+        }
       } catch {
         // A torn final write (crash mid-append) leaves a partial trailing line —
         // skip it quietly-ish; corruption elsewhere is worth a louder warning.
@@ -876,10 +962,11 @@ function createJsonlStore(): EvidenceStore {
     }
   }
 
-  function persist(entry: LedgerEntry): void {
+  function persist(entry: LedgerEntry, meta: JsonlEntryMeta): void {
     try {
       mkdirSync(path.dirname(filePath), { recursive: true });
-      appendFileSync(filePath, `${JSON.stringify(entry)}\n`, "utf8");
+      const persisted: PersistedJsonlEntry = { ...entry, meta };
+      appendFileSync(filePath, `${JSON.stringify(persisted)}\n`, "utf8");
     } catch (err) {
       console.warn(
         "Evidence chain persistence failed at",
@@ -903,41 +990,40 @@ function createJsonlStore(): EvidenceStore {
       const limits = evidenceLimitsFromEnv();
       assertEvidencePayloadBounds(data, limits);
       const orgId = options?.orgId ?? orgIdFromData(data);
-      if (chain.length >= limits.maxChainEntries) {
+      const last = chain.length ? chain[chain.length - 1] : null;
+      const nextChainIndex = last ? last.chainIndex + 1 : 0;
+      // QT-60 review: the memory window evicts above MAX_EVIDENCE_CHAIN_LENGTH,
+      // so `chain.length` never reaches the configured cap. Bound the next
+      // chain index instead, matching the PostgreSQL store.
+      if (nextChainIndex >= limits.maxChainEntries) {
         throw new EvidenceQuotaExceededError("global", limits.maxChainEntries);
       }
+      const appendedAt = Date.now();
       if (orgId) {
         let total = 0;
-        let daily = 0;
-        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
         for (const existing of chain) {
           const owner = orgIds.get(existing.chainIndex) ?? orgIdFromData(existing.data);
-          if (owner !== orgId) continue;
-          total += 1;
-          const timestamp =
-            existing.data && typeof existing.data === "object"
-              ? (existing.data as Record<string, unknown>).timestamp
-              : undefined;
-          const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
-          if (Number.isFinite(parsed) && parsed >= cutoff) daily += 1;
+          if (owner === orgId) total += 1;
         }
         if (total >= limits.maxOrgEntries) {
           throw new EvidenceQuotaExceededError("org_total", limits.maxOrgEntries);
         }
-        if (daily >= limits.maxOrgDailyEntries) {
+        // QT-60 review: daily usage comes from the store-owned rolling append
+        // log, not payload timestamps or the evictable retained window.
+        if (recentDailyAppends(orgId, appendedAt).length >= limits.maxOrgDailyEntries) {
           throw new EvidenceQuotaExceededError("org_daily", limits.maxOrgDailyEntries);
         }
       }
-      const last = chain.length ? chain[chain.length - 1] : null;
       const entry: Omit<LedgerEntry, "integrityHash"> = {
         version: CURRENT_LEDGER_VERSION,
         data,
         previousHash: last ? last.integrityHash : GENESIS_HASH,
-        chainIndex: last ? last.chainIndex + 1 : 0,
+        chainIndex: nextChainIndex,
       };
       const full: LedgerEntry = { ...entry, integrityHash: computeIntegrityHash(entry) };
       push(full, orgId ?? undefined);
-      persist(full);
+      if (orgId) recordDailyAppend(orgId, appendedAt);
+      persist(full, { ...(orgId ? { orgId } : {}), appendedAt });
       return full;
     },
     async list() {
