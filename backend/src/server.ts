@@ -35,7 +35,6 @@ import {
 } from "./middleware/scanner-proxy-guards.js";
 import { meteredOrgId } from "./middleware/metering.js";
 import {
-  PROXY_ACCOUNTING_HEADER,
   PROXY_ACCOUNTING_SECRET_ENV,
   createProxyAccountingToken,
 } from "./services/proxy-accounting.js";
@@ -446,11 +445,16 @@ export async function buildServer(): Promise<FastifyInstance> {
           if (typeof value === "string" && value) headers[name] = value;
         }
         // Always server-generated; any caller-supplied value was never copied
-        // above and is therefore overwritten/ignored.
-        if (accountingToken) headers[PROXY_ACCOUNTING_HEADER] = accountingToken;
+        // above and is therefore ignored. The header name is the literal wire
+        // name of PROXY_ACCOUNTING_HEADER (asserted by the QT-80 integration
+        // tests): a literal property lets static analysis prove the key is
+        // constant instead of seeing a computed write.
+        const upstreamHeaders: Record<string, string> = accountingToken
+          ? { ...headers, "x-qtrust-proxy-accounting": accountingToken }
+          : headers;
         const upstream = await fetchWithRetry(`${scannerProxy}${request.url}`, {
           method: request.method,
-          headers,
+          headers: upstreamHeaders,
           body: bodyToForward,
         }, {
           // Without a shared accounting secret an ambiguous tunnel failure
