@@ -2,7 +2,11 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { Type } from "@sinclair/typebox";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import { trackAnalytics } from "../services/analytics.js";
-import { requireEnterpriseAuth, requirePermission } from "../middleware/rbac.js";
+import {
+  requireEnterpriseAuth,
+  requirePermission,
+  requireVerifiedEnterpriseEmail,
+} from "../middleware/rbac.js";
 import {
   PLAN_CATALOG,
   billingProviderConfigured,
@@ -110,7 +114,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
   server.post(
     "/v1/billing/checkout",
     {
-      preHandler: requirePermission("billing:manage"),
+      preHandler: [requirePermission("billing:manage"), requireVerifiedEnterpriseEmail],
       schema: {
         body: Type.Object({
           targetPlan: PlanTierSchema,

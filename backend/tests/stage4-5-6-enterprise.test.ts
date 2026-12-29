@@ -75,11 +75,19 @@ describe("Stages 4, 5 & 6 — Multi-Tenant Enterprise SaaS, Security & Billing",
       payload: {
         email: "auditor@alpha.example",
         fullName: "Eve Auditor",
-        password: "StrongPassword123!",
         role: "auditor",
       },
     });
-    expect(addAuditor.statusCode).toBe(201);
+    expect(addAuditor.statusCode).toBe(202);
+    const acceptAuditor = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/invitations/accept",
+      payload: {
+        token: addAuditor.json().token,
+        password: "StrongPassword123!",
+      },
+    });
+    expect(acceptAuditor.statusCode).toBe(201);
 
     // Log in as auditor
     const auditorLogin = await server.inject({

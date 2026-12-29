@@ -645,6 +645,10 @@ export class TenantStore {
     return null;
   }
 
+  listMembershipsForUser(userId: string): MembershipRecord[] {
+    return Array.from(this.memberships.values()).filter((m) => m.userId === userId);
+  }
+
   getMembershipById(orgId: string, membershipId: string): MembershipRecord | null {
     const m = this.memberships.get(membershipId);
     if (!m || m.orgId !== orgId) return null;
@@ -1177,6 +1181,13 @@ export class TenantStore {
     if (user.emailVerified) return true;
     user.emailVerified = true;
     user.emailVerifiedAt = new Date().toISOString();
+    return true;
+  }
+
+  updateUserPassword(userId: string, passwordHash: string): boolean {
+    const user = this.users.get(userId);
+    if (!user) return false;
+    user.passwordHash = passwordHash;
     return true;
   }
 

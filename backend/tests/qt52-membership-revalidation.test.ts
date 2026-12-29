@@ -62,24 +62,34 @@ describe("QT-52 — membership is revalidated on every protected request", () =>
     return (res.json() as { accessToken: string }).accessToken;
   }
 
+  async function inviteAndAccept(
+    inviterToken: string,
+    email: string,
+    fullName: string,
+    role: string,
+  ) {
+    const invitation = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers: { authorization: `Bearer ${inviterToken}` },
+      payload: { email, fullName, role },
+    });
+    expect(invitation.statusCode).toBe(202);
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/invitations/accept",
+      payload: { token: invitation.json().token, password: "StrongPassword2026!" },
+    });
+    expect(accepted.statusCode).toBe(201);
+  }
+
   it("refuses a token whose membership was removed from the organisation", async () => {
     const uniq = Date.now();
     const owner = await onboardOrg(`QT52 Remove-${uniq}`, `owner-${uniq}@qt52.example`);
 
     // Add an analyst, then log in as them to obtain a live access token.
     const memberEmail = `analyst-${uniq}@qt52.example`;
-    const added = await app.inject({
-      method: "POST",
-      url: "/v1/enterprise/org/members",
-      headers: { authorization: `Bearer ${owner.accessToken}` },
-      payload: {
-        email: memberEmail,
-        fullName: "Analyst User",
-        password: "StrongPassword2026!",
-        role: "analyst",
-      },
-    });
-    expect(added.statusCode).toBe(201);
+    await inviteAndAccept(owner.accessToken, memberEmail, "Analyst User", "analyst");
 
     const memberToken = await loginAs(memberEmail);
 
@@ -116,18 +126,7 @@ describe("QT-52 — membership is revalidated on every protected request", () =>
     const owner = await onboardOrg(`QT52 Demote-${uniq}`, `owner2-${uniq}@qt52.example`);
 
     const adminEmail = `admin-${uniq}@qt52.example`;
-    const added = await app.inject({
-      method: "POST",
-      url: "/v1/enterprise/org/members",
-      headers: { authorization: `Bearer ${owner.accessToken}` },
-      payload: {
-        email: adminEmail,
-        fullName: "Admin User",
-        password: "StrongPassword2026!",
-        role: "admin",
-      },
-    });
-    expect(added.statusCode).toBe(201);
+    await inviteAndAccept(owner.accessToken, adminEmail, "Admin User", "admin");
 
     const adminToken = await loginAs(adminEmail);
     const adminUserId = tenantStore.getUserByEmail(adminEmail)!.id;
@@ -175,18 +174,7 @@ describe("QT-52 — membership is revalidated on every protected request", () =>
     const owner = await onboardOrg(`QT52 Mixed-${uniq}`, `owner3-${uniq}@qt52.example`);
 
     const memberEmail = `writer-${uniq}@qt52.example`;
-    const added = await app.inject({
-      method: "POST",
-      url: "/v1/enterprise/org/members",
-      headers: { authorization: `Bearer ${owner.accessToken}` },
-      payload: {
-        email: memberEmail,
-        fullName: "Writer User",
-        password: "StrongPassword2026!",
-        role: "security_engineer",
-      },
-    });
-    expect(added.statusCode).toBe(201);
+    await inviteAndAccept(owner.accessToken, memberEmail, "Writer User", "security_engineer");
 
     const memberToken = await loginAs(memberEmail);
     const orgDid = `did:qtrust:org:${owner.organization.id}`;

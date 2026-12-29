@@ -151,6 +151,33 @@ export function requirePermission(permission: Permission) {
   };
 }
 
+/**
+ * QT-86: gate high-impact actions on a verified email. Enforced in production
+ * and when QTRUST_REQUIRE_EMAIL_VERIFICATION=1; existing development/test
+ * flows stay usable without a mail provider.
+ */
+export async function requireVerifiedEnterpriseEmail(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<unknown> {
+  const claims = request.enterpriseUser;
+  if (!claims) {
+    return reply.code(401).send({ error: "Missing or invalid Authorization Bearer token" });
+  }
+  const enforce =
+    process.env.NODE_ENV === "production" ||
+    process.env.QTRUST_REQUIRE_EMAIL_VERIFICATION === "1";
+  if (!enforce) return undefined;
+  const user = tenantStore.getUserById(claims.sub);
+  if (!user || user.emailVerified !== true) {
+    return reply.code(403).send({
+      error: "Verify your email address before performing this action",
+      code: "email_verification_required",
+    });
+  }
+  return undefined;
+}
+
 /** Enforce strict tenant boundary: caller's JWT orgId must match targetOrgId. */
 export function assertTenantScope(
   user: AccessTokenClaims,
