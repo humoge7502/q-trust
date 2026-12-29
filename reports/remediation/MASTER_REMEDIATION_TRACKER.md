@@ -1,9 +1,9 @@
 # Master Remediation Tracker
 
-**Snapshot:** 2026-12-29 08:56 UTC
+**Snapshot:** 2026-12-29 12:19 UTC
 **Repository:** https://github.com/humoge7502/q-trust
 **Baseline:** initial live inventory: 67 open issues and 20 open PRs.
-**Current inventory:** 36 open GitHub issues and 40 open pull requests at snapshot; all 67 tracked findings are represented by merged fixes or open remediation PRs.
+**Current inventory:** 36 open GitHub issues and 41 open pull requests at snapshot; all 67 tracked findings are represented by merged fixes or open remediation PRs.
 **Lifecycle status:** IN PROGRESS - this tracker records current evidence; it is not a completion declaration.
 
 ## Status rules used here
@@ -71,6 +71,7 @@ Total tracked findings: **67**
 | [#402](https://github.com/humoge7502/q-trust/pull/402) | fix(backend): bound tenant persistence work (QT-48) | #230 | `fix/qt48-bounded-persistence-clean` @ `1877e6f` | 40 pass / 4 skip / 0 fail / 0 pending | review=REVIEW_REQUIRED; mergeable=MERGEABLE; not merged |
 | [#403](https://github.com/humoge7502/q-trust/pull/403) | fix(ml-inference): upgrade FastAPI and Starlette security stack | #227 (refs) | `fix/ml-inference-starlette` @ `55ad723` | 40 pass / 4 skip / 0 fail / 0 pending | review=REVIEW_REQUIRED; mergeable=MERGEABLE; not merged |
 | [#405](https://github.com/humoge7502/q-trust/pull/405) | chore(deps): enable Dependabot coverage for first-party manifests | #227 (refs) | `chore/dependabot-coverage` @ `3e14d9c` | 43 pass / 4 skip / 0 fail / 0 pending | review=REVIEW_REQUIRED; mergeable=MERGEABLE; not merged |
+| [#406](https://github.com/humoge7502/q-trust/pull/406) | test: make backup help parity portable to Windows | None declared | `test/windows-git-bash-parity` @ `d52ac97` | 42 pass / 3 skip / 0 fail / 0 pending | review=NONE; mergeable=MERGEABLE; not merged |
 ## Per-issue remediation inventory
 
 | Issue | Title | Severity | Component | Existing PR | Root cause | Implementation | Tests | Status | Evidence | Remaining blocker |
@@ -198,3 +199,4 @@ Scorecard-only alerts not counted as code defects: 25 `BinaryArtifactsID` findin
 
 - 2026-12-29 review-state reconciliation: every per-issue row was reconciled against live GitHub PR state. `CI_VERIFIED` is now used only for PRs merged into main with recorded evidence (not production-deployed); open PRs—including CI-green PRs with outstanding requested changes—are `PR_OPEN`, and the blocker column names the live review state. The canonical tracker is PR #333; #320/#327 are superseded historical docs. The open-PR inventory is a dated snapshot.
 - 2026-12-29 supplemental sync: added open PR rows #403/#405 and the Dependabot/OSV security findings above; refreshed the inventory to 40 open PRs / 36 open issues while the 67 audit-row counts remain 31 CI_VERIFIED, 35 PR_OPEN, 1 INVESTIGATING, 0 NOT_STARTED.
+- 2026-12-29 test-portability sync: added PR #406 (Windows Git Bash/path fix for root backup-help parity; all 40 root tests pass on Windows; CI 42 pass / 3 skip); open-PR inventory is now 41; the 67 audit-row counts remain 31 CI_VERIFIED, 35 PR_OPEN, 1 INVESTIGATING, 0 NOT_STARTED.
