@@ -758,8 +758,11 @@ export class TenantStore {
       }
       this.importState(normalized);
       this.persistedVersion = Number.isFinite(version) ? version : 0;
+      // QT-86: hash the canonical exported state (after importState normalizes
+      // derived fields such as credentialVersion) so an unchanged hydrated
+      // store is not mistaken for having pending local writes.
       this.lastPersistedHash = createHash("sha256")
-        .update(JSON.stringify(normalized))
+        .update(JSON.stringify(this.exportState()))
         .digest("hex");
       return true;
     }
@@ -771,7 +774,7 @@ export class TenantStore {
     this.importState(snapshotState);
     this.persistedVersion = Number.isFinite(version) ? version : 0;
     this.lastPersistedHash = createHash("sha256")
-      .update(JSON.stringify(snapshotState))
+      .update(JSON.stringify(this.exportState()))
       .digest("hex");
     return true;
   }
