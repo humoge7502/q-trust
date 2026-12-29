@@ -141,15 +141,15 @@ evidence for every row are recorded in the canonical tracker; representative out
 | Vulnerability class | Findings | Remediation status |
 |---|---|---|
 | Cross-tenant access / tenant identity from untrusted bodies | QT-51, QT-98, QT-48 | QT-51 merged (`#316`); QT-98 fixed in open PR `#373` (explicit `WHERE org_id` predicates, RLS+FORCE RLS role checks, restricted `qtrust_app` role), QT-48 in open PR `#402` |
-| Authentication / session / membership lifecycle | QT-49, QT-50, QT-52, QT-63, QT-72, QT-73, QT-90, QT-97, QT-108 | QT-49/50/52/63/90/97 merged/shipped; QT-72/73/108 open PRs (`#363`, `#370`, `#360`); secret peppers separated and plaintext credential caches removed (`#346`) |
+| Authentication / session / membership lifecycle | QT-49, QT-50, QT-52, QT-63, QT-72, QT-73, QT-90, QT-97, QT-108 | QT-49/50/52/97 merged; QT-63/72/73/90/108 in open PRs (`#368`, `#363`, `#370`, `#346`, `#360`) |
 | Persistence durability / lost acknowledged writes | QT-47, QT-53, QT-85, QT-91, QT-100, QT-99 | QT-47 merged (`#303`), QT-53 `#321`, QT-85 `#377`, QT-91 `#343`, QT-100 `#382`, QT-99 `#376` open; migration runner is the common prerequisite |
 | Audit / logging / error exposure | QT-53, QT-68, QT-91 | QT-68 merged (`#341`), QT-53/91 in review |
-| Blockchain indexer / reorg / readiness | QT-57, QT-58, QT-84, QT-102, QT-75, QT-74 | QT-74 merged (`#358`? open PR at snapshot — see tracker); indexer work in review (`#369`, `#385`, `#392`, `#398`, `#379`) |
+| Blockchain indexer / reorg / readiness | QT-57, QT-58, QT-84, QT-102, QT-75, QT-74 | All in open PRs: QT-74 `#358`, QT-102 `#369`, QT-57 `#392`, QT-58 `#385`, QT-84 `#398`, QT-75 `#379` |
 | Evidence / certification / verifiable credentials | QT-54, QT-55, QT-59, QT-66, QT-89, QT-106, QT-107 | QT-54/55/66/89/106/107 merged; QT-59 in open PR `#378` |
-| Webhooks / scanner proxy / relayers | QT-56, QT-80, QT-83, QT-103, QT-105, QT-69 | QT-103/104/105-partial merged via `#371`/`#339`/`#340`; `#354`, `#393`, `#355` in review; relayer `#386` in review |
+| Webhooks / scanner proxy / relayers | QT-56, QT-80, QT-83, QT-103, QT-105, QT-69 | QT-103/104 merged via `#371`/`#339`; QT-56 `#354`, QT-83 `#393`, QT-80 `#355`, QT-105 `#340`, QT-69 `#386` in review |
 | Billing entitlements / webhook replay | QT-65, QT-99, QT-100, QT-101 | QT-101 merged (`#365`); `#376`/`#382`/`#399` in review |
 | Scanner / input DoS / resource bounds | QT-60, QT-61, QT-62, QT-70, QT-82, QT-95, QT-92 | QT-62/70/82/92/95 merged; QT-60/61 in review (`#389`, `#387`) |
-| Secrets / KMS / supply chain / Docker | QT-64, QT-71, QT-90, QT-94, QT-105 | QT-71/94/90 (partially) merged; QT-64 `#381` in review; KMS version bounds `#356` merged; Dependabot coverage restored `#405` |
+| Secrets / KMS / supply chain / Docker | QT-64, QT-71, QT-90, QT-94, QT-105 | QT-71/94 merged; QT-90 `#346` and QT-64 `#381` in review; Dependabot coverage restored `#405` |
 
 ### Regression coverage
 
