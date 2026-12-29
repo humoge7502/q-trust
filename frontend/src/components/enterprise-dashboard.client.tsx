@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { OperatorAccessInline } from "@/components/operator-access";
+import { apiPostJson, OperatorKeyRequiredError } from "@/lib/api";
 
 type EnterpriseRole =
   | "owner"
@@ -358,6 +360,7 @@ export function EnterpriseDashboard() {
     `import crypto from "node:crypto";\nexport function signToken(data: string, privKey: string) {\n  return crypto.sign("RSA-SHA256", Buffer.from(data), privKey);\n}`,
   );
   const [aiResult, setAiResult] = useState<AiAssistResult | null>(null);
+  const [aiOperatorEndpoint, setAiOperatorEndpoint] = useState<string | null>(null);
 
   // Team & API Keys state
   const [members, setMembers] = useState<OrgMember[]>([]);
@@ -742,20 +745,29 @@ export function EnterpriseDashboard() {
     }
   }
 
-  async function handleRunAiAssist(e: React.FormEvent) {
-    e.preventDefault();
+  async function runAiAssist() {
     setBusy(true);
+    setAiOperatorEndpoint(null);
     try {
-      const res = await apiFetch<AiAssistResult>("/v1/ai/migrate/assist", {
-        method: "POST",
-        body: JSON.stringify({ code: aiCode, language: aiLang }),
+      const res = await apiPostJson<AiAssistResult>("/v1/ai/migrate/assist", {
+        code: aiCode,
+        language: aiLang,
       });
       setAiResult(res);
     } catch (err) {
+      if (err instanceof OperatorKeyRequiredError) {
+        setAiOperatorEndpoint(err.endpoint);
+        return;
+      }
       setStatusBanner(err instanceof Error ? err.message : "Migration patch generation failed");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleRunAiAssist(e: React.FormEvent) {
+    e.preventDefault();
+    await runAiAssist();
   }
 
   async function handleInviteMember(e: React.FormEvent) {
@@ -1713,6 +1725,12 @@ export function EnterpriseDashboard() {
             >
               {busy ? "Generating deterministic PQC migration patch..." : "Generate PQC Migration Diff"}
             </button>
+            {aiOperatorEndpoint ? (
+              <OperatorAccessInline
+                endpoint={aiOperatorEndpoint}
+                onSaved={() => void runAiAssist()}
+              />
+            ) : null}
           </form>
 
           <div className="rounded-xl border border-night-edge bg-night/80 p-5">

@@ -1,8 +1,8 @@
 # sdk/qtrust/vc.py
-"""W3C Verifiable Credentials Data Model v2.0 — issuance, presentation, verification.
+"""W3C Verifiable Credentials — issuance, presentation, verification.
 
 Supports:
-- W3C VC Data Model v2.0 (JSON-LD and JWT)
+- W3C VC Data Model v1.1 context with QTrust canonical-JSON Ed25519 proofs
 - Ed25519 signatures
 - Credential revocation checking via on-chain roots
 
@@ -21,6 +21,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .did import DIDDocument, DIDResolver
 
+VC_CONTEXT_V1 = "https://www.w3.org/2018/credentials/v1"
+QTRUST_PROOF_TYPE = "QTrustEd25519Signature"
+
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
@@ -28,7 +31,7 @@ from .did import DIDDocument, DIDResolver
 class VerifiableCredential(BaseModel):
     """W3C Verifiable Credential v2.0."""
     context: list[str] = Field(
-        default=["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/credentials/v2"],
+        default=[VC_CONTEXT_V1],
         alias="@context"
     )
     id: str = Field(default_factory=lambda: f"urn:uuid:{uuid.uuid4()}")
@@ -199,8 +202,9 @@ class VCIssuer:
             issuer=self.issuer_did,
             type=types,
             credentialSubject={
-                "id": subject_did,
                 **(claims or {}),
+                # Protected: caller claims may never replace the bound subject id.
+                "id": subject_did,
             },
             expirationDate=expiration_date,
             credentialSchema={"id": schema_id, "type": "JsonSchema2021"} if schema_id else None,
@@ -224,7 +228,7 @@ class VCIssuer:
         signature = _ed25519_sign(message, self.private_key)
 
         vc.proof = {
-            "type": "Ed25519Signature2020",
+            "type": QTRUST_PROOF_TYPE,
             "created": datetime.now(timezone.utc).isoformat(),
             "verificationMethod": f"{self.issuer_did}#key-1",
             "proofPurpose": "assertionMethod",

@@ -2,6 +2,7 @@ import { Type } from "@sinclair/typebox";
 
 const FreeformObject = Type.Object({}, { additionalProperties: true });
 const FindingItem = FreeformObject;
+const MAX_COMPUTE_FINDINGS = 2000;
 
 export const ErrorResponseSchema = Type.Object({
   error: Type.String(),
@@ -58,7 +59,7 @@ export const ScanResponseSchema = Type.Object({
 });
 
 export const RiskScoreSchema = Type.Object({
-  findings: Type.Array(FindingItem),
+  findings: Type.Array(FindingItem, { maxItems: MAX_COMPUTE_FINDINGS }),
   // QT-14: roadmap cost input — must be a finite non-negative number when
   // present (was unchecked: NaN/negative produced nonsense totals).
   dailyRate: Type.Optional(Type.Number({ minimum: 0 })),
@@ -69,8 +70,8 @@ export const ScoredFindingsResponseSchema = Type.Object({
 });
 
 export const ComplianceEvaluateSchema = Type.Object({
-  findings: Type.Array(FindingItem),
-  framework: Type.String({ minLength: 1 }),
+  findings: Type.Array(FindingItem, { maxItems: MAX_COMPUTE_FINDINGS }),
+  framework: Type.String({ minLength: 1, maxLength: 16 }),
 });
 
 export const ComplianceEvaluateResponseSchema = Type.Object({
@@ -80,6 +81,59 @@ export const ComplianceEvaluateResponseSchema = Type.Object({
   nonCompliant: Type.Integer(),
   total: Type.Integer(),
 });
+
+export const PlanRequestSchema = Type.Object(
+  {
+    cbom: Type.Object(
+      {
+        assets: Type.Array(FreeformObject, { minItems: 1, maxItems: 500 }),
+      },
+      { additionalProperties: true },
+    ),
+    deadline: Type.Optional(Type.String({ maxLength: 64 })),
+  },
+  { additionalProperties: false },
+);
+
+export const PqcVerifySchema = Type.Object(
+  {
+    algorithm: Type.Union([
+      Type.Literal("Ed25519"),
+      Type.Literal("ECDSA-P256"),
+      Type.Literal("ML-KEM-512"),
+      Type.Literal("ML-KEM-768"),
+      Type.Literal("ML-KEM-1024"),
+      Type.Literal("ML-DSA-44"),
+      Type.Literal("ML-DSA-65"),
+      Type.Literal("ML-DSA-87"),
+      Type.Literal("SLH-DSA-SHA2-128f"),
+    ]),
+    message: Type.Optional(Type.String({ maxLength: 4096 })),
+    tamperTest: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+
+export const CertifyIssueSchema = Type.Object(
+  {
+    org: Type.Optional(Type.String({ maxLength: 64 })),
+    policy: Type.Optional(Type.String({ maxLength: 128 })),
+    validity_days: Type.Optional(Type.Any()),
+    evidence_limit: Type.Optional(Type.Any()),
+    redacted: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+
+export const CertifyVerifySchema = Type.Object(
+  {
+    bundle: Type.Optional(Type.Any()),
+    check_chain: Type.Optional(Type.Boolean()),
+    trust_anchor_did: Type.Optional(Type.Any()),
+    trust_anchor_dids: Type.Optional(Type.Any()),
+  },
+  { additionalProperties: false },
+);
 
 const LedgerEntrySchema = Type.Object({
   version: Type.String(),
