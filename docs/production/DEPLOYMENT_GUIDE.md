@@ -37,7 +37,8 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_PLANNER_URL` / `QTRUST_PLANNER_API_KEY` | `api`, `planner` | Internal planner endpoint + shared service key |
 | `QTRUST_CODEBERT_URL` / `QTRUST_ML_API_KEY` | `api`, `ml-inference` | Internal ML endpoint + shared service key |
 | `QTRUST_CODEBERT_REVISION` | `ml-inference` | Pinned Hugging Face commit SHA (`QTRUST_ML_STRICT=1` rejects `main`) |
-| `QTRUST_BILLING_WEBHOOK_SECRET` | `api` | Stripe / billing provider webhook signing secret |
+| `QTRUST_BILLING_WEBHOOK_SECRET` | `api` | Internal billing webhook HMAC secret; must differ from the Stripe secret |
+| `QTRUST_STRIPE_WEBHOOK_SECRET` | `api` | Stripe webhook endpoint signing secret (distinct from the internal secret) |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
 

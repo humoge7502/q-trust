@@ -36,7 +36,7 @@
 ## 3. Remaining Security & Owner-Gated Actions
 
 1. **Independent Third-Party Security Audit & Penetration Test** (not yet conducted — Owner Action Required).
-2. **Production Secrets Provisioning & Rotation:** Configure strong unique values for `QTRUST_JWT_SECRET`, `QTRUST_KMS_MASTER_KEY`, `QTRUST_BILLING_WEBHOOK_SECRET`, `QTRUST_PLANNER_API_KEY`, `QTRUST_ML_API_KEY`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, and `QTRUST_CORS_ORIGINS` in a production secret manager.
+2. **Production Secrets Provisioning & Rotation:** Configure strong unique values for `QTRUST_JWT_SECRET`, `QTRUST_KMS_MASTER_KEY`, `QTRUST_BILLING_WEBHOOK_SECRET`, `QTRUST_STRIPE_WEBHOOK_SECRET` (distinct from the internal billing secret), `QTRUST_PLANNER_API_KEY`, `QTRUST_ML_API_KEY`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, and `QTRUST_CORS_ORIGINS` in a production secret manager.
 3. **Cloud HSM / External KMS Backing:** Wire `QTRUST_KMS_PROVIDER` to AWS KMS / GCP Cloud KMS / Vault Transit for production multi-region key custody.
 4. **Non-Superuser Postgres Runtime Role:** Ensure the production Postgres role used by `QTRUST_PG_URL` does NOT have `SUPERUSER` or `BYPASSRLS` so `FORCE ROW LEVEL SECURITY` cannot be bypassed.
 5. **Runtime Normalized RLS Cutover:** Note in `billing.ts` that `tenant-store.ts` currently persists via per-tenant Postgres snapshots; full per-table RLS CRUD runtime cutover is recommended before high-concurrency multi-replica scale-out.

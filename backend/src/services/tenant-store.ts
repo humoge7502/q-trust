@@ -139,6 +139,8 @@ export interface SubscriptionRecord {
   currentPeriodStart: string;
   currentPeriodEnd: string;
   updatedAt: string;
+  /** Provider event time used to reject stale out-of-order updates (QT-65). */
+  lastProviderEventAt?: string;
 }
 
 export interface UsageRecord {
@@ -1042,6 +1044,7 @@ export class TenantStore {
         | "providerSubscriptionId"
         | "currentPeriodStart"
         | "currentPeriodEnd"
+        | "lastProviderEventAt"
       >
     >,
   ): SubscriptionRecord | null {
@@ -1059,6 +1062,9 @@ export class TenantStore {
     }
     if (patch.currentPeriodStart !== undefined) sub.currentPeriodStart = patch.currentPeriodStart;
     if (patch.currentPeriodEnd !== undefined) sub.currentPeriodEnd = patch.currentPeriodEnd;
+    if (patch.lastProviderEventAt !== undefined) {
+      sub.lastProviderEventAt = patch.lastProviderEventAt;
+    }
     sub.updatedAt = new Date().toISOString();
     return sub;
   }
