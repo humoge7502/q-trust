@@ -1,6 +1,6 @@
 # Remediation Test Evidence
 
-**Recorded:** 2026-12-27 12:50 UTC; updated 2026-12-27 17:50 UTC
+**Recorded:** 2026-12-27 12:50 UTC; updated 2026-12-29 (CI_VERIFIED evidence index added)
 **Scope:** local and GitHub CI evidence for the round-1 fixes, the round-2 QT-67 fix, the
 review-response fixes (#332/#337/#338/#334), the QT-55 (#352) fix and the documentation sync.
 No production deployment or testnet transaction is claimed.
@@ -121,3 +121,47 @@ checks were all green.
 - `npm run lint` — **PASS with 11 pre-existing warnings; 0 errors**.
 - After merging latest main (`1d5e725`), `npm test -- tests/qt56-webhook-outbox.test.ts` — **PASS** (4 tests) and typecheck **PASS**.
 - The outbox tests use a hermetic fake Postgres/deliverer; no live Postgres, Redis or external webhook receiver was contacted.
+
+## Merged-fix evidence index (CI_VERIFIED rows)
+
+The 31 `CI_VERIFIED` rows of `MASTER_REMEDIATION_TRACKER.md` are indexed here with
+their fixing PR, merge commit and the regression evidence recorded for the change.
+Entries such as "full backend 691 passed / 2 skipped" are the results recorded in the
+fixing PR / tracker at merge time; they are not re-executed by the tracker. Every
+row states the local regression evidence or test file; where the tracker records no
+test file (for example #301/PR #302), that limitation is carried over verbatim.
+No production deployment or testnet transaction is claimed.
+
+| Issue | Fixing PR | Merged into main | Regression evidence recorded at merge |
+|---|---|---|---|
+| #229 | [#303](https://github.com/humoge7502/q-trust/pull/303) | `cebef4e` (2026-12-28) | backend/tests/qt47-durable-writes.test.ts |
+| #231 | [#316](https://github.com/humoge7502/q-trust/pull/316) | `0289829` (2026-12-28) | backend/tests/qt51-cross-tenant-project.test.ts, backend/vitest.config.ts |
+| #232 | [#319](https://github.com/humoge7502/q-trust/pull/319) | `0d6f6fd` (2026-12-28) | backend/tests/qt50-session-issuer-rotation.test.ts |
+| #233 | [#318](https://github.com/humoge7502/q-trust/pull/318) | `808db7e` (2026-12-27) | backend/tests/qt49-last-owner-invariant.test.ts |
+| #234 | [#329](https://github.com/humoge7502/q-trust/pull/329) | `f7c5229` (2026-12-28) | PR #329: real viem-decoded CBOMRegistered uint256 event, transport-mocked subscriber delivery with HMAC, nested BigInt serializer tests, dispatch-failure log test. |
+| #236 | [#322](https://github.com/humoge7502/q-trust/pull/322) | `8e38e03` (2026-12-28) | backend/tests/org-scoped-relay.test.ts, backend/tests/qt52-membership-revalidation.test.ts |
+| #237 | [#352](https://github.com/humoge7502/q-trust/pull/352) | `f24be68` (2026-12-28) | `backend/tests/indexer.test.ts` (8 tests): four id-only events route to resolved owners, direct/id-only resolver coverage includes missing/empty ids, unresolved ownership emits zero fan-outs and lag stays 0. |
+| #243 | [#362](https://github.com/humoge7502/q-trust/pull/362) | `b0a08ea` (2026-12-28) | backend/tests/qt62-dependency-parser-bounds.test.ts (5 tests: service limits, normal Maven/Gemfile/lock parsing, 1 MiB malformed POM <1s, malformed shapes); negative check base fails 2/5 with 16.5s POM; suite 721 passed/2 skipped; tsc 0. |
+| #248 | [#336](https://github.com/humoge7502/q-trust/pull/336) | `715486c` (2026-12-28) | PR #336: 12 route tests cover RPC outages on all four endpoints, freshness failure, not-found reverts, successful as_of_block responses, authoritative accredited:false and block pinning. |
+| #250 | [#356](https://github.com/humoge7502/q-trust/pull/356) | `9fecbcb` (2026-12-28) | `backend/tests/qt71-kms-version-bounds.test.ts` (3 tests) plus cto-kms/per-tenant-kms/security-hardening: 18 passed; typecheck/build passed; lint 0 errors (11 pre-existing warnings). |
+| #251 | [#341](https://github.com/humoge7502/q-trust/pull/341) | `13cdae8` (2026-12-28) | tests/qt68-error-sanitization.test.ts (7) + tests/qt68-sentry-redaction.test.ts (2), including bare key=binding credentials and peppers in messages/stacks/logs/4xx; tsc 0; PR #341 CI pending after review fix. |
+| #252 | [#347](https://github.com/humoge7502/q-trust/pull/347) | `fa42058` (2026-12-27) | backend/tests/qt70-host-principals.test.ts (6 tests); issue #252 closed by the merge. |
+| #258 | [#364](https://github.com/humoge7502/q-trust/pull/364) | `2d348ca` (2026-12-28) | backend/tests/qt76-runtime-config.test.ts (4 tests: valid values, malformed numeric/provider/mainnet values, RPC URL/https validation, production buildServer boot rejection); negative check reverting server.ts fails 1/4; suite 720 passed/2 skipped; tsc 0. |
+| #259 | [#357](https://github.com/humoge7502/q-trust/pull/357) | `69309d5` (2026-12-28) | backend/tests/qt79-secure-json-parser.test.ts (7 tests: parseJsonBody unit, retention rules, small-app raw/unsafe JSON, real-server no-rawBody + unsafe JSON 400, whitespace-signed Stripe webhook activates pro); negative check base server fails 2/7; suite 713 passed/2 skipped; tsc 0. |
+| #260 | [#350](https://github.com/humoge7502/q-trust/pull/350) | `c132bd6` (2026-12-28) | backend/tests/qt78-graceful-shutdown.test.ts (4: order, re-entrancy, cleanup failure, timeout); negative check base fails all 4; suite 691 passed/2 skipped; tsc 0. |
+| #263 | [#374](https://github.com/humoge7502/q-trust/pull/374) | `17e8e77` (2026-12-28) | PR #374 evidence: qt81-compute-route-policy 22 tests; backend 83 files / 784 passed / 2 skipped; frontend 48 files / 380 passed; typecheck/lint/build/audit passed. |
+| #264 | [#353](https://github.com/humoge7502/q-trust/pull/353) | `954a671` (2026-12-28) | backend/tests/qt82-subprocess-env.test.ts (2) + qt82-subprocess-safety.test.ts (5, including daemon/one-shot timeout and oversized output) + tests/gpu.test.ts (21): 28 passed; full backend 67 files, 694 passed, 2 skipped; tsc 0. |
+| #267 | [#338](https://github.com/humoge7502/q-trust/pull/338) | `2cd74c7` (2026-12-28) | tests/qt87-login-enumeration-throttle.test.ts (7 tests), including deterministic slot-bound and 12-request concurrent burst regressions for known/unknown accounts; full suite 692 passed / 2 skipped; tsc passed. |
+| #270 | [#337](https://github.com/humoge7502/q-trust/pull/337) | `26dbc43` (2026-12-27) | tests/qt88-asset-update-validation.test.ts (6 tests): valid fields, unknown fields, out-of-range/types, null keySize, create rejects and persisted state unchanged; full suite 691 passed / 2 skipped; tsc passed. |
+| #272 | [#375](https://github.com/humoge7502/q-trust/pull/375) | `c3a63db` (2026-12-28) | backend/tests/vc.test.ts (20 tests, 5 new: context/proof format, protected id, legacy policy, proof metadata/context rejection, depth cap) passed; full backend suite 81 files, 762 passed, 2 skipped; tsc 0; SDK pytest collection unavailable on host due missing optional web3 package, but py_compile and isolated VCIssuer check passed. |
+| #275 | [#332](https://github.com/humoge7502/q-trust/pull/332) | `e6c662f` (2026-12-27) | backend/tests/multi-engine-scan-isolation.test.ts (6 tests): temp output isolation, default cwd refusal, explicit in-tree refusal, external output success, symlinked target refusal; full suite 691 passed / 2 skipped; tsc passed. |
+| #277 | [#342](https://github.com/humoge7502/q-trust/pull/342) | `1d5e725` (2026-12-27) | Docker base/runtime builds succeeded; smoke: non-root qtrust, wget absent, curl present, inspector imports, /health 200; /ready 503 deps not_configured. |
+| #279 | [#330](https://github.com/humoge7502/q-trust/pull/330) | `109aaf0` (2026-12-27) | backend/tests/production-enterprise.test.ts |
+| #280 | [#334](https://github.com/humoge7502/q-trust/pull/334) | `167f533` (2026-12-28) | tests/operator-session-bounds.test.ts, qt04-rate-limit.test.ts, qt97-session-rate-limit-lookup.test.ts (21 tests across 3 files): mapping, no-lookup malformed keys, budget, cache/expiry, storage failure with minted token, eviction; full suite 692 passed / 2 skipped; tsc passed. |
+| #285 | [#365](https://github.com/humoge7502/q-trust/pull/365) | `3317864` (2026-12-28) | backend/tests/qt101-billing-entitlements.test.ts (7 tests: monthly/annual/expired/canceled, past_due grace, future/invalid/inactive periods, free plan, quota/summary, Stripe renewal, provider status transitions); billing-provider tests 8; full backend 74 files, 724 passed, 2 skipped; tsc 0. |
+| #287 | [#366](https://github.com/humoge7502/q-trust/pull/366) | `862acea` (2026-12-28) | backend/tests/qt106-certification-anchor-lifecycle.test.ts (3 mocked-getBlock tests: verified/ACTIVE, mismatch, unavailable); negative check base returns ACTIVE fails 2/3; backend+frontend tsc 0; local full suite load timeouts noted, affected tests pass individually (maxWorkers run 726 passed/8 skipped 74/75 before a hook timeout); CI authoritative. |
+| #288 | [#339](https://github.com/humoge7502/q-trust/pull/339) | `b4e2c51` (2026-12-28) | tests/qt104-scan-history-tenant-retention.test.ts (5 tests) + scan-history-store (7 pass/1 skip); negative check 3/5 fail on base; suite 690; tsc 0. |
+| #290 | [#328](https://github.com/humoge7502/q-trust/pull/328) | `0e64c81` (2026-12-27) | backend/tests/risk-roadmap.test.ts |
+| #296 | [#297](https://github.com/humoge7502/q-trust/pull/297) | `739b54b` (2026-12-28) | inspector/tests/schemas/bom-1.7.schema.json, inspector/tests/schemas/cryptography-defs.schema.json, inspector/tests/test_cyclonedx_conformance.py |
+| #301 | [#302](https://github.com/humoge7502/q-trust/pull/302) | `3ad7394` (2026-12-27) | No test file listed in the linked PR diff; verify acceptance before merge. |
+| #317 | [#331](https://github.com/humoge7502/q-trust/pull/331) | `68482d4` (2026-12-28) | PR #331: test-harness environment assertion; combined listener suites ran with zero 'Server listening' lines; full suite repeated twice. |
