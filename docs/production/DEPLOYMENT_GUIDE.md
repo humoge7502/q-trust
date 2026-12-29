@@ -71,12 +71,14 @@ The `migrate` container receives only `QTRUST_MIGRATION_DB_URL`; it does not inh
 runtime's `.env` file. The API container explicitly clears both `POSTGRES_PASSWORD` and
 `QTRUST_MIGRATION_DB_URL`, but with default Compose values both the `api` and `migrate` URLs are
 still derived from `POSTGRES_USER`/`POSTGRES_PASSWORD`, so the API receives the bootstrap
-credential in `QTRUST_PG_URL`. Default Compose values therefore do **not** separate credentials.
-Separation requires explicitly setting `QTRUST_PG_URL` or `QTRUST_COMPOSE_PG_URL` to a separately
-provisioned, least-privilege application role (see the QT-98 role-provisioning rollout) and
-`QTRUST_MIGRATION_DB_URL` to the owner connection. Clearing the two variables does not remove a
-credential already embedded in `QTRUST_PG_URL`. Never give the runtime container the
-bootstrap-admin credential.
+credential in `QTRUST_PG_URL`. Clearing the two variables does not remove a credential already
+embedded in `QTRUST_PG_URL`. Setting `QTRUST_PG_URL` in `.env` alone has no effect on Compose
+because the `environment:` block overrides `env_file`; use `QTRUST_COMPOSE_PG_URL` (read by the
+base file and the auto-loaded override) to point the API at a separately provisioned database, and
+keep `QTRUST_MIGRATION_DB_URL` for the owner connection. Default Compose values therefore do
+**not** separate credentials: full runtime/migration role separation (a distinct least-privilege
+application role) is delivered by the QT-98 `db-role` provisioning rollout stacked on this migration
+runner. Never give the runtime container the bootstrap-admin credential in production.
 
 ```bash
 # Development/source checkout from the repository root. The CLI reads
