@@ -135,9 +135,10 @@ USER qtrust
 # QT-77: the container healthcheck is a LIVENESS probe only. /ready gates on
 # Postgres, Redis, RPC and indexer lag; using it here made a public-RPC blip
 # restart a live process. Orchestrators should use /ready for readiness.
-# Shell form so ${PORT} expands; the server honours PORT (default 3001).
+# Shell form so ${PORT} expands; match the server's empty/0 -> 3001 fallback.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS "http://localhost:${PORT}/health" || exit 1
+    CMD port="${PORT:-3001}"; [ "$port" != "0" ] || port=3001; \
+        curl -fsS "http://localhost:${port}/health" || exit 1
 
 # tini reaps zombies and forwards signals correctly to Node.
 ENTRYPOINT ["/usr/bin/tini", "--"]

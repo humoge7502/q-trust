@@ -80,7 +80,7 @@ export async function registerHealthRoutes(
   app: FastifyInstance,
   deps: ReadinessDeps = defaultDeps,
 ): Promise<void> {
-  app.get("/health", async () => {
+  app.get("/health", { config: { rateLimit: false } }, async () => {
     // Liveness must remain useful before signing credentials are configured.
     // Transaction routes still fail closed on first use; exposing a null
     // relayer here avoids turning local startup probes into 500 responses.
@@ -147,7 +147,7 @@ export async function registerHealthRoutes(
   };
 
   const readyHandler = async (_request: unknown, reply: { code: (n: number) => { send: (b: unknown) => unknown } }) => {
-    const now = Date.now();
+    const now = performance.now();
     const ttl = readyCacheTtlMs();
     if (ttl > 0 && readyCache && now - readyCache.at < ttl) {
       return reply.code(readyCache.code).send(readyCache.body);
@@ -155,7 +155,7 @@ export async function registerHealthRoutes(
     if (!readyInFlight) {
       readyInFlight = computeReadiness()
         .then((result) => {
-          readyCache = { at: Date.now(), ...result };
+          readyCache = { at: performance.now(), ...result };
           return result;
         })
         .finally(() => {

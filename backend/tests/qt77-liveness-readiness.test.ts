@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
 vi.mock("../src/services/attestation.js", () => ({
@@ -9,8 +9,6 @@ vi.mock("../src/services/attestation.js", () => ({
 const { registerHealthRoutes } = await import("../src/routes/health.js");
 import type { ReadinessDeps } from "../src/routes/health.js";
 const { CHAIN_ID } = await import("../src/config.js");
-
-import { vi } from "vitest";
 
 function countingDeps(): { deps: ReadinessDeps; calls: () => number } {
   let calls = 0;
@@ -53,17 +51,47 @@ function healthDeps(overrides: Partial<ReadinessDeps> = {}): ReadinessDeps {
 describe("QT-77 liveness vs readiness", () => {
   it("targets the dependency-free /health endpoint on the configurable PORT in the Dockerfile", () => {
     const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
-    const healthcheck = dockerfile.split("\n").filter((line) => line.includes("curl -fsS"));
-    expect(healthcheck.length).toBeGreaterThan(0);
-    expect(healthcheck.join("\n")).toContain("/health");
-    expect(healthcheck.join("\n")).toContain("${PORT}");
-    expect(healthcheck.join("\n")).not.toContain("/ready");
+    const lines = dockerfile.split("\n");
+    const start = lines.findIndex((line) => line.startsWith("HEALTHCHECK"));
+    expect(start).toBeGreaterThanOrEqual(0);
+    const healthcheck = lines.slice(start);
+    const end = healthcheck.findIndex((line, index) => index > 0 && line.trim() === "");
+    const probe = healthcheck.slice(0, end === -1 ? healthcheck.length : end).join("\n");
+    expect(probe).toContain("curl -fsS");
+    expect(probe).toContain("/health");
+    expect(probe).toContain('port="${PORT:-3001}"');
+    expect(probe).toContain('[ "$port" != "0" ]');
+    expect(probe).not.toContain("/ready");
+  });
+
+  it("exempts /health from the global limiter while leaving other routes limited", async () => {
+    const { default: Fastify } = await import("fastify");
+    const { default: rateLimit } = await import("@fastify/rate-limit");
+    const app = Fastify({ logger: false });
+    await app.register(rateLimit, { max: 1, timeWindow: "1 minute" });
+    await app.register(registerHealthRoutes, healthDeps());
+    try {
+      const healthResponses = [
+        await app.inject({ method: "GET", url: "/health" }),
+        await app.inject({ method: "GET", url: "/health" }),
+      ];
+      expect(healthResponses.map((response) => response.statusCode)).toEqual([200, 200]);
+
+      const readyResponses = [
+        await app.inject({ method: "GET", url: "/ready" }),
+        await app.inject({ method: "GET", url: "/ready" }),
+      ];
+      expect(readyResponses.map((response) => response.statusCode)).toEqual([200, 429]);
+    } finally {
+      await app.close();
+    }
   });
 
   it("caches readiness dependency probes for the configured window", async () => {
     const { default: Fastify } = await import("fastify");
     const prev = process.env.QTRUST_READY_CACHE_MS;
     process.env.QTRUST_READY_CACHE_MS = "30";
+    vi.useFakeTimers({ toFake: ["performance"] });
     const { deps, calls } = countingDeps();
     const app = Fastify({ logger: false });
     await app.register(registerHealthRoutes, deps);
@@ -72,15 +100,17 @@ describe("QT-77 liveness vs readiness", () => {
       expect(first.statusCode).toBe(200);
       expect(calls()).toBe(1);
       // Within the window: served from cache, no new dependency probe.
+      vi.advanceTimersByTime(10);
       const second = await app.inject({ method: "GET", url: "/ready" });
       expect(second.statusCode).toBe(200);
       expect(calls()).toBe(1);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      vi.advanceTimersByTime(21);
       const third = await app.inject({ method: "GET", url: "/ready" });
       expect(third.statusCode).toBe(200);
       expect(calls()).toBe(2);
     } finally {
       await app.close();
+      vi.useRealTimers();
       if (prev === undefined) delete process.env.QTRUST_READY_CACHE_MS;
       else process.env.QTRUST_READY_CACHE_MS = prev;
     }
