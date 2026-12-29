@@ -64,8 +64,11 @@ describe("scan history routes", () => {
     expect(response.statusCode).toBe(200);
     const body = response.json();
 
-    expect(body.totalScans).toBeGreaterThanOrEqual(2);
-    expect(body.totalFindings).toBeGreaterThanOrEqual(10);
+    // QT-104: the response reports retained-window counters, not lifetime totals.
+    expect(body.retainedScans).toBeGreaterThanOrEqual(2);
+    expect(body.retainedFindings).toBeGreaterThanOrEqual(10);
+    expect(body.scope).toBe("deployment");
+    expect(body.retention).toMatchObject({ maxEntries: 10_000, rollingWindow: true });
     const hashes = body.scanHistory.map((e: { targetHash: string }) => e.targetHash);
     expect(hashes).toContain("route-a");
     expect(hashes).toContain("route-b");

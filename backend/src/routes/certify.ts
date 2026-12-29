@@ -9,6 +9,7 @@ import {
   issueCertification,
   verifyCertificationBundle,
 } from "../services/certification.js";
+import { CertifyIssueSchema, CertifyVerifySchema } from "../schemas/index.js";
 
 /**
  * Certification API.
@@ -43,6 +44,7 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
   app.post("/v1/certify", {
     preHandler: requireApiKey,
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+    schema: { body: CertifyIssueSchema },
   }, async (request, reply) => {
     const body = request.body as {
       org?: string;
@@ -104,6 +106,7 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
 
   app.post("/v1/certify/verify", {
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+    schema: { body: CertifyVerifySchema },
   }, async (request, reply) => {
     const body = request.body as {
       bundle?: unknown;
