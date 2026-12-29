@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { readFileSync } from "node:fs";
 import {
   createSecurityEventSink,
   createSecurityEventStore,
@@ -73,6 +74,29 @@ describe("QT-91 security event classification", () => {
         "timestamp",
       ].sort(),
     );
+  });
+});
+
+describe("QT-91 schema ownership", () => {
+  it("creates the table and retention index in migration 008", () => {
+    const sql = readFileSync(
+      new URL("../src/db/migrations/008_security_events.sql", import.meta.url),
+      "utf8",
+    );
+    expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS security_events/);
+    expect(sql).toMatch(
+      /CREATE INDEX IF NOT EXISTS security_events_created_idx\s+ON security_events \(created_at DESC, id DESC\)/,
+    );
+  });
+
+  it("does not execute schema DDL or advisory schema locks at runtime", () => {
+    const source = readFileSync(
+      new URL("../src/services/security-events.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).not.toMatch(/CREATE\s+(?:TABLE|INDEX)/i);
+    expect(source).not.toMatch(/ALTER\s+TABLE/i);
+    expect(source).not.toMatch(/pg_advisory_(?:lock|unlock)/i);
   });
 });
 
@@ -179,6 +203,83 @@ describe("QT-91 bounded security event sink", () => {
     expect(appended).toEqual(["evt-a", "evt-b"]);
     expect(closed).toBe(true);
     expect(sink.stats().pending).toBe(0);
+  });
+
+  it("bounds shutdown when an in-flight write and store.close both hang", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    let storeCloseCalled = false;
+    const stuckStore: SecurityEventStore = {
+      mode: "postgres",
+      append: () => new Promise<void>(() => {}),
+      async list() {
+        return [];
+      },
+      async count() {
+        return 0;
+      },
+      close() {
+        storeCloseCalled = true;
+        return new Promise<void>(() => {});
+      },
+    };
+    const sink = createSecurityEventSink(stuckStore, { maxPending: 1, closeTimeoutMs: 60 });
+    try {
+      const base = securityEventFromAudit(event())!;
+      expect(sink.submit({ ...base, id: "stuck-1" })).toBe(true);
+      expect(sink.submit({ ...base, id: "queued-1" })).toBe(true);
+      const started = Date.now();
+      await sink.close();
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(storeCloseCalled).toBe(true);
+      expect(sink.stats()).toMatchObject({ dropped: 1, written: 0, failed: 0, pending: 1 });
+      expect(sink.submit({ ...base, id: "after-close" })).toBe(false);
+      expect(sink.stats().dropped).toBe(2);
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("sanitizes and bounds database error logs", async () => {
+    const logs: string[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logs.push(args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+    });
+    const secret = "qt91-super-secret-value";
+    const raw =
+      `connect failed for postgres://qtuser:${secret}@db.internal:5432/qtrust?password=${secret} ` +
+      `password=${secret} ` +
+      "A".repeat(20_000);
+    const failingStore: SecurityEventStore = {
+      mode: "postgres",
+      async append() {
+        throw new Error(raw);
+      },
+      async list() {
+        return [];
+      },
+      async count() {
+        return 0;
+      },
+      async close() {
+        // no resources
+      },
+    };
+    const sink = createSecurityEventSink(failingStore, { closeTimeoutMs: 200 });
+    try {
+      expect(sink.submit(securityEventFromAudit(event())!)).toBe(true);
+      await sink.close();
+      expect(sink.stats()).toMatchObject({ failed: 1, written: 0 });
+      const joined = logs.join("\n");
+      expect(joined).toContain("durable write failed");
+      expect(joined).not.toContain(secret);
+      expect(joined).not.toContain("db.internal");
+      expect(joined).not.toContain("postgres://");
+      expect(joined.length).toBeLessThan(2500);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 

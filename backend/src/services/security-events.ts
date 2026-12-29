@@ -21,8 +21,10 @@
  * material and request bodies never reach this API.
  */
 import pg from "pg";
+import type { PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { PG_URL } from "../config.js";
+import { sanitizeErrorForLog } from "./error-sanitizer.js";
 
 const { Pool } = pg;
 
@@ -51,6 +53,12 @@ export interface SecurityEventStoreOptions {
   maxEvents?: number;
   /** Run deterministic retention after this many appends. Default: 100. */
   pruneEvery?: number;
+  /** Client- and server-side query timeout. Default: 5,000 ms. */
+  queryTimeoutMs?: number;
+  /** TCP connection establishment timeout. Default: 5,000 ms. */
+  connectionTimeoutMs?: number;
+  /** Maximum wait for pool.end() before stuck connections are destroyed. Default: 5,000 ms. */
+  closeTimeoutMs?: number;
 }
 
 export interface SecurityEventStore {
@@ -91,11 +99,11 @@ export interface SecurityEventSink {
 const MAX_EVENTS = 10_000;
 const PRUNE_EVERY = 100;
 const TABLE = "security_events";
-/** Distinct advisory-lock key from the evidence/scan-history registries. */
-const SCHEMA_LOCK_KEY = 7_326_004;
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const MAX_PENDING = 1_000;
 const CLOSE_TIMEOUT_MS = 5_000;
+const QUERY_TIMEOUT_MS = 5_000;
+const CONNECTION_TIMEOUT_MS = 5_000;
 
 function positiveInteger(value: number | undefined, fallback: number, name: string): number {
   const resolved = value ?? fallback;
@@ -103,6 +111,74 @@ function positiveInteger(value: number | undefined, fallback: number, name: stri
     throw new Error(`invalid security event ${name}: must be a positive integer`);
   }
   return resolved;
+}
+
+/**
+ * Convert a database failure into a bounded, stable error. Raw driver messages
+ * can echo connection strings or credentials, so they are never returned or
+ * logged directly.
+ */
+function securityEventStorageError(operation: string, error: unknown): Error {
+  const rawCode = (error as { code?: unknown } | null)?.code;
+  const code = typeof rawCode === "string" ? rawCode : undefined;
+  let message: string;
+  switch (code) {
+    case "42P01":
+      message =
+        "security event schema is missing; apply migration 008_security_events.sql";
+      break;
+    case "42501":
+      message = "security event store lacks permission for its table";
+      break;
+    case "57014":
+      message = "security event store query timed out";
+      break;
+    case "53300":
+    case "57P01":
+    case "08006":
+    case "ECONNREFUSED":
+    case "ECONNRESET":
+    case "ETIMEDOUT":
+      message = "security event store is unavailable";
+      break;
+    default:
+      message = `security event ${operation} failed`;
+  }
+  const wrapped = new Error(message) as Error & { code?: string };
+  wrapped.name = "SecurityEventStorageError";
+  if (code) wrapped.code = code;
+  return wrapped;
+}
+
+function logStorageError(context: string, error: unknown): void {
+  const safe = sanitizeErrorForLog(error);
+  const code = safe.code ? ` (${safe.code})` : "";
+  console.error(`[security-events] ${context}: ${safe.name}: ${safe.message}${code}`);
+}
+
+function forceCloseClient(client: PoolClient): void {
+  // A checked-out pg client can be stuck behind a dead socket even after the
+  // client-side query timeout fires. Destroy the transport first so pool.end()
+  // cannot wait forever on it, then end the client (bounded by the caller's
+  // shutdown budget; the returned promise is deliberately not awaited here).
+  const stream = (
+    client as unknown as {
+      connection?: { stream?: { destroy?: (error?: Error) => void } };
+    }
+  ).connection?.stream;
+  try {
+    stream?.destroy?.(new Error("security event pool closed during shutdown"));
+  } catch {
+    // best-effort transport teardown
+  }
+  try {
+    const ending = client.end();
+    if (ending && typeof (ending as Promise<void>).catch === "function") {
+      void (ending as Promise<void>).catch(() => undefined);
+    }
+  } catch {
+    // best-effort client teardown
+  }
 }
 
 function createMemoryStore(maxEvents = MAX_EVENTS): SecurityEventStore {
@@ -167,70 +243,52 @@ function createPostgresStore(
   }
   const maxEvents = positiveInteger(options.maxEvents, MAX_EVENTS, "maxEvents");
   const pruneEvery = positiveInteger(options.pruneEvery, PRUNE_EVERY, "pruneEvery");
+  const queryTimeoutMs = positiveInteger(
+    options.queryTimeoutMs,
+    QUERY_TIMEOUT_MS,
+    "queryTimeoutMs",
+  );
+  const connectionTimeoutMs = positiveInteger(
+    options.connectionTimeoutMs,
+    CONNECTION_TIMEOUT_MS,
+    "connectionTimeoutMs",
+  );
+  const closeTimeoutMs = positiveInteger(options.closeTimeoutMs, CLOSE_TIMEOUT_MS, "closeTimeoutMs");
 
   function openPool() {
-    const created = new Pool({
+    const clients = new Set<PoolClient>();
+    const instance = new Pool({
       connectionString,
       max: 2,
       idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 10_000,
-      query_timeout: 5_000,
+      connectionTimeoutMillis: connectionTimeoutMs,
+      // query_timeout bounds the client wait; statement_timeout cancels the
+      // server-side query; idle_in_transaction_session_timeout prevents a
+      // leaked transaction from keeping a connection checked out forever.
+      query_timeout: queryTimeoutMs,
+      statement_timeout: queryTimeoutMs,
+      idle_in_transaction_session_timeout: queryTimeoutMs,
       keepAlive: true,
     });
-    created.on("error", (err) => {
-      console.error(`[pg] security event pool recycled an idle client: ${err.message}`);
+    instance.on("connect", (client: PoolClient) => {
+      clients.add(client);
     });
-    return created;
+    instance.on("remove", (client: PoolClient) => {
+      clients.delete(client);
+    });
+    instance.on("error", (err: Error) => {
+      logStorageError("pool recycled an idle client", err);
+    });
+    return { instance, clients };
   }
 
   // The pool is created lazily and can be closed/reopened: Fastify shutdown
   // closes it, while a subsequent process-lifetime use (tests, serverless warm
   // reuse) gets a fresh pool rather than an already-ended one.
   let pool: ReturnType<typeof openPool> | null = null;
-  function getPool(): ReturnType<typeof openPool> {
+  function getPool(): ReturnType<typeof openPool>["instance"] {
     if (!pool) pool = openPool();
-    return pool;
-  }
-
-  let schemaReady: Promise<void> | null = null;
-  function ensureSchema(): Promise<void> {
-    if (!schemaReady) {
-      schemaReady = (async () => {
-        // Concurrent cold starts would otherwise race the catalog insert.
-        const client = await getPool().connect();
-        try {
-          await client.query("SELECT pg_advisory_lock($1)", [SCHEMA_LOCK_KEY]);
-          await client.query(
-            `CREATE TABLE IF NOT EXISTS ${table} (
-               id              TEXT PRIMARY KEY,
-               category        TEXT NOT NULL,
-               severity        TEXT NOT NULL,
-               method          TEXT NOT NULL,
-               route           TEXT NOT NULL,
-               status          INTEGER NOT NULL,
-               auth            TEXT NOT NULL,
-               key_fingerprint TEXT,
-               org             TEXT,
-               ip              TEXT NOT NULL,
-               request_id      TEXT NOT NULL,
-               created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-             )`,
-          );
-          await client.query(
-            `CREATE INDEX IF NOT EXISTS ${table}_created_idx ON ${table} (created_at DESC, id DESC)`,
-          );
-        } finally {
-          await client
-            .query("SELECT pg_advisory_unlock($1)", [SCHEMA_LOCK_KEY])
-            .catch(() => undefined);
-          client.release();
-        }
-      })().catch((err) => {
-        schemaReady = null;
-        throw err;
-      });
-    }
-    return schemaReady;
+    return pool.instance;
   }
 
   let appendsSincePrune = 0;
@@ -250,56 +308,92 @@ function createPostgresStore(
   return {
     mode: "postgres",
     async append(event) {
-      await ensureSchema();
       const createdAt = new Date(event.timestamp);
-      await getPool().query(
-        `INSERT INTO ${table} (id, category, severity, method, route, status, auth, key_fingerprint, org, ip, request_id, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          event.id,
-          event.category,
-          event.severity,
-          event.method,
-          event.route,
-          event.status,
-          event.auth,
-          event.keyFingerprint ?? null,
-          event.org ?? null,
-          event.ip,
-          event.requestId,
-          Number.isNaN(createdAt.getTime()) ? new Date() : createdAt,
-        ],
-      );
+      try {
+        await getPool().query(
+          `INSERT INTO ${table} (id, category, severity, method, route, status, auth, key_fingerprint, org, ip, request_id, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            event.id,
+            event.category,
+            event.severity,
+            event.method,
+            event.route,
+            event.status,
+            event.auth,
+            event.keyFingerprint ?? null,
+            event.org ?? null,
+            event.ip,
+            event.requestId,
+            Number.isNaN(createdAt.getTime()) ? new Date() : createdAt,
+          ],
+        );
+      } catch (err) {
+        throw securityEventStorageError("append", err);
+      }
       appendsSincePrune += 1;
       if (appendsSincePrune >= pruneEvery) {
         appendsSincePrune = 0;
         await prune().catch((err) => {
-          console.error(`[pg] security event prune failed: ${err.message}`);
+          logStorageError("prune failed", err);
         });
       }
     },
     async list(limit = 200) {
-      await ensureSchema();
-      const { rows } = await getPool().query<SecurityEventRow>(
-        `SELECT id, category, severity, method, route, status, auth, key_fingerprint, org, ip, request_id, created_at
-         FROM ${table} ORDER BY created_at DESC, id DESC LIMIT $1`,
-        [limit],
-      );
-      return rows.map(rowToRecord).reverse();
+      try {
+        const { rows } = await getPool().query<SecurityEventRow>(
+          `SELECT id, category, severity, method, route, status, auth, key_fingerprint, org, ip, request_id, created_at
+           FROM ${table} ORDER BY created_at DESC, id DESC LIMIT $1`,
+          [limit],
+        );
+        return rows.map(rowToRecord).reverse();
+      } catch (err) {
+        throw securityEventStorageError("read", err);
+      }
     },
     async count() {
-      await ensureSchema();
-      const { rows } = await getPool().query<{ total: string }>(
-        `SELECT COUNT(*)::text AS total FROM ${table}`,
-      );
-      return Number(rows[0]?.total ?? 0);
+      try {
+        const { rows } = await getPool().query<{ total: string }>(
+          `SELECT COUNT(*)::text AS total FROM ${table}`,
+        );
+        return Number(rows[0]?.total ?? 0);
+      } catch (err) {
+        throw securityEventStorageError("count", err);
+      }
     },
     async close() {
       const current = pool;
       pool = null;
-      schemaReady = null;
-      if (current) await current.end();
+      if (!current) return;
+      let timer: NodeJS.Timeout | undefined;
+      let ended = false;
+      const ending = current.instance.end().then(
+        () => true,
+        (err: unknown) => {
+          logStorageError("pool close failed", err);
+          return true;
+        },
+      );
+      try {
+        ended = await Promise.race([
+          ending,
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), closeTimeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (!ended) {
+        const stuck = current.clients.size;
+        for (const client of current.clients) forceCloseClient(client);
+        current.clients.clear();
+        console.error(
+          `[security-events] database pool close timed out after ${closeTimeoutMs}ms; forced ${stuck} stuck connection(s) closed`,
+        );
+      }
     },
   };
 }
@@ -339,9 +433,11 @@ export function createSecurityEventSink(
   const queue: SecurityEventRecord[] = [];
   let active = false;
   let closing = false;
+  let closed = false;
   let dropped = 0;
   let written = 0;
   let failed = 0;
+  let closeInFlight: Promise<void> | null = null;
   const idleWaiters: Array<() => void> = [];
 
   function isIdle(): boolean {
@@ -365,9 +461,7 @@ export function createSecurityEventSink(
             written += 1;
           } catch (err) {
             failed += 1;
-            console.error(
-              `[security-events] durable write failed: ${err instanceof Error ? err.message : String(err)}`,
-            );
+            logStorageError("durable write failed", err);
           }
         }
       } finally {
@@ -410,33 +504,86 @@ export function createSecurityEventSink(
       await waitForIdle();
     },
     async close() {
-      if (closing) return;
+      if (closed) return;
+      if (closeInFlight) return closeInFlight;
       closing = true;
-      let timer: NodeJS.Timeout | undefined;
-      let drained = false;
+      const run = (async () => {
+        const deadline = Date.now() + closeTimeoutMs;
+        let timer: NodeJS.Timeout | undefined;
+        let drained = false;
+        try {
+          drained = await Promise.race([
+            waitForIdle().then(() => true),
+            new Promise<boolean>((resolve) => {
+              timer = setTimeout(() => resolve(false), closeTimeoutMs);
+              timer.unref?.();
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+        if (!drained) {
+          const remaining = queue.length;
+          if (remaining > 0) {
+            queue.splice(0, remaining);
+            dropped += remaining;
+            console.warn(
+              `[security-events] shutdown drain timed out with ${remaining} pending event(s) dropped; total dropped=${dropped}`,
+            );
+          } else {
+            console.warn(
+              "[security-events] shutdown drain timed out while a write was still in flight",
+            );
+          }
+        }
+
+        // Never let a stuck pool.end() outlive the sink's shutdown budget. The
+        // close is still started so the store can clean up on its own bounded
+        // schedule, but shutdown does not await it past the deadline.
+        const remainingBudget = Math.max(0, deadline - Date.now());
+        let storeClose: Promise<void>;
+        try {
+          storeClose = Promise.resolve(store.close());
+        } catch (err) {
+          logStorageError("store close failed", err);
+          storeClose = Promise.resolve();
+        }
+        const closeObserved = storeClose.then(
+          () => true,
+          (err: unknown) => {
+            logStorageError("store close failed", err);
+            return true;
+          },
+        );
+        let storeClosed = false;
+        if (remainingBudget > 0) {
+          let closeTimer: NodeJS.Timeout | undefined;
+          try {
+            storeClosed = await Promise.race([
+              closeObserved,
+              new Promise<boolean>((resolve) => {
+                closeTimer = setTimeout(() => resolve(false), remainingBudget);
+                closeTimer.unref?.();
+              }),
+            ]);
+          } finally {
+            if (closeTimer) clearTimeout(closeTimer);
+          }
+        }
+        if (!storeClosed) {
+          console.error(
+            `[security-events] store close did not finish within the ${closeTimeoutMs}ms shutdown budget; continuing shutdown`,
+          );
+        }
+        closed = true;
+        if (isIdle()) settleIdle();
+      })();
+      closeInFlight = run;
       try {
-        drained = await Promise.race([
-          waitForIdle().then(() => true),
-          new Promise<boolean>((resolve) => {
-            timer = setTimeout(() => resolve(false), closeTimeoutMs);
-          }),
-        ]);
+        await run;
       } finally {
-        if (timer) clearTimeout(timer);
+        closeInFlight = null;
       }
-      if (!drained && queue.length > 0) {
-        const remaining = queue.length;
-        queue.splice(0, remaining);
-        dropped += remaining;
-        reportDropped(dropped, `shutdown drain timed out with ${remaining} pending event(s) dropped`);
-      }
-      try {
-        await store.close();
-      } finally {
-        closing = false;
-      }
-      if (isIdle()) settleIdle();
-      else if (!active && queue.length > 0) startWorker();
     },
   };
 }
