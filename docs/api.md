@@ -101,8 +101,8 @@ Rate limits are documented in [`PERFORMANCE.md`](PERFORMANCE.md) — 147.8 req/s
 | `GET` | `/health` | Server health, `chain_id`, `relayer` | — | `backend/openapi.yaml:72` |
 | `GET` | `/docs` | Swagger UI | — | `@fastify/swagger-ui` |
 | `GET` | `/docs/json` | Raw OpenAPI JSON | — | Proxied from `backend/openapi.yaml` |
-| `GET` | `/metrics` | Prometheus metrics | `X-Api-Key` in production | `prom-client` histogram + gauges |
-| `GET` | `/v1/stats` | Scan counters, history and `historyPersistent` (Postgres-backed when `QTRUST_PG_URL` is set); API-key gated | `X-Api-Key` | `routes/scanner.ts` |
+| `GET` | `/metrics` | Prometheus metrics (host process and internal route labels) | Operator `X-Api-Key` | `prom-client` histogram + gauges |
+| `GET` | `/v1/stats` | Retained-window scan counters: `retainedScans`/`retainedFindings` plus `totalScans`/`totalFindings` compatibility aliases, `retention` bound, history and `historyPersistent` (Postgres-backed when `QTRUST_PG_URL` is set); **operator API key only** — org-bound tenant keys get 403 | Operator `X-Api-Key` | `routes/scanner.ts` |
 
 ### Scan
 
@@ -110,11 +110,13 @@ CBOM/scan routes invoke the real `qtrust_inspector` engine end-to-end (not stubs
 
 | Method | Path | Description | Auth |
 |---|---|---|---|
-| `POST` | `/v1/scan/source` | Source-code crypto scan (`ast_scanner` + `source_scanner`) | `X-Api-Key` |
-| `POST` | `/v1/scan/manifests` | Manifest dependency scan (10+ formats) | `X-Api-Key` |
-| `POST` | `/v1/scan/full` | Full target scan (TLS + source + manifests + binaries + config + PCAP) | `X-Api-Key` |
+| `POST` | `/v1/scan/source` | Host-filesystem source-code crypto scan (`ast_scanner` + `source_scanner`) | Operator `X-Api-Key` |
+| `POST` | `/v1/scan/manifests` | Host-filesystem manifest dependency scan (10+ formats) | Operator `X-Api-Key` |
+| `POST` | `/v1/scan/full` | Host-filesystem full scan (TLS + source + manifests + binaries + config + PCAP) | Operator `X-Api-Key` |
 
 All three accept `ScanRequest` with `target`, `options` (detectors toggles) and return `ScanResult` serialized as CBOM JSON (`qtrust.cbom.v1`) plus optional risk/compliance enrichment.
+
+The three host-filesystem scan routes above, plus `GET /v1/stats` and `GET /metrics`, require an operator credential; tenant-scoped API keys are rejected with `403`. Tenant-scoped keys continue to use `/v1/scan/repo`, `/v1/scan/snippet`, and uploaded-manifest dependency scanning. GPU compute and assurance report requests are metered through the caller's quota.
 
 ### Risk
 
@@ -199,7 +201,7 @@ Planner proxy requires `QTRUST_PLANNER_API_KEY` (audit HIGH-1); returns `503` wh
 | `GET` | `/v1/trust-anchors/{issuer}` | Accreditation from `TrustAnchorRegistry` | — |
 | `GET` | `/v1/revocation/{issuer}` | Revocation Merkle root from `RevocationAnchor` | — |
 | `POST` | `/v1/evaluate` | Policy-based PQC readiness (`confidence` 0–1) | — |
-| `POST` | `/v1/credentials/issue` | Issue W3C VC signed with Ed25519Signature2020 (`did:key` issuer) | `X-Api-Key` |
+| `POST` | `/v1/credentials/issue` | Issue W3C VC (v1.1 context) signed with QTrustEd25519Signature (`did:key` issuer) | `X-Api-Key` |
 | `POST` | `/v1/credentials/verify` | Verify VC cryptographically (fail-closed: structure + expiry + Ed25519 sig vs issuer DID) | — |
 | `GET` | `/v1/revocation/{issuer}` | Revocation root (duplicate listing for discoverability) | — |
 | `POST` | `/v1/webhooks/subscribe` | Subscribe to events (Redis, encrypted secrets) | `X-Api-Key` |

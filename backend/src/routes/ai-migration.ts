@@ -91,6 +91,7 @@ export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<v
   });
 
   app.post("/v1/ai/recommendations", {
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],
@@ -114,6 +115,7 @@ export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<v
   });
 
   app.post("/v1/ai/migrate/assist", {
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],

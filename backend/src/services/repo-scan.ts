@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import type { FastifyBaseLogger } from "fastify";
 import { SCANNER_SERVICE_API_KEY, SCANNER_SERVICE_URL } from "../config.js";
 import { withPythonSlot } from "./python-limiter.js";
+import { subprocessEnv } from "./subprocess-env.js";
 import {
   buildManifest,
   computeFindingsDigest,
@@ -248,6 +249,9 @@ async function scanArchiveLocally(payload: object): Promise<Record<string, unkno
       execFileAsync(pythonBin, [ARCHIVE_SCAN_SCRIPT, "--payload", payloadPath], {
         timeout: SCAN_TIMEOUT_MS,
         maxBuffer: 32 * 1024 * 1024,
+        // QT-82: allowlisted child environment and hard kill on timeout.
+        killSignal: "SIGKILL",
+        env: subprocessEnv(),
       }),
     );
     return JSON.parse(stdout) as Record<string, unknown>;

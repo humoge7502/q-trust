@@ -63,7 +63,8 @@ presented as live chain state.
    model loaded") with regex findings. No account, no wallet.
 2. `/certify` — verify a sample certification bundle offline: digest,
    Merkle evidence, Ed25519 signature, validity window — plus the Phase 6
-   lifecycle state (ACTIVE / EXPIRED / NOT_YET_VALID / REVOKED_UNCHECKED).
+  lifecycle state (ACTIVE / EXPIRED / NOT_YET_VALID / REVOKED_UNCHECKED /
+  ANCHOR_UNAVAILABLE / ANCHOR_MISMATCH).
    Pinning an issuer DID is optional; without a pin the UI says the
    signature proves key possession, not identity.
 3. `/passport` — enter any org address to read its passport; trust-ledger

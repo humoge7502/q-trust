@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import type { FastifyInstance } from "fastify";
 import * as Sentry from "@sentry/node";
+import { redactSensitiveText } from "../services/error-sanitizer.js";
 
 let initialized = false;
 
@@ -41,7 +42,7 @@ export function initSentry(): void {
   // in messages (tx hashes) stay readable.
   const scrub = (value: unknown, depth = 0): unknown => {
     if (depth > 8) return "[depth-limit]";
-    if (typeof value === "string") return value;
+    if (typeof value === "string") return redactSensitiveText(value);
     if (Array.isArray(value)) return value.map((v) => scrub(v, depth + 1));
     if (value && typeof value === "object") {
       return Object.fromEntries(
@@ -83,12 +84,20 @@ export function initSentry(): void {
 
 /** Capture route errors via the Fastify onError hook. No-op without a DSN. */
 export function registerSentryHooks(server: FastifyInstance): void {
-  server.addHook("onError", async (_request, _reply, error) => {
+  server.addHook("onError", async (request, _reply, error) => {
     if (!initialized) return;
     // QT-36: client errors (4xx) are expected traffic, not exceptions —
     // capturing them floods Sentry and hides real 5xx faults.
     const status = (error as { statusCode?: number }).statusCode;
     if (typeof status === "number" && status >= 400 && status < 500) return;
-    Sentry.captureException(error);
+    Sentry.withScope((scope) => {
+      scope.setTag("request_id", request.id);
+      scope.setContext("http_request", {
+        request_id: request.id,
+        method: request.method,
+        route: request.routeOptions?.url ?? "unmatched",
+      });
+      Sentry.captureException(error);
+    });
   });
 }
