@@ -1,6 +1,6 @@
 # Remediation Execution Log
 
-**Last snapshot:** 2026-12-27 17:50 UTC
+**Last detailed round snapshot:** 2026-12-27 17:50 UTC (historical round log; current status is in [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md))
 **Goal status:** ACTIVE - work continues in subsequent rounds.
 
 ## Baseline and preserved state
@@ -26,7 +26,7 @@
   observable dispatch failure logging, real-decoded-log and delivery/HMAC regressions.
 - Evidence: backend 691 passed / 2 skipped; typecheck/build passed; lint 0 errors (11 pre-existing
   warnings); gitleaks no leaks; CI 40 pass / 4 skip / 0 fail / 0 pending.
-- Status: `CI_VERIFIED`; owner review and merge remain.
+- Historical checkpoint status (2026-12-27, before the 2026-12-29 rule; open PRs then used `CI_VERIFIED` for green CI): `CI_VERIFIED`; owner review and merge remained. The current tracker reserves `CI_VERIFIED` for merged PRs only.
 
 ### Issue #317 / backend test harness
 
@@ -39,7 +39,7 @@
   `Server listening` lines.
 - Evidence: combined listener suites 4 files / 11 tests passed; full suite twice 686 passed /
   2 skipped each; typecheck passed; lint 0 errors; CI 40 pass / 4 skip / 0 fail / 0 pending.
-- Status: `CI_VERIFIED`; owner review and merge remain.
+- Historical checkpoint status (2026-12-27, before the 2026-12-29 rule; open PRs then used `CI_VERIFIED` for green CI): `CI_VERIFIED`; owner review and merge remained. The current tracker reserves `CI_VERIFIED` for merged PRs only.
 
 ### CI incident handled
 
@@ -58,8 +58,7 @@
   map to 404; transport, timeout, block-header and unknown failures map to 503.
 - Evidence: `qt67-chain-read-failures.test.ts` 12 passed; full backend 697 passed / 2 skipped;
   typecheck/build passed; lint 0 errors; gitleaks no leaks; PR #336 head e4179f4; CI 40 pass / 4 skip / 0 fail / 0 pending; review=REVIEW_REQUIRED; merge=BLOCKED.
-- Status in generated tracker: `CI_VERIFIED` once all PR #336 checks are green; owner review and
-  merge always remain required.
+- Historical checkpoint status (2026-12-27, old rule allowed `CI_VERIFIED` for an open PR once checks were green): `CI_VERIFIED`; owner review and merge always remained required. PR #336 later merged as `715486c` on 2026-12-28; the current tracker reserves `CI_VERIFIED` for merged PRs only.
 
 ## Round 2 tracker progress
 
