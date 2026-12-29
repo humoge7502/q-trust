@@ -194,8 +194,7 @@ async function readSchemaSnapshot(
   );
 
   const triggers = await client.query(
-    "SELECT c.relname AS table_name, t.tgname, " +
-      "t.tgenabled AS enabled, " +
+    "SELECT c.relname AS table_name, t.tgname, t.tgenabled::text AS enabled, " +
       "pg_get_triggerdef(t.oid) AS definition " +
       "FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid " +
       "JOIN pg_namespace n ON n.oid = c.relnamespace " +
@@ -267,7 +266,7 @@ async function readSchemaSnapshot(
         // pg_get_triggerdef does not encode tgenabled ('O' origin, 'D'
         // disabled, 'R' replica, 'A' always). Compare it explicitly so a
         // disabled append-only trigger cannot be adopted as a valid baseline.
-        String(row.enabled),
+        row.enabled,
         normalizeRoutineDefinition(String(row.definition), schema),
       ]),
     ),
