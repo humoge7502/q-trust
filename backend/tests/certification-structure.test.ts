@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { createHash } from "node:crypto";
+import Fastify from "fastify";
 import { ed25519 } from "@noble/curves/ed25519";
 import type { Address } from "viem";
 import {
@@ -17,6 +18,7 @@ import {
   type VerifyBundleOptions,
 } from "../src/services/certification.js";
 import { canonicalJson, issuerKeyPair } from "../src/services/vc.js";
+import { registerCertifyRoutes } from "../src/routes/certify.js";
 
 /**
  * Verifier tamper matrix.
@@ -121,10 +123,10 @@ beforeEach(async () => {
  * about it is well-formed — only the key behind the DID differs — which is the
  * interesting case for pinning: a self-consistent forgery, not garbage.
  */
-async function issuedWithOtherKey(): Promise<CertificationBundle> {
+async function issuedWithOtherKey(at: Date = NOW): Promise<CertificationBundle> {
   process.env.QTRUST_VC_ISSUER_KEY = OTHER_SEED;
   try {
-    return await issueCertification({ org: ORG, now: NOW }, makeDeps());
+    return await issueCertification({ org: ORG, now: at }, makeDeps());
   } finally {
     process.env.QTRUST_VC_ISSUER_KEY = OUR_SEED;
   }
@@ -160,6 +162,8 @@ describe("baseline", () => {
   it("accepts the untouched bundle", async () => {
     const result = await verifyCertificationBundle(bundle, { now: NOW });
     expect(result.valid).toBe(true);
+    expect(result.issuer_trusted).toBe(true);
+    expect(result.trust_scope).toBe("platform");
     expect(result.reasons).toEqual([]);
     expect(result.chain_anchor).toBe("skipped");
   });
@@ -434,15 +438,60 @@ describe("signature", () => {
     }
   });
 
-  it("documents what an unpinned verifier accepts: any self-consistent key", async () => {
+  it("rejects an untrusted issuer by default while still verifying its signature", async () => {
     const foreign = await issuedWithOtherKey();
     const result = await verifyCertificationBundle(foreign, { now: NOW });
-    // A different issuer, a valid signature over its own content. Without a
-    // pin the verifier can only say "whoever signed this holds that key" — it
-    // cannot say the platform signed it. This is the hole the pin closes.
     expect(foreign.issuer).not.toBe(bundle.issuer);
     expect(result.checked.signature).toBe(true);
-    expect(result.valid).toBe(true);
+    expect(result.issuer_trusted).toBe(false);
+    expect(result.trust_scope).toBe("platform");
+    expect(result.valid).toBe(false);
+    expect(result.reasons).toContain("issuer is not trusted by the platform");
+  });
+
+  it("reports an arbitrary issuer as signature-only and untrusted under allow_any_issuer", async () => {
+    const foreign = await issuedWithOtherKey();
+    const result = await verifyCertificationBundle(foreign, {
+      now: NOW,
+      allow_any_issuer: true,
+    });
+    expect(result.checked.signature).toBe(true);
+    expect(result.issuer_trusted).toBe(false);
+    expect(result.trust_scope).toBe("signature_only");
+    expect(result.valid).toBe(false);
+    expect(result.lifecycle_state).toBe("INVALID");
+    expect(result.reasons.join(" ")).toContain("signature-only verification");
+  });
+
+  it("keeps signature-only opt-in untrusted through the verify route", async () => {
+    const foreign = await issuedWithOtherKey(new Date());
+    const app = Fastify({ logger: false });
+    await registerCertifyRoutes(app);
+    try {
+      await app.ready();
+      const res = await app.inject({
+        method: "POST",
+        url: "/v1/certify/verify",
+        payload: { bundle: foreign, allow_any_issuer: true },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as {
+        checked: { signature: boolean };
+        issuer_trusted: boolean;
+        trust_scope: string;
+        valid: boolean;
+        lifecycle_state: string;
+        reasons: string[];
+      };
+      expect(body.checked.signature).toBe(true);
+      expect(body.issuer_trusted).toBe(false);
+      expect(body.trust_scope).toBe("signature_only");
+      expect(body.valid).toBe(false);
+      expect(body.lifecycle_state).toBe("INVALID");
+      expect(body.reasons.join(" ")).toContain("signature-only verification");
+    } finally {
+      await app.close();
+    }
   });
 
   it("rejects a bundle signed by a different key once the issuer is pinned", async () => {
@@ -451,7 +500,9 @@ describe("signature", () => {
       now: NOW,
       trust_anchor_did: bundle.issuer,
     });
-    expect(result.checked.signature).toBe(false);
+    expect(result.checked.signature).toBe(true);
+    expect(result.issuer_trusted).toBe(false);
+    expect(result.trust_scope).toBe("pinned");
     expect(result.valid).toBe(false);
     expect(result.reasons).toContain("issuer does not match the pinned trust anchor");
   });
@@ -459,6 +510,8 @@ describe("signature", () => {
   it("accepts a bundle pinned to the issuer it names", async () => {
     const result = await tamper([], { trust_anchor_did: bundle.issuer });
     expect(result.valid).toBe(true);
+    expect(result.issuer_trusted).toBe(true);
+    expect(result.trust_scope).toBe("pinned");
     expect(result.reasons).toEqual([]);
   });
 
