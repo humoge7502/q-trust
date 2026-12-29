@@ -20,11 +20,11 @@
 
 | Metric | Count |
 |---|---|
-| Open pull requests | 40 |
+| Open pull requests | 41 |
 | Open issues | 36 |
 | Merged pull requests | 148 |
 
-Open pull requests: #321, #333, #340, #343, #344, #345, #346, #349, #354, #355, #358, #360, #363, #368, #369, #370, #371, #373, #376, #377, #378, #379, #381, #382, #385, #386, #387, #388, #389, #390, #392, #393, #394, #395, #397, #398, #399, #402, #403, #405.
+Open pull requests: #321, #333, #340, #343, #344, #345, #346, #349, #354, #355, #358, #360, #363, #368, #369, #370, #371, #373, #376, #377, #378, #379, #381, #382, #385, #386, #387, #388, #389, #390, #392, #393, #394, #395, #397, #398, #399, #402, #403, #405, #406.
 
 All 67 tracked findings are represented by merged fixes or open remediation PRs (see section 3 and the canonical tracker in PR #333). Supplemental repository-wide security work not in the QT-47…QT-109 set: open PR #390 (node-forge Dependabot alerts #200–#202), open PR #403 (seven Starlette OSV advisories in the ML inference service), and open PR #405 (Dependabot coverage for 16 first-party manifest entries; repository-level automated security fixes enabled). All remain pending owner review/merge.
 
@@ -435,3 +435,5 @@ Round 197 (live governance verification): With main unchanged at `f24be68`, the 
 Main integration verification (2026-12-29): A clean detached worktree at `origin/main` `f24be68` was validated independently of the open PR branches. Backend: `npx vitest run --testTimeout=120000 --hookTimeout=180000` with isolated `QTRUST_DATA_DIR`/`QTRUST_EVIDENCE_DB_PATH` passed **93 files, 845 passed, 2 skipped** (exit 0). Frontend: `npm test` passed **48 files, 380 tests** (exit 0) and `npx tsc --noEmit` passed (exit 0). No files in the worktree were modified. No merges were performed; these results confirm the current merged baseline before the pending PR queue is integrated.
 
 Extended clean-main verification (2026-12-29, clean detached worktree at `f24be68`): Solidity `forge test --root contracts` passed **22 suites / 249 tests** with invariant runs (0 failed, 0 skipped); Python `pytest qtrust_ai scanner-service inspector -q` exited 0 with no failures; ML inference `pytest services/ml-inference/tests -q` passed; `ruff check .` passed; `npm audit --omit=dev --audit-level=high` reported **0 vulnerabilities** in backend, frontend and docs-v2; `docker compose -f docker-compose.demo.yml config --quiet` passed; `docker compose --env-file .env.example -f docker-compose.yml config --quiet` passed only after supplying synthetic required secrets in the process environment (without them it fails closed for `QTRUST_JWT_SECRET`, `QTRUST_KMS_MASTER_KEY`, `QTRUST_BILLING_WEBHOOK_SECRET`, `QTRUST_ML_API_KEY`). Root `python -m unittest discover -s tests` ran 40 tests with two Windows-only errors: `tests/test_automation_catalog.py` resolves `bash` to WSL `C:\Windows\System32\bash.exe`, passes Windows script paths, and then hits WinError 32 during temp-directory cleanup for the two backup scripts; the other 38 tests passed. Re-running both backup `--help` comparisons with Git Bash directly returned exit 0 on both sides and byte-identical 8-line output. No files in the clean worktree were modified. Backend and frontend full-suite results were recorded in the preceding note.
+
+Windows test-portability follow-up (2026-12-29): PR #406 at head `d52ac97` fixes the Windows root-test harness: on Windows `shutil.which("bash")` resolved to WSL's `C:\Windows\System32\bash.exe`, which cannot consume Windows script paths; the new `_posix_bash()` helper prefers Git Bash and passes `Path.as_posix()` arguments. `python -m unittest discover -s tests -v` now passes **40 tests** on Windows (previously 40 ran with 2 cleanup errors). CI is green at **42 successful / 3 skipped**. No application code, dependencies, workflows or security gates changed.
