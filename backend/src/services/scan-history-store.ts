@@ -82,6 +82,19 @@ export interface ScanHistoryStats {
   totalFindings: number;
 }
 
+/**
+ * QT-104: the counters above are computed over the RETAINED rows only; older
+ * rows are pruned at `maxEntries`. Callers must not present them as lifetime
+ * totals.
+ */
+export interface ScanHistoryRetention {
+  maxEntries: number;
+  /** The retention window is bounded: totals describe retained history only. */
+  rollingWindow: boolean;
+  /** Oldest retained timestamp, or null when nothing is retained. */
+  oldestEntryAt: string | null;
+}
+
 export type ScanHistoryMode = "postgres" | "memory";
 
 export interface ScanHistoryStore {
@@ -89,6 +102,7 @@ export interface ScanHistoryStore {
   append(entry: ScanHistoryEntry): Promise<void>;
   list(limit?: number): Promise<ScanHistoryEntry[]>;
   stats(): Promise<ScanHistoryStats>;
+  retention(): Promise<ScanHistoryRetention>;
 }
 
 /** Keep in line with the old in-memory cap; older rows are pruned. */
@@ -118,6 +132,13 @@ function createMemoryStore(): ScanHistoryStore {
       return {
         totalScans: entries.length,
         totalFindings: entries.reduce((sum, entry) => sum + entry.count, 0),
+      };
+    },
+    async retention() {
+      return {
+        maxEntries: MAX_ENTRIES,
+        rollingWindow: true,
+        oldestEntryAt: entries.length > 0 ? entries[0].timestamp : null,
       };
     },
   };
@@ -244,6 +265,24 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
       return {
         totalScans: Number(rows[0]?.total ?? 0),
         totalFindings: Number(rows[0]?.findings ?? 0),
+      };
+    },
+
+    async retention() {
+      await ensureSchema();
+      const { rows } = await pool.query<{ oldest: Date | string | null }>(
+        `SELECT MIN(created_at) AS oldest FROM ${table}`,
+      );
+      const oldest = rows[0]?.oldest ?? null;
+      return {
+        maxEntries: MAX_ENTRIES,
+        rollingWindow: true,
+        oldestEntryAt:
+          oldest === null
+            ? null
+            : oldest instanceof Date
+              ? oldest.toISOString()
+              : String(oldest),
       };
     },
   };
