@@ -35,7 +35,7 @@ Independent Verification → Revocation/Supersession → Updated Trust Passport`
 ## Build & test commands
 
 ```bash
-# Backend (831 passed, 2 skipped expected)
+# Backend (864 passed, 2 skipped expected)
 npm --prefix backend test
 # Frontend (348 passed expected)
 npm --prefix frontend test

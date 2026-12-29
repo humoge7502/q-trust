@@ -26,9 +26,11 @@ The October 2026 topology (`deploy/STATUS.md`) relied on a local Windows host ru
 Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production startup fails closed if required secrets are missing.
 
 A non-production `NODE_ENV` is not an implicit local-development opt-in.
-Staging/test/development deployments must supply the same real secrets and
-known development placeholders are rejected. `QTRUST_LOCAL_DEV=1` permits
-disposable local/demo behavior (and is ignored when `NODE_ENV=production`).
+Staging/test/development deployments must supply the same real JWT/KMS/billing
+secrets and known development placeholders are rejected (the purpose-scoped
+peppers stay optional during the QT-90 transition; see below).
+`QTRUST_LOCAL_DEV=1` permits disposable local/demo behavior (and is ignored
+when `NODE_ENV=production`).
 
 | Variable | Service | Requirement |
 |---|---|---|
