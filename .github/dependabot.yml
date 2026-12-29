@@ -1,0 +1,165 @@
+# Dependabot version updates for every first-party dependency manifest.
+#
+# Scope: one entry per ecosystem, with all first-party directories for that
+# ecosystem listed in the entry (`directories`; `directory` only where there is
+# one location). This keeps all 20 manifests covered without 20 independent
+# update jobs.
+#
+# Version-update noise control:
+# - `open-pull-requests-limit: 1` per entry => at most 5 simultaneous
+#   Dependabot version-update PRs repo-wide (one per ecosystem).
+# - Weekly schedules are staggered Monday-Thursday (Thursday carries both
+#   Docker and Docker Compose at distinct times).
+# - Routine minor/patch updates are grouped across directories by dependency
+#   name (`group-by: dependency-name`); majors remain individual.
+# - Every entry retains the 7-day cooldown.
+#
+# Security updates are a separate Dependabot pipeline enabled in repository
+# settings. They remain automatic: this file's `open-pull-requests-limit`,
+# schedule, cooldown, and version-update groups do not cap or delay them.
+# Every group below is explicitly `applies-to: version-updates`, so security
+# updates are never folded into version-update batches and keep their own
+# separate fixed open-PR limit.
+#
+# Deliberately excluded:
+# - contracts/foundry.lock: Foundry is not a Dependabot ecosystem.
+# - benchmarks/external/**: vendored third-party benchmark fixtures, not
+#   dependencies of the shipped Q-Trust services.
+# - brag-output/**: narrative-tooling manifests with no dependency fields.
+
+version: 2
+
+updates:
+  # ── GitHub Actions ─────────────────────────────────────────────────────
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
+      - "/.github"
+      - "/.github/actions/qtrust-scan"
+      - "/cbom-action"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions-minor-patch:
+        applies-to: "version-updates"
+        group-by: "dependency-name"
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ── npm manifests ──────────────────────────────────────────────────────
+  - package-ecosystem: "npm"
+    directories:
+      - "/backend"
+      - "/frontend"
+      - "/docs-v2"
+      - "/deploy/demo-estate"
+    schedule:
+      interval: "weekly"
+      day: "tuesday"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
+    groups:
+      npm-minor-patch:
+        applies-to: "version-updates"
+        group-by: "dependency-name"
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ── pip manifests ──────────────────────────────────────────────────────
+  - package-ecosystem: "pip"
+    directories:
+      - "/deploy/demo-estate"
+      - "/inspector"
+      - "/planner"
+      - "/planner-service"
+      - "/scanner-service"
+      - "/sdk"
+      - "/services/ml-inference"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
+    groups:
+      pip-minor-patch:
+        applies-to: "version-updates"
+        group-by: "dependency-name"
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ── Docker base images ─────────────────────────────────────────────────
+  - package-ecosystem: "docker"
+    directories:
+      - "/backend"
+      - "/frontend"
+      - "/planner"
+      - "/services/ml-inference"
+    schedule:
+      interval: "weekly"
+      day: "thursday"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
+    groups:
+      docker-minor-patch:
+        applies-to: "version-updates"
+        group-by: "dependency-name"
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ── Docker Compose images ──────────────────────────────────────────────
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "thursday"
+      time: "05:00"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
+    groups:
+      docker-compose-minor-patch:
+        applies-to: "version-updates"
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"

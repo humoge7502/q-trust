@@ -23,6 +23,8 @@ import {
 const FIXTURE_PATH = fileURLToPath(
   new URL("../../sdk/tests/fixtures/certification_bundle.json", import.meta.url),
 );
+// The committed fixture is generated deterministically with the same test seed.
+process.env.QTRUST_VC_ISSUER_KEY = "11".repeat(32);
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as CertificationBundle;
 const AFTER_ISSUANCE = new Date("2026-10-24T13:00:00.000Z");
 
@@ -41,6 +43,7 @@ describe("committed certification fixture (TS -> Python contract)", () => {
     const result = await verifyCertificationBundle(fixture, { now: AFTER_ISSUANCE });
     expect(result.reasons).toEqual([]);
     expect(result.valid).toBe(true);
+    expect(result.issuer_trusted).toBe(true);
     expect(result.expired).toBe(false);
     expect(result.chain_anchor).toBe("skipped");
     expect(result.checked).toEqual({
