@@ -3,7 +3,6 @@ import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
   hashPasswordAsync,
-  passwordResetFingerprint,
   PASSWORD_RESET_TTL_SECONDS,
   revokeAccessTokenShared,
   signAccessToken,
@@ -484,7 +483,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         issued = signPasswordResetToken({
           userId: user.id,
           email: user.email,
-          passwordHash: user.passwordHash,
+          version: user.passwordVersion ?? "initial",
         });
         await deliverEmailToken({
           to: user.email,
@@ -524,7 +523,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         !payload ||
         !user ||
         user.email.toLowerCase() !== payload.email.toLowerCase() ||
-        payload.pv !== passwordResetFingerprint(user.passwordHash)
+        payload.pv !== (user.passwordVersion ?? "initial")
       ) {
         return reply.code(400).send({
           error: "Invalid, expired, or already-used password reset token",

@@ -503,15 +503,9 @@ export function verifyInvitationToken(token: string): InvitationTokenPayload | n
 export interface PasswordResetTokenPayload {
   sub: string;
   email: string;
-  /** Fingerprint of the password hash at issue time (single-use binding). */
+  /** Random per-user password version at issue time (single-use binding). */
   pv: string;
   exp: number;
-}
-
-export function passwordResetFingerprint(passwordHash: string): string {
-  return createHmac("sha256", jwtSecret())
-    .update(`qtrust-password-reset:${passwordHash}`)
-    .digest("hex");
 }
 
 function passwordResetSignature(payloadB64: string): string {
@@ -523,13 +517,13 @@ function passwordResetSignature(payloadB64: string): string {
 export function signPasswordResetToken(params: {
   userId: string;
   email: string;
-  passwordHash: string;
+  version: string;
 }): { token: string; expiresAt: string } {
   const now = Math.floor(Date.now() / 1000);
   const payload: PasswordResetTokenPayload = {
     sub: params.userId,
     email: params.email.trim().toLowerCase(),
-    pv: passwordResetFingerprint(params.passwordHash),
+    pv: params.version,
     exp: now + PASSWORD_RESET_TTL_SECONDS,
   };
   const payloadB64 = b64url(JSON.stringify(payload));
@@ -553,7 +547,9 @@ export function verifyPasswordResetToken(token: string): PasswordResetTokenPaylo
     ) as PasswordResetTokenPayload;
     if (typeof payload.sub !== "string" || payload.sub.length === 0) return null;
     if (typeof payload.email !== "string" || payload.email.length === 0) return null;
-    if (typeof payload.pv !== "string" || !/^[0-9a-f]{64}$/.test(payload.pv)) return null;
+    if (typeof payload.pv !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.pv)) {
+      return null;
+    }
     if (typeof payload.exp !== "number" || payload.exp <= Math.floor(Date.now() / 1000)) {
       return null;
     }
