@@ -38,14 +38,18 @@ export function issueRefreshToken(params: {
   userId: string;
   orgId: string;
   familyId?: string;
+  credentialVersion?: string;
 }): RefreshTokenBundle {
   const raw = newRawToken();
   const expiresAt = new Date(Date.now() + refreshTokenTtlMs()).toISOString();
+  const credentialVersion =
+    params.credentialVersion ?? tenantStore.getUserById(params.userId)?.credentialVersion;
   const rec = tenantStore.createRefreshToken({
     userId: params.userId,
     orgId: params.orgId,
     tokenHash: hashRefreshToken(raw),
     familyId: params.familyId,
+    credentialVersion,
     expiresAt,
   });
   return {
@@ -60,6 +64,7 @@ export type RefreshRotationResult =
       ok: true;
       userId: string;
       orgId: string;
+      credentialVersion?: string;
       refresh: RefreshTokenBundle;
     }
   | {
@@ -92,6 +97,9 @@ export function rotateRefreshToken(rawToken: string): RefreshRotationResult {
     tenantStore.revokeRefreshToken(existing.id);
     return { ok: false, reason: "expired" };
   }
+  if (!existing.credentialVersion) {
+    return { ok: false, reason: "invalid" };
+  }
 
   const nextRaw = newRawToken();
   const expiresAt = new Date(Date.now() + refreshTokenTtlMs()).toISOString();
@@ -100,6 +108,7 @@ export function rotateRefreshToken(rawToken: string): RefreshRotationResult {
     orgId: existing.orgId,
     tokenHash: hashRefreshToken(nextRaw),
     familyId: existing.familyId,
+    credentialVersion: existing.credentialVersion,
     expiresAt,
   });
   tenantStore.markRefreshTokenRotated(existing.id, next.id);
@@ -108,6 +117,7 @@ export function rotateRefreshToken(rawToken: string): RefreshRotationResult {
     ok: true,
     userId: existing.userId,
     orgId: existing.orgId,
+    credentialVersion: existing.credentialVersion,
     refresh: {
       refreshToken: nextRaw,
       refreshTokenExpiresAt: next.expiresAt,

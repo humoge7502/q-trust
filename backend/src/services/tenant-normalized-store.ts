@@ -4,6 +4,7 @@ import type {
   TenantPersistencePool,
   TenantStoreSnapshot,
 } from "./tenant-store.js";
+import { EnterpriseAuthStateUnavailableError } from "./enterprise-auth-state-error.js";
 
 /**
  * F-06 — normalized per-table persistence for TenantStore.
@@ -80,7 +81,23 @@ export async function syncNormalizedState(
   const usersHaveVerification =
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
+  const usersHaveCredentialVersion = await columnExists(client, "users", "credential_version");
+  const invitationConsumptionsTable = await tableExists(
+    client,
+    "enterprise_invitation_consumptions",
+  );
   const refreshTokensTable = await tableExists(client, "enterprise_refresh_tokens");
+  const refreshTokensHaveCredentialVersion =
+    refreshTokensTable &&
+    (await columnExists(client, "enterprise_refresh_tokens", "credential_version"));
+  if (
+    !usersHaveCredentialVersion ||
+    !invitationConsumptionsTable ||
+    !refreshTokensTable ||
+    !refreshTokensHaveCredentialVersion
+  ) {
+    throw new EnterpriseAuthStateUnavailableError();
+  }
 
   // Base tables (no RLS): upsert current owners first so scoped FKs resolve.
   for (const org of state.orgs ?? []) {
@@ -93,18 +110,26 @@ export async function syncNormalizedState(
     );
   }
   for (const user of state.users ?? []) {
+    if (!user.credentialVersion) throw new EnterpriseAuthStateUnavailableError();
     if (usersHaveVerification) {
       await client.query(
-        "INSERT INTO users (id, email, display_name, password_hash, email_verified, email_verified_at, created_at) " +
-          "VALUES ($1, $2, $3, $4, $5, $6, $7) " +
+        "INSERT INTO users (id, email, display_name, password_hash, credential_version, email_verified, email_verified_at, created_at) " +
+          "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) " +
           "ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, display_name = EXCLUDED.display_name, " +
-          "password_hash = EXCLUDED.password_hash, email_verified = EXCLUDED.email_verified, " +
-          "email_verified_at = EXCLUDED.email_verified_at",
+          "password_hash = CASE WHEN users.credential_version = EXCLUDED.credential_version " +
+          "THEN EXCLUDED.password_hash ELSE users.password_hash END, " +
+          "credential_version = CASE WHEN users.credential_version = EXCLUDED.credential_version " +
+          "THEN EXCLUDED.credential_version ELSE users.credential_version END, " +
+          "email_verified = CASE WHEN users.credential_version = EXCLUDED.credential_version " +
+          "THEN EXCLUDED.email_verified ELSE users.email_verified END, " +
+          "email_verified_at = CASE WHEN users.credential_version = EXCLUDED.credential_version " +
+          "THEN EXCLUDED.email_verified_at ELSE users.email_verified_at END",
         [
           user.id,
           user.email,
           user.fullName,
           user.passwordHash,
+          user.credentialVersion,
           user.emailVerified === true,
           user.emailVerifiedAt ?? null,
           user.createdAt,
@@ -112,11 +137,14 @@ export async function syncNormalizedState(
       );
     } else {
       await client.query(
-        "INSERT INTO users (id, email, display_name, password_hash, created_at) " +
-          "VALUES ($1, $2, $3, $4, $5) " +
+        "INSERT INTO users (id, email, display_name, password_hash, credential_version, created_at) " +
+          "VALUES ($1, $2, $3, $4, $5, $6) " +
           "ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, display_name = EXCLUDED.display_name, " +
-          "password_hash = EXCLUDED.password_hash",
-        [user.id, user.email, user.fullName, user.passwordHash, user.createdAt],
+          "password_hash = CASE WHEN users.credential_version = EXCLUDED.credential_version " +
+          "THEN EXCLUDED.password_hash ELSE users.password_hash END, " +
+          "credential_version = CASE WHEN users.credential_version = EXCLUDED.credential_version " +
+          "THEN EXCLUDED.credential_version ELSE users.credential_version END",
+        [user.id, user.email, user.fullName, user.passwordHash, user.credentialVersion, user.createdAt],
       );
     }
   }
@@ -299,27 +327,32 @@ export async function syncNormalizedState(
       await client.query("DELETE FROM subscriptions WHERE org_id = $1", [orgId]);
     }
 
-    if (refreshTokensTable) {
-      const tokens = (state.refreshTokens ?? []).filter((t) => t.orgId === orgId);
-      await deleteStale(client, "enterprise_refresh_tokens", orgId, tokens.map((t) => t.id));
-      for (const token of tokens) {
-        await client.query(
-          "INSERT INTO enterprise_refresh_tokens (id, org_id, user_id, token_hash, family_id, expires_at, " +
-            "revoked_at, replaced_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) " +
-            "ON CONFLICT (id) DO UPDATE SET revoked_at = EXCLUDED.revoked_at, replaced_by = EXCLUDED.replaced_by",
-          [
-            token.id,
-            token.orgId,
-            token.userId,
-            token.tokenHash,
-            token.familyId,
-            token.expiresAt,
-            token.revokedAt,
-            token.replacedBy,
-            token.createdAt,
-          ],
-        );
-      }
+    const tokens = (state.refreshTokens ?? []).filter((t) => t.orgId === orgId);
+    await deleteStale(client, "enterprise_refresh_tokens", orgId, tokens.map((t) => t.id));
+    for (const token of tokens) {
+      if (!token.credentialVersion) throw new EnterpriseAuthStateUnavailableError();
+      await client.query(
+        "INSERT INTO enterprise_refresh_tokens (id, org_id, user_id, token_hash, family_id, " +
+          "credential_version, expires_at, revoked_at, replaced_by, created_at) " +
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) " +
+          "ON CONFLICT (id) DO UPDATE SET " +
+          "revoked_at = COALESCE(enterprise_refresh_tokens.revoked_at, EXCLUDED.revoked_at), " +
+          "replaced_by = COALESCE(enterprise_refresh_tokens.replaced_by, EXCLUDED.replaced_by), " +
+          "credential_version = CASE WHEN enterprise_refresh_tokens.credential_version = EXCLUDED.credential_version " +
+          "THEN EXCLUDED.credential_version ELSE enterprise_refresh_tokens.credential_version END",
+        [
+          token.id,
+          token.orgId,
+          token.userId,
+          token.tokenHash,
+          token.familyId,
+          token.credentialVersion,
+          token.expiresAt,
+          token.revokedAt,
+          token.replacedBy,
+          token.createdAt,
+        ],
+      );
     }
   }
 
@@ -365,18 +398,39 @@ export async function hydrateNormalizedState(
   const usersHaveVerification =
     (await columnExists(pool, "users", "email_verified")) &&
     (await columnExists(pool, "users", "email_verified_at"));
+  const usersHaveCredentialVersion = await columnExists(pool, "users", "credential_version");
+  const invitationConsumptionsTable = await tableExists(
+    pool,
+    "enterprise_invitation_consumptions",
+  );
+  const refreshTokensTable = await tableExists(pool, "enterprise_refresh_tokens");
+  const refreshTokensHaveCredentialVersion =
+    refreshTokensTable &&
+    (await columnExists(pool, "enterprise_refresh_tokens", "credential_version"));
+  if (
+    !usersHaveCredentialVersion ||
+    !invitationConsumptionsTable ||
+    !refreshTokensTable ||
+    !refreshTokensHaveCredentialVersion
+  ) {
+    throw new EnterpriseAuthStateUnavailableError();
+  }
   const usersRes = await pool.query(
     usersHaveVerification
-      ? "SELECT id, email, display_name, password_hash, email_verified, email_verified_at, created_at FROM users"
-      : "SELECT id, email, display_name, password_hash, created_at FROM users",
+      ? "SELECT id, email, display_name, password_hash, credential_version, email_verified, email_verified_at, created_at FROM users"
+      : "SELECT id, email, display_name, password_hash, credential_version, created_at FROM users",
   );
   const users = usersRes.rows.map((r) => {
     const email = String(r.email);
+    const rawVersion = r.credential_version;
+    const credentialVersion = typeof rawVersion === "string" ? rawVersion.trim() : "";
+    if (!credentialVersion) throw new EnterpriseAuthStateUnavailableError();
     return {
       id: String(r.id),
       email,
       fullName: String(r.display_name),
       passwordHash: String(r.password_hash),
+      credentialVersion,
       ...(usersHaveVerification
         ? {
             emailVerified: Boolean(r.email_verified),
@@ -405,7 +459,6 @@ export async function hydrateNormalizedState(
   const auditLogsByOrg: TenantStoreSnapshot["auditLogsByOrg"] = {};
   const subscriptionsByOrg: TenantStoreSnapshot["subscriptionsByOrg"] = {};
   const refreshTokens: NonNullable<TenantStoreSnapshot["refreshTokens"]> = [];
-  const refreshTokensTable = await tableExists(pool, "enterprise_refresh_tokens");
 
   for (const org of orgs) {
     const client = await pool.connect();
@@ -526,24 +579,26 @@ export async function hydrateNormalizedState(
           recordedAt: new Date(String(r.created_at)).toISOString(),
         });
       }
-      if (refreshTokensTable) {
-        const t = await client.query(
-          "SELECT id, org_id, user_id, token_hash, family_id, expires_at, revoked_at, replaced_by, created_at " +
-            "FROM enterprise_refresh_tokens",
-        );
-        for (const r of t.rows) {
-          refreshTokens.push({
-            id: String(r.id),
-            userId: String(r.user_id),
-            orgId: String(r.org_id),
-            tokenHash: String(r.token_hash),
-            familyId: String(r.family_id),
-            expiresAt: new Date(String(r.expires_at)).toISOString(),
-            revokedAt: r.revoked_at ? new Date(String(r.revoked_at)).toISOString() : null,
-            replacedBy: r.replaced_by ? String(r.replaced_by) : null,
-            createdAt: new Date(String(r.created_at)).toISOString(),
-          });
-        }
+      const t = await client.query(
+        "SELECT id, org_id, user_id, token_hash, family_id, credential_version, expires_at, " +
+          "revoked_at, replaced_by, created_at FROM enterprise_refresh_tokens",
+      );
+      for (const r of t.rows) {
+        const rawVersion = r.credential_version;
+        const credentialVersion = typeof rawVersion === "string" ? rawVersion.trim() : "";
+        if (!credentialVersion) throw new EnterpriseAuthStateUnavailableError();
+        refreshTokens.push({
+          id: String(r.id),
+          userId: String(r.user_id),
+          orgId: String(r.org_id),
+          tokenHash: String(r.token_hash),
+          familyId: String(r.family_id),
+          credentialVersion,
+          expiresAt: new Date(String(r.expires_at)).toISOString(),
+          revokedAt: r.revoked_at ? new Date(String(r.revoked_at)).toISOString() : null,
+          replacedBy: r.replaced_by ? String(r.replaced_by) : null,
+          createdAt: new Date(String(r.created_at)).toISOString(),
+        });
       }
       await client.query("COMMIT");
     } catch (err) {
@@ -558,6 +613,13 @@ export async function hydrateNormalizedState(
     }
   }
 
+  const consumedRes = await pool.query(
+    "SELECT jti FROM enterprise_invitation_consumptions ORDER BY consumed_at",
+  );
+  const consumedInvitationIds = consumedRes.rows
+    .map((r) => String(r.jti))
+    .filter((id) => id.length > 0 && id.length <= 128);
+
   return {
     version: 1,
     orgs,
@@ -570,6 +632,7 @@ export async function hydrateNormalizedState(
     subscriptionsByOrg,
     usageRecords,
     refreshTokens,
+    ...(consumedInvitationIds.length > 0 ? { consumedInvitationIds } : {}),
     securityEvents: [],
   };
 }

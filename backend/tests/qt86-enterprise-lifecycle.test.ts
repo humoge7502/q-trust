@@ -473,7 +473,7 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     expect(await verifyPasswordAsync("wrong-password", legacyHash)).toBe(false);
   });
 
-  it("merges snapshot-only credential versions and consumed invitations during normalized hydration", async () => {
+  it("uses normalized lifecycle authority instead of stale snapshot fallback", async () => {
     const now = new Date().toISOString();
     const snapshot = {
       version: 1,
@@ -517,7 +517,12 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
         const text = sql.trim();
         if (text.includes("to_regclass")) {
           return result([
-            { reg: params[0] === "public.organizations" ? "organizations" : null },
+            {
+              reg:
+                typeof params[0] === "string" && params[0].startsWith("public.")
+                  ? params[0].slice("public.".length)
+                  : null,
+            },
           ]);
         }
         if (text.includes("information_schema.columns")) return result([{ ok: 1 }]);
@@ -539,6 +544,7 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
               email: "hydrate@example.com",
               display_name: "Hydrate User",
               password_hash: "scrypt2$32768$8$1$aa$bb",
+              credential_version: "credential-from-normalized",
               email_verified: false,
               email_verified_at: null,
               created_at: now,
@@ -559,6 +565,9 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
         if (/FROM tenant_state_snapshots/.test(text)) {
           return result([{ state: snapshot, version: "1" }]);
         }
+        if (/FROM enterprise_invitation_consumptions/.test(text)) {
+          return result([{ jti: "invitation-from-normalized" }]);
+        }
         return result();
       },
       release() {
@@ -572,8 +581,9 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     const store = new TenantStore({ pool });
     expect(await store.hydrateFromPostgres()).toBe(true);
     expect(store.getUserById("user-hydrate")?.credentialVersion).toBe(
-      "credential-from-snapshot",
+      "credential-from-normalized",
     );
-    expect(store.isInvitationConsumed("invitation-from-snapshot")).toBe(true);
+    expect(store.isInvitationConsumed("invitation-from-normalized")).toBe(true);
+    expect(store.isInvitationConsumed("invitation-from-snapshot")).toBe(false);
   });
 });

@@ -30,6 +30,10 @@ class FakeSnapshotDb implements TenantPersistencePool {
     if (upper.startsWith("CREATE TABLE") || upper.startsWith("ALTER TABLE")) {
       return { rows: [], rowCount: 0 };
     }
+    if (text.includes("SELECT to_regclass($1) AS reg")) {
+      // This fake models a snapshot-only deployment with no normalized schema.
+      return { rows: [{ reg: null }], rowCount: 1 };
+    }
     if (text.includes("SELECT state, version")) {
       return this.row
         ? { rows: [{ state: structuredClone(this.row.state), version: String(this.row.version) }], rowCount: 1 }
