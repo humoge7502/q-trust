@@ -453,6 +453,16 @@ export class TenantStore {
     }
     if (normalized) {
       if (snapshotState) {
+        if (snapshotState.users?.length) {
+          const snapshotVersions = new Map(
+            snapshotState.users.map((user) => [user.id, user.credentialVersion]),
+          );
+          normalized.users = normalized.users.map((user) => {
+            if (user.credentialVersion) return user;
+            const credentialVersion = snapshotVersions.get(user.id);
+            return credentialVersion ? { ...user, credentialVersion } : user;
+          });
+        }
         normalized.securityEvents = [...(snapshotState.securityEvents ?? [])];
         if (!normalized.refreshTokens?.length && snapshotState.refreshTokens?.length) {
           normalized.refreshTokens = [...snapshotState.refreshTokens];

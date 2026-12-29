@@ -1,7 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID, scryptSync } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { TenantStore, tenantStore } from "../src/services/tenant-store.js";
+import {
+  TenantStore,
+  tenantStore,
+  type TenantPersistencePool,
+  type TenantPersistenceResult,
+} from "../src/services/tenant-store.js";
 import {
   hashPassword,
   hashPasswordAsync,
@@ -245,6 +250,40 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     expect(foreignOrg.json()).toMatchObject({ code: "organization_access_denied" });
   });
 
+  it("accepts an invitation only once under concurrent redemption", async () => {
+    const owner = await onboard(uniqueEmail("race-owner"), "Invitation Race Co");
+    const inviteeEmail = uniqueEmail("race-invitee");
+    const invitation = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+      payload: { email: inviteeEmail, fullName: "Race Invitee", role: "analyst" },
+    });
+    expect(invitation.statusCode).toBe(202);
+    const token = invitation.json().token as string;
+    const results = await Promise.all([
+      server.inject({
+        method: "POST",
+        url: "/v1/enterprise/auth/invitations/accept",
+        payload: { token, password: PASSWORD },
+      }),
+      server.inject({
+        method: "POST",
+        url: "/v1/enterprise/auth/invitations/accept",
+        payload: { token, password: PASSWORD },
+      }),
+    ]);
+    expect(results.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+    expect(
+      results.find((r) => r.statusCode === 409)?.json(),
+    ).toMatchObject({ code: "invitation_already_used" });
+    expect(
+      tenantStore
+        .listOrgMembers(owner.organization.id)
+        .filter((m) => m.email === inviteeEmail),
+    ).toHaveLength(1);
+  });
+
   it("resets a password once and revokes existing refresh tokens", async () => {
     const email = uniqueEmail("recovery");
     await onboard(email, "Recovery Co");
@@ -392,5 +431,109 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     expect(verifyPassword(PASSWORD, legacyHash)).toBe(true);
     expect(await verifyPasswordAsync(PASSWORD, legacyHash)).toBe(true);
     expect(await verifyPasswordAsync("wrong-password", legacyHash)).toBe(false);
+  });
+
+  it("merges snapshot-only credential versions and consumed invitations during normalized hydration", async () => {
+    const now = new Date().toISOString();
+    const snapshot = {
+      version: 1,
+      orgs: [
+        { id: "org-hydrate", slug: "org-hydrate", name: "Hydrate Co", planTier: "free", createdAt: now },
+      ],
+      users: [
+        {
+          id: "user-hydrate",
+          email: "hydrate@example.com",
+          fullName: "Hydrate User",
+          passwordHash: "scrypt2$32768$8$1$aa$bb",
+          credentialVersion: "credential-from-snapshot",
+          createdAt: now,
+        },
+      ],
+      memberships: [
+        {
+          id: "member-hydrate",
+          orgId: "org-hydrate",
+          userId: "user-hydrate",
+          role: "owner",
+          createdAt: now,
+        },
+      ],
+      apiKeys: [],
+      projects: [],
+      assets: [],
+      auditLogsByOrg: {},
+      subscriptionsByOrg: {},
+      usageRecords: [],
+      securityEvents: [],
+      consumedInvitationIds: ["invitation-from-snapshot"],
+    };
+    const result = (rows: Array<Record<string, unknown>> = []): TenantPersistenceResult => ({
+      rows,
+      rowCount: rows.length,
+    });
+    const client = {
+      async query(sql: string, params: unknown[] = []): Promise<TenantPersistenceResult> {
+        const text = sql.trim();
+        if (text.includes("to_regclass")) {
+          return result([
+            { reg: params[0] === "public.organizations" ? "organizations" : null },
+          ]);
+        }
+        if (text.includes("information_schema.columns")) return result([{ ok: 1 }]);
+        if (/FROM organizations/.test(text)) {
+          return result([
+            {
+              id: "org-hydrate",
+              slug: "org-hydrate",
+              name: "Hydrate Co",
+              plan_tier: "free",
+              created_at: now,
+            },
+          ]);
+        }
+        if (/FROM users/.test(text)) {
+          return result([
+            {
+              id: "user-hydrate",
+              email: "hydrate@example.com",
+              display_name: "Hydrate User",
+              password_hash: "scrypt2$32768$8$1$aa$bb",
+              email_verified: false,
+              email_verified_at: null,
+              created_at: now,
+            },
+          ]);
+        }
+        if (/FROM memberships/.test(text)) {
+          return result([
+            {
+              id: "member-hydrate",
+              org_id: "org-hydrate",
+              user_id: "user-hydrate",
+              role: "owner",
+              created_at: now,
+            },
+          ]);
+        }
+        if (/FROM tenant_state_snapshots/.test(text)) {
+          return result([{ state: snapshot, version: "1" }]);
+        }
+        return result();
+      },
+      release() {
+        // no-op fake client
+      },
+    };
+    const pool: TenantPersistencePool = {
+      query: (sql, params) => client.query(sql, params),
+      connect: async () => client,
+    };
+    const store = new TenantStore({ pool });
+    expect(await store.hydrateFromPostgres()).toBe(true);
+    expect(store.getUserById("user-hydrate")?.credentialVersion).toBe(
+      "credential-from-snapshot",
+    );
+    expect(store.isInvitationConsumed("invitation-from-snapshot")).toBe(true);
   });
 });
