@@ -12,13 +12,14 @@ import {
 
 const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
 const DB_DIR = fileURLToPath(new URL("../src/db/", import.meta.url));
-const EXPECTED = [
+const LEGACY_EXPECTED = [
   "000_baseline",
   "001_dependency_scans",
   "002_enterprise_saas",
   "003_enterprise_auth",
   "004_enterprise_roles_expansion",
 ];
+const EXPECTED = [...LEGACY_EXPECTED, "005_tenant_state_snapshots"];
 const LEGACY_MIGRATION_FILES = [
   "001_dependency_scans.sql",
   "002_enterprise_saas.sql",
@@ -142,7 +143,11 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
           "VALUES ('legacy-org', 'legacy', 'Legacy', 'free', 'active')",
       );
       const adopted = await runMigrations(existingPool);
-      expect(adopted).toEqual({ applied: [], skipped: [], adopted: EXPECTED });
+      expect(adopted).toEqual({
+        applied: ["005_tenant_state_snapshots"],
+        skipped: [],
+        adopted: LEGACY_EXPECTED,
+      });
       const preserved = await existingPool.query(
         "SELECT name FROM organizations WHERE id = 'legacy-org'",
       );
@@ -205,7 +210,11 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
       expect(interrupted.rows[0].n).toBe(0);
 
       const restarted = await runMigrations(targetPool);
-      expect(restarted).toEqual({ applied: [], skipped: [], adopted: EXPECTED });
+      expect(restarted).toEqual({
+        applied: ["005_tenant_state_snapshots"],
+        skipped: [],
+        adopted: LEGACY_EXPECTED,
+      });
       const committed = await targetPool.query(
         "SELECT version FROM schema_migrations ORDER BY version",
       );
