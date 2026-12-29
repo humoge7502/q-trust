@@ -80,5 +80,5 @@ Before merge, confirm:
 4. Add regression tests; run focused, full relevant suites, typecheck/lint/build/build-relevant checks.
 5. Fetch and merge current `main`; resolve overlap conflicts preserving both controls; rerun.
 6. Commit descriptively, verify remote head/ancestry, fast-forward push (no force push).
-7. Record verification and remaining blockers in the remediation reports; request re-review only when checks are green.
+7. Record verification and remaining blockers in the canonical [#333 remediation tracker](https://github.com/humoge7502/q-trust/pull/333) (`reports/remediation/MASTER_REMEDIATION_TRACKER.md`), not duplicate PR-local reports; request re-review only when checks are green.
 8. Escalate owner decisions for merges, closures, production changes and branch protection.
