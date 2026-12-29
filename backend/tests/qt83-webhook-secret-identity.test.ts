@@ -52,6 +52,7 @@ class FakeRedis {
   status = "ready";
   sets = new Map<string, Set<string>>();
   locks = new Map<string, string>();
+  versions = new Map<string, string>();
 
   async set(key: string, value: string, ...args: string[]): Promise<"OK" | null> {
     if (args.includes("NX") && this.locks.has(key)) return null;
@@ -59,12 +60,80 @@ class FakeRedis {
     return "OK";
   }
 
-  async eval(_script: string, _numKeys: number, key: string, token: string): Promise<number> {
-    if (this.locks.get(key) === token) {
-      this.locks.delete(key);
-      return 1;
+  async get(key: string): Promise<string | null> {
+    return this.versions.get(key) ?? null;
+  }
+
+  async sadd(key: string, value: string): Promise<number> {
+    let set = this.sets.get(key);
+    if (!set) {
+      set = new Set<string>();
+      this.sets.set(key, set);
     }
-    return 0;
+    if (set.has(value)) return 0;
+    set.add(value);
+    return 1;
+  }
+
+  async srem(key: string, value: string): Promise<number> {
+    const set = this.sets.get(key);
+    if (!set?.delete(value)) return 0;
+    if (set.size === 0) this.sets.delete(key);
+    return 1;
+  }
+
+  async eval(
+    _script: string,
+    numKeys: number,
+    ...args: Array<string | number>
+  ): Promise<number> {
+    if (numKeys === 1) {
+      const key = String(args[0]);
+      const token = String(args[1]);
+      if (this.locks.get(key) === token) {
+        this.locks.delete(key);
+        return 1;
+      }
+      return 0;
+    }
+
+    const lockKey = String(args[0]);
+    const versionKey = String(args[1]);
+    const token = String(args[2]);
+    const expectedVersion = String(args[3]);
+    const removalCount = Number(args[4]);
+    const values = args.slice(5).map(String);
+    const removals: Array<{ key: string; value: string }> = [];
+    for (let i = 0; i < removalCount; i++) {
+      removals.push({ key: values[i * 2], value: values[i * 2 + 1] });
+    }
+    const additions: Array<{ key: string; value: string }> = [];
+    for (let i = removalCount * 2; i + 1 < values.length; i += 2) {
+      additions.push({ key: values[i], value: values[i + 1] });
+    }
+    if (this.locks.get(lockKey) !== token) return -1;
+    const currentVersion = this.versions.get(versionKey) ?? "0";
+    if (currentVersion !== expectedVersion) return -2;
+
+    let removed = 0;
+    const next = new Map<string, Set<string>>();
+    for (const [key, set] of this.sets) next.set(key, new Set(set));
+    for (const { key, value } of removals) {
+      const set = next.get(key);
+      if (set?.delete(value)) removed += 1;
+      if (set && set.size === 0) next.delete(key);
+    }
+    for (const { key, value } of additions) {
+      let set = next.get(key);
+      if (!set) {
+        set = new Set<string>();
+        next.set(key, set);
+      }
+      set.add(value);
+    }
+    this.sets = next;
+    this.versions.set(versionKey, String(Number(currentVersion) + 1));
+    return removed;
   }
 
   async smembers(key: string): Promise<string[]> {
