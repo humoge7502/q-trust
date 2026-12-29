@@ -478,8 +478,9 @@ export async function getMigrationsByOrg(
 export async function getMigration(
   migrationId: string,
 ): Promise<MigrationInfo | null> {
+  const id = parseAssetId(migrationId);
   try {
-    const m = await migrationRegistry.read.getMigration([parseAssetId(migrationId)]);
+    const m = await migrationRegistry.read.getMigration([id]);
     return {
       migration_id: migrationId,
       asset_id: m.assetId,
