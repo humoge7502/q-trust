@@ -284,6 +284,46 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     ).toHaveLength(1);
   });
 
+  it("does not create duplicate users when two invitations for one email are accepted concurrently", async () => {
+    const owner = await onboard(uniqueEmail("dual-owner"), "Dual Invitation Co");
+    const inviteeEmail = uniqueEmail("dual-invitee");
+    const headers = { authorization: `Bearer ${owner.accessToken}` };
+    const firstInvite = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers,
+      payload: { email: inviteeEmail, fullName: "Dual Invitee", role: "analyst" },
+    });
+    const secondInvite = await server.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers,
+      payload: { email: inviteeEmail, fullName: "Dual Invitee", role: "analyst" },
+    });
+    expect(firstInvite.statusCode).toBe(202);
+    expect(secondInvite.statusCode).toBe(202);
+    const tokens = [firstInvite.json().token as string, secondInvite.json().token as string];
+    const results = await Promise.all(
+      tokens.map((token) =>
+        server.inject({
+          method: "POST",
+          url: "/v1/enterprise/auth/invitations/accept",
+          payload: { token, password: PASSWORD },
+        }),
+      ),
+    );
+    expect(results.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+    expect(
+      results.find((r) => r.statusCode === 409)?.json(),
+    ).toMatchObject({ code: "membership_exists" });
+    expect(tenantStore.getUserByEmail(inviteeEmail)).not.toBeNull();
+    expect(
+      tenantStore
+        .listOrgMembers(owner.organization.id)
+        .filter((m) => m.email === inviteeEmail),
+    ).toHaveLength(1);
+  });
+
   it("resets a password once and revokes existing refresh tokens", async () => {
     const email = uniqueEmail("recovery");
     await onboard(email, "Recovery Co");

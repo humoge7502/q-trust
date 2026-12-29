@@ -453,6 +453,20 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           code: "invitation_already_used",
         });
       }
+      if (!user) {
+        user = tenantStore.getUserByEmail(invitation.email);
+        if (user) {
+          const existing = tenantStore.getMembershipForUser(user.id, invitation.orgId);
+          if (existing) {
+            tenantStore.consumeInvitation(invitation.jti);
+            return reply.code(409).send({
+              error: "This user is already a member of the organization",
+              code: "membership_exists",
+              membershipId: existing.id,
+            });
+          }
+        }
+      }
       tenantStore.consumeInvitation(invitation.jti);
       if (!user) {
         user = tenantStore.createUser({
