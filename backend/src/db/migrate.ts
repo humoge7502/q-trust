@@ -194,7 +194,7 @@ async function readSchemaSnapshot(
   );
 
   const triggers = await client.query(
-    "SELECT c.relname AS table_name, t.tgname, " +
+    "SELECT c.relname AS table_name, t.tgname, t.tgenabled::text AS enabled, " +
       "pg_get_triggerdef(t.oid) AS definition " +
       "FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid " +
       "JOIN pg_namespace n ON n.oid = c.relnamespace " +
@@ -263,6 +263,7 @@ async function readSchemaSnapshot(
       JSON.stringify([
         row.table_name,
         row.tgname,
+        row.enabled,
         normalizeRoutineDefinition(String(row.definition), schema),
       ]),
     ),
