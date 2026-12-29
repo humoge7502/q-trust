@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   hydrateNormalizedState,
   syncNormalizedState,
@@ -23,6 +23,9 @@ const PROJECT_B = "66666666-6666-4666-8666-666666666666";
 const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
 const MIGRATION_DIR = fileURLToPath(new URL("../src/db/migrations/", import.meta.url));
 const ROLE_PASSWORD = ["qt98", "test", "password"].join("-");
+process.env.QTRUST_SERVERLESS = "1";
+process.env.QTRUST_STANDALONE = "0";
+process.env.QTRUST_RATE_LIMIT_MAX = "0";
 const RLS_TABLES = [
   "projects",
   "crypto_assets",
@@ -600,4 +603,21 @@ describe.skipIf(!PG_TEST_URL)("QT-98 two-org Postgres isolation with restricted 
       await bootstrap.end();
     }
   }, 180_000);
+});
+
+describe("QT-98 buildServer hydration fail-closed", () => {
+  it("rejects startup when tenant hydration fails instead of continuing in-memory", async () => {
+    const { buildServer } = await import("../src/server.js");
+    const { tenantStore } = await import("../src/services/tenant-store.js");
+    const spy = vi
+      .spyOn(tenantStore, "hydrateFromPostgres")
+      .mockRejectedValueOnce(new Error("normalized RLS role rejected"));
+    try {
+      await expect(buildServer({ logger: false })).rejects.toThrow(
+        /normalized RLS role rejected/,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
