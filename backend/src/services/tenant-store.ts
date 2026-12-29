@@ -761,6 +761,8 @@ export class TenantStore {
       // QT-86: hash the canonical exported state (after importState normalizes
       // derived fields such as credentialVersion) so an unchanged hydrated
       // store is not mistaken for having pending local writes.
+      // This is a change-detection digest, not a password hash.
+      // codeql[js/insufficient-password-hash]
       this.lastPersistedHash = createHash("sha256")
         .update(JSON.stringify(this.exportState()))
         .digest("hex");
@@ -773,6 +775,8 @@ export class TenantStore {
     }
     this.importState(snapshotState);
     this.persistedVersion = Number.isFinite(version) ? version : 0;
+    // Change-detection digest of the full snapshot, not a password hash.
+    // codeql[js/insufficient-password-hash]
     this.lastPersistedHash = createHash("sha256")
       .update(JSON.stringify(this.exportState()))
       .digest("hex");
