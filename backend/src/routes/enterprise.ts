@@ -212,6 +212,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           email: user.email,
           orgId: membership.orgId,
           role: membership.role,
+          credentialVersion: user.credentialVersion,
         });
         const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
         tenantStore.appendAuditLog({
@@ -267,6 +268,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         email: user.email,
         orgId: membership.orgId,
         role: membership.role,
+        credentialVersion: user.credentialVersion,
       });
       tenantStore.appendAuditLog({
         orgId: membership.orgId,

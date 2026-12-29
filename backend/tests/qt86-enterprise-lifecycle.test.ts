@@ -226,6 +226,7 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     });
     expect(login.statusCode).toBe(200);
     const oldRefreshToken = login.json().refreshToken as string;
+    const oldAccessToken = login.json().accessToken as string;
 
     const unknownEmail = uniqueEmail("unknown");
     const unknown = await server.inject({
@@ -255,6 +256,13 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     expect(reset.statusCode).toBe(200);
     expect(reset.json().reset).toBe(true);
     expect(reset.json().refreshTokensRevoked).toBeGreaterThanOrEqual(1);
+
+    const oldAccess = await server.inject({
+      method: "GET",
+      url: "/v1/enterprise/auth/me",
+      headers: { authorization: `Bearer ${oldAccessToken}` },
+    });
+    expect(oldAccess.statusCode).toBe(401);
 
     const refresh = await server.inject({
       method: "POST",

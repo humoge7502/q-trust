@@ -105,6 +105,7 @@ describe("D-13 org-scoped relay/write access", () => {
       email: "owner@d13.example",
       orgId,
       role: "owner",
+      credentialVersion: tenantStore.getUserById(userId)?.credentialVersion,
     }).token;
   }
 

@@ -107,6 +107,9 @@ export function revalidatedEnterpriseUser(
 ): AccessTokenClaims | null {
   const membership = tenantStore.getMembershipForUser(claims.sub, claims.orgId);
   if (!membership) return null;
+  const user = tenantStore.getUserById(claims.sub);
+  if (!user) return null;
+  if (user.credentialVersion && claims.cv !== user.credentialVersion) return null;
   return { ...claims, role: membership.role };
 }
 

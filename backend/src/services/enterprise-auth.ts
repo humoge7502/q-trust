@@ -35,6 +35,8 @@ export interface AccessTokenClaims {
   email: string;
   orgId: string;
   role: EnterpriseRole;
+  /** QT-86: credential version at issue time (password reset invalidates). */
+  cv?: string;
   /** Unique token id — enables per-token revocation (logout). */
   jti: string;
   iat: number;
@@ -298,6 +300,7 @@ export function signAccessToken(params: {
   email: string;
   orgId: string;
   role: EnterpriseRole;
+  credentialVersion?: string;
 }): { token: string; expiresAt: string } {
   const now = Math.floor(Date.now() / 1000);
   const claims: AccessTokenClaims = {
@@ -306,6 +309,7 @@ export function signAccessToken(params: {
     email: params.email,
     orgId: params.orgId,
     role: params.role,
+    ...(params.credentialVersion ? { cv: params.credentialVersion } : {}),
     jti: randomUUID(),
     iat: now,
     exp: now + TOKEN_TTL_SECONDS,
