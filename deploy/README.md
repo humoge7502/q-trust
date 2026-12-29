@@ -204,7 +204,8 @@ appears in the dashboard.
 - **Relayer**: requires Base Sepolia ETH. Guardrails in `.env` stop broadcasts
   below `QTRUST_RELAYER_MIN_BALANCE_ETH`, above global/per-org daily caps, or
   above the fee ceiling. Writes are queued, receipt-reconciled, and serialized
-  across replicas with the shared Redis nonce lease.
+  across replicas with the shared Redis nonce lease, renewed while a broadcast
+  runs and fenced immediately before each submission (lease loss fails closed).
 - **Planner**: private service; only reachable from the backend with
   `QTRUST_PLANNER_API_KEY`.
 - **Observability**: the compose stack ships Prometheus/Grafana/Alertmanager

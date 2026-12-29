@@ -17,6 +17,9 @@ process.env.QTRUST_AUDIT_REGISTRY_ADDRESS = "0x" + "33".repeat(20);
 process.env.QTRUST_RELAYER_MAX_QUEUE = "1";
 process.env.QTRUST_RELAYER_QUEUE_TIMEOUT_MS = "100";
 process.env.QTRUST_RELAYER_RECEIPT_TIMEOUT_MS = "1000";
+process.env.QTRUST_RELAYER_MIN_BALANCE_ETH = "0.01";
+process.env.QTRUST_RELAYER_TX_RESERVE_ETH = "0.01";
+process.env.QTRUST_RELAYER_DAILY_SPEND_CAP_ETH = "0.015";
 process.env.QTRUST_API_KEYS = "operator-test-key";
 
 class FakeRedis {
@@ -41,15 +44,23 @@ class FakeRedis {
   }
 
   async eval(
-    _script: string,
+    script: string,
     _numKeys: number,
     key: string,
     token: string,
+    ...args: unknown[]
   ): Promise<number> {
     const entry = this.store.get(key);
     if (!entry || entry.value !== token) return 0;
-    this.store.delete(key);
-    return 1;
+    if (script.includes("pexpire")) {
+      entry.expiresAt = Date.now() + Number(args[0]);
+      return 1;
+    }
+    if (script.includes("del")) {
+      this.store.delete(key);
+      return 1;
+    }
+    return 0;
   }
 
   async lpush(key: string, value: string): Promise<number> {
@@ -77,25 +88,27 @@ class FakeRedis {
 const fakeRedis = new FakeRedis();
 setSharedRedisForTests(fakeRedis as unknown as Redis);
 
-const { writeContract, waitForTransactionReceipt, readContract } = vi.hoisted(() => ({
+const { writeContract, waitForTransactionReceipt, readContract, getBalance, getBlock } = vi.hoisted(() => ({
   writeContract: vi.fn(),
   waitForTransactionReceipt: vi.fn(),
   readContract: vi.fn(),
+  getBalance: vi.fn(),
+  getBlock: vi.fn(),
 }));
 
 vi.mock("../src/services/rpc-pool.js", () => ({
   getPublicClient: () => ({
     waitForTransactionReceipt,
     readContract,
-    getBalance: vi.fn(async () => 10n ** 18n),
-    getBlock: vi.fn(async () => ({ baseFeePerGas: undefined })),
+    getBalance,
+    getBlock,
   }),
   getWalletClient: () => ({ writeContract }),
 }));
 
 const { registerCBOM, withRelayerContractWrite } =
   await import("../src/services/attestation.js");
-const { RelayerQueueFullError, RelayerReceiptTimeoutError } =
+const { RelayerLeaseLostError, RelayerQueueFullError, RelayerReceiptTimeoutError } =
   await import("../src/services/relayer-queue.js");
 
 const successReceipt = {
@@ -115,6 +128,8 @@ describe("QT-69 relayer write reconciliation", () => {
     vi.clearAllMocks();
     fakeRedis.store.clear();
     fakeRedis.lists.clear();
+    getBalance.mockResolvedValue(10n ** 18n);
+    getBlock.mockResolvedValue({ baseFeePerGas: undefined });
     writeContract.mockResolvedValue(TX_HASH);
     waitForTransactionReceipt.mockResolvedValue(successReceipt);
   });
@@ -179,6 +194,30 @@ describe("QT-69 relayer write reconciliation", () => {
     );
   });
 
+  it("releases the nonce lease before receipt confirmation so another write can proceed", async () => {
+    let resolveFirstReceipt!: (receipt: typeof successReceipt) => void;
+    waitForTransactionReceipt.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirstReceipt = resolve;
+        }),
+    );
+    const first = registerCBOM(
+      { cbomHash: CBOM_HASH, metadataURI: "ipfs://first-pending" },
+      { budgetScope: "org:tenant-a" },
+    );
+    await vi.waitFor(() => expect(waitForTransactionReceipt).toHaveBeenCalledTimes(1));
+    expect(fakeRedis.store.has("qtrust:relayer:nonce:lock")).toBe(false);
+
+    const second = await registerCBOM(
+      { cbomHash: CBOM_HASH, metadataURI: "ipfs://second" },
+      { budgetScope: "org:tenant-b" },
+    );
+    expect(second).toEqual({ txHash: TX_HASH });
+    resolveFirstReceipt(successReceipt);
+    await expect(first).resolves.toEqual({ txHash: TX_HASH });
+  });
+
   it("routes the generic guarded contract write through receipt confirmation too", async () => {
     const hash = await withRelayerContractWrite(
       "0x" + "11".repeat(20) as `0x${string}`,
@@ -189,6 +228,41 @@ describe("QT-69 relayer write reconciliation", () => {
     );
     expect(hash).toBe(TX_HASH);
     expect(waitForTransactionReceipt).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed when the lease is lost before broadcast, releases the budget hold, and records no spend", async () => {
+    let resumeBalance!: () => void;
+    const balanceGate = new Promise<void>((resolve) => {
+      resumeBalance = resolve;
+    });
+    getBalance.mockImplementationOnce(async () => {
+      await balanceGate;
+      return 10n ** 18n;
+    });
+    const lost = registerCBOM(
+      { cbomHash: CBOM_HASH, metadataURI: "ipfs://lease-lost" },
+      { budgetScope: "org:tenant-a" },
+    );
+    await vi.waitFor(() => expect(getBalance).toHaveBeenCalledTimes(1));
+    const lockKey = "qtrust:relayer:nonce:lock";
+    expect(fakeRedis.store.has(lockKey)).toBe(true);
+    // Simulate expiry/takeover while the broadcast is still in preflight.
+    fakeRedis.store.delete(lockKey);
+    resumeBalance();
+
+    await expect(lost).rejects.toBeInstanceOf(RelayerLeaseLostError);
+    expect(writeContract).not.toHaveBeenCalled();
+    expect(fakeRedis.lists.get("qtrust:relayer:spend") ?? []).toHaveLength(0);
+
+    // The lease and the 0.01 ETH reservation were released; a retry fits
+    // under the 0.015 ETH cap (a leaked 0.01 ETH hold would make it fail).
+    const result = await registerCBOM(
+      { cbomHash: CBOM_HASH, metadataURI: "ipfs://lease-retry" },
+      { budgetScope: "org:tenant-b" },
+    );
+    expect(result).toEqual({ txHash: TX_HASH });
+    expect(writeContract).toHaveBeenCalledTimes(1);
+    expect(fakeRedis.lists.get("qtrust:relayer:spend")).toHaveLength(1);
   });
 
   async function writeApp() {

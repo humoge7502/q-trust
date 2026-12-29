@@ -6,6 +6,17 @@
  * overlap inside one process; a Redis lease (when shared Redis is configured)
  * extends that serialization across replicas. The queue is bounded: callers
  * fail with a retryable busy error instead of growing an unbounded wait line.
+ *
+ * Lease safety (review follow-up): the lease is not a fixed-TTL token. While
+ * the task runs, a heartbeat atomically extends it (compare-and-pexpire) at
+ * one third of its TTL. Broadcast paths receive the lease and call
+ * `assertHeld()` immediately before submitting; that call atomically proves
+ * ownership and extends the TTL, failing closed with
+ * `RelayerLeaseLostError` if the lease expired, was stolen, or Redis could no
+ * longer renew it. Release is compare-and-delete, so a stale holder can never
+ * remove a successor's lease. Receipt polling and receipt-spend reconciliation
+ * stay outside this critical section; they then neither hold nor delay the
+ * nonce lease.
  */
 import { randomUUID } from "node:crypto";
 import type { Redis } from "ioredis";
@@ -20,7 +31,11 @@ import {
 export class RelayerBusyError extends Error {
   readonly retryAfterSeconds = 1;
   constructor(
-    readonly code: "relayer_queue_full" | "relayer_queue_timeout" | "relayer_lock_unavailable",
+    readonly code:
+      | "relayer_queue_full"
+      | "relayer_queue_timeout"
+      | "relayer_lock_unavailable"
+      | "relayer_lease_lost",
     message: string,
   ) {
     super(message);
@@ -49,6 +64,15 @@ export class RelayerLockUnavailableError extends RelayerBusyError {
   constructor(message = "Relayer nonce coordination lock is unavailable") {
     super("relayer_lock_unavailable", message);
     this.name = "RelayerLockUnavailableError";
+  }
+}
+
+export class RelayerLeaseLostError extends RelayerBusyError {
+  constructor(
+    message = "Relayer nonce lease was lost before broadcast; no transaction was submitted, retry later",
+  ) {
+    super("relayer_lease_lost", message);
+    this.name = "RelayerLeaseLostError";
   }
 }
 
@@ -81,6 +105,84 @@ const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 const DEFAULT_LOCK_KEY = "qtrust:relayer:nonce:lock";
 const DEFAULT_LOCK_TTL_MS = 60_000;
 const DEFAULT_LOCK_RETRY_MS = 50;
+const RENEW_LEASE_SCRIPT =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then " +
+  "redis.call('pexpire', KEYS[1], ARGV[2]) return 1 else return 0 end";
+const RELEASE_LEASE_SCRIPT =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then " +
+  "return redis.call('del', KEYS[1]) else return 0 end";
+
+/**
+ * A token-owned lease. `assertHeld()` is the fence a broadcast path must pass
+ * immediately before sending; it both re-proves ownership and extends the TTL.
+ */
+export interface RelayerLease {
+  readonly key: string;
+  readonly ttlMs: number;
+  /** Local view of ownership; false after any failed renewal or ownership loss. */
+  isHeld(): boolean;
+  /** Atomically extend the lease only if this holder still owns it. */
+  renew(): Promise<boolean>;
+  /** Throw RelayerLeaseLostError unless this holder still owns the lease. */
+  assertHeld(): Promise<void>;
+}
+
+class HeldRelayerLease implements RelayerLease {
+  private held = true;
+  private released = false;
+
+  constructor(
+    private readonly redis: Redis,
+    readonly key: string,
+    private readonly token: string,
+    readonly ttlMs: number,
+  ) {}
+
+  isHeld(): boolean {
+    return this.held && !this.released;
+  }
+
+  get isReleased(): boolean {
+    return this.released;
+  }
+
+  async renew(): Promise<boolean> {
+    if (this.released || !this.held) return false;
+    try {
+      const renewed = await this.redis.eval(
+        RENEW_LEASE_SCRIPT,
+        1,
+        this.key,
+        this.token,
+        this.ttlMs,
+      );
+      this.held = Number(renewed) === 1;
+    } catch {
+      // An un-renewable lease is treated as lost: the holder must not submit.
+      this.held = false;
+    }
+    return this.held;
+  }
+
+  async assertHeld(): Promise<void> {
+    if (!this.held) throw new RelayerLeaseLostError();
+    const renewed = await this.renew();
+    if (!renewed) throw new RelayerLeaseLostError();
+  }
+
+  async release(): Promise<void> {
+    if (this.released) return;
+    this.released = true;
+    this.held = false;
+    try {
+      // Compare-and-delete: a stale holder must not release a successor's lease.
+      await this.redis.eval(RELEASE_LEASE_SCRIPT, 1, this.key, this.token);
+    } catch {
+      // The lease expires by itself; never turn a completed write into a
+      // failure because the lock-release round trip failed.
+    }
+  }
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -116,6 +218,13 @@ export class RelayerSerialQueue {
   private readonly lockTtlMs: number;
   private readonly lockRetryMs: number;
   private readonly redisOverride: Redis | null | undefined;
+  private readonly processLocalLease: RelayerLease = {
+    key: "",
+    ttlMs: 0,
+    isHeld: () => true,
+    renew: async () => true,
+    assertHeld: async () => undefined,
+  };
   private pending = 0;
   private tail: Promise<void> = Promise.resolve();
 
@@ -128,7 +237,7 @@ export class RelayerSerialQueue {
     this.redisOverride = options.redis;
   }
 
-  async run<T>(task: () => Promise<T>): Promise<T> {
+  async run<T>(task: (lease: RelayerLease) => Promise<T>): Promise<T> {
     if (this.pending >= this.maxPending) {
       throw new RelayerQueueFullError(this.maxPending);
     }
@@ -142,16 +251,41 @@ export class RelayerSerialQueue {
       () => gate,
       () => gate,
     );
-    let lease: { redis: Redis; token: string } | null = null;
+    let lease: HeldRelayerLease | null = null;
+    let renewalTimer: ReturnType<typeof setInterval> | undefined;
+    let renewalInFlight: Promise<void> | null = null;
     try {
       await waitWithTimeout(previous, this.waitTimeoutMs, "Timed out waiting for the relayer queue");
       lease = await this.acquireLease();
-      return await task();
+      if (lease) {
+        const heldLease = lease;
+        let renewing = false;
+        renewalTimer = setInterval(() => {
+          if (renewing || heldLease.isReleased) return;
+          renewing = true;
+          renewalInFlight = heldLease
+            .renew()
+            .then(() => undefined)
+            .catch(() => undefined)
+            .finally(() => {
+              renewing = false;
+              renewalInFlight = null;
+            });
+        }, this.renewalIntervalMs());
+        renewalTimer.unref?.();
+      }
+      return await task(lease ?? this.processLocalLease);
     } finally {
-      if (lease) await this.releaseLease(lease.redis, lease.token);
+      if (renewalTimer) clearInterval(renewalTimer);
+      if (renewalInFlight) await renewalInFlight;
+      if (lease) await lease.release();
       release();
       this.pending -= 1;
     }
+  }
+
+  private renewalIntervalMs(): number {
+    return Math.max(10, Math.min(60_000, Math.floor(this.lockTtlMs / 3)));
   }
 
   private resolveRedis(): { redis: Redis | null; shared: boolean } {
@@ -161,7 +295,7 @@ export class RelayerSerialQueue {
     return { redis: getSharedRedis(), shared: true };
   }
 
-  private async acquireLease(): Promise<{ redis: Redis; token: string } | null> {
+  private async acquireLease(): Promise<HeldRelayerLease | null> {
     const { redis, shared } = this.resolveRedis();
     if (!redis) {
       if (shared && (configuredSharedRedisUrl() !== null || isProduction())) {
@@ -190,27 +324,14 @@ export class RelayerSerialQueue {
           this.lockTtlMs,
           "NX",
         );
-        if (result === "OK") return { redis, token };
+        if (result === "OK") {
+          return new HeldRelayerLease(redis, this.lockKey, token, this.lockTtlMs);
+        }
       } catch {
         throw new RelayerLockUnavailableError();
       }
       await delay(this.lockRetryMs);
     }
     throw new RelayerQueueTimeoutError("Timed out waiting for the distributed relayer nonce lock");
-  }
-
-  private async releaseLease(redis: Redis, token: string): Promise<void> {
-    try {
-      await redis.eval(
-        "if redis.call('get', KEYS[1]) == ARGV[1] then " +
-          "return redis.call('del', KEYS[1]) else return 0 end",
-        1,
-        this.lockKey,
-        token,
-      );
-    } catch {
-      // The lease expires by itself; never turn a completed write into a
-      // failure because the lock-release round trip failed.
-    }
   }
 }

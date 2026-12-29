@@ -17,6 +17,7 @@ describe("QT-76 runtime configuration validation", () => {
         QTRUST_USE_MAINNET: "true",
         QTRUST_RPC_URLS: "http://localhost:8545,https://rpc.example.invalid",
         QTRUST_BASE_SEPOLIA_RPC: "http://localhost:8545",
+        QTRUST_RELAYER_LOCK_TTL_MS: "60000",
       } as NodeJS.ProcessEnv),
     ).toEqual([]);
   });
@@ -35,6 +36,7 @@ describe("QT-76 runtime configuration validation", () => {
         QTRUST_RELAYER_MIN_BALANCE_ETH: "-1",
         QTRUST_RELAYER_MAX_QUEUE: "0",
         QTRUST_RELAYER_QUEUE_TIMEOUT_MS: "1",
+        QTRUST_RELAYER_LOCK_TTL_MS: "500",
         QTRUST_RELAYER_RECEIPT_TIMEOUT_MS: "1",
       } as NodeJS.ProcessEnv);
     expect(issues).toEqual(
@@ -50,6 +52,7 @@ describe("QT-76 runtime configuration validation", () => {
         expect.stringContaining("QTRUST_RELAYER_MIN_BALANCE_ETH"),
         expect.stringContaining("QTRUST_RELAYER_MAX_QUEUE"),
         expect.stringContaining("QTRUST_RELAYER_QUEUE_TIMEOUT_MS"),
+        expect.stringContaining("QTRUST_RELAYER_LOCK_TTL_MS"),
         expect.stringContaining("QTRUST_RELAYER_RECEIPT_TIMEOUT_MS"),
       ]),
     );

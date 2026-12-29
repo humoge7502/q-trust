@@ -35,6 +35,7 @@ import { assertReceiptSucceeded, parseReceiptEventArg } from "./receipt-decode.j
 import {
   RelayerReceiptTimeoutError,
   RelayerSerialQueue,
+  type RelayerLease,
 } from "./relayer-queue.js";
 
 dotenv.config({ quiet: true });
@@ -94,17 +95,25 @@ function txReserveWei(): bigint {
   return BigInt(Math.round(raw * 1e9)) * 10n ** 9n;
 }
 
-async function withFinancialGuard<T>(scope: string | undefined, fn: () => Promise<T>): Promise<T> {
+async function withFinancialGuard<T>(
+  scope: string | undefined,
+  fn: () => Promise<T>,
+  lease?: RelayerLease,
+): Promise<T> {
   const reserve = txReserveWei();
   relayerGuard.reserveSpend(reserve, scope);
   try {
-    return await runGuarded(scope, fn);
+    return await runGuarded(scope, fn, lease);
   } finally {
     relayerGuard.releaseReservation(reserve, scope);
   }
 }
 
-async function runGuarded<T>(scope: string | undefined, fn: () => Promise<T>): Promise<T> {
+async function runGuarded<T>(
+  scope: string | undefined,
+  fn: () => Promise<T>,
+  lease?: RelayerLease,
+): Promise<T> {
   await relayerGuard.assertCanBroadcast({
     relayerAddress: cachedAccount?.address ?? (RELAYER_KEY ? getRelayerAccount().address : null),
     getBalance: (addr) => publicClient.getBalance({ address: addr }),
@@ -119,6 +128,11 @@ async function runGuarded<T>(scope: string | undefined, fn: () => Promise<T>): P
     },
     scope,
   });
+  // Review follow-up: re-prove and extend the distributed nonce lease at the
+  // last possible moment before the broadcast. A replica that lost its lease
+  // (TTL expiry, Redis failure, or takeover) fails closed here and never
+  // reaches writeContract; any budget reservation is released by the caller.
+  if (lease) await lease.assertHeld();
   return fn();
 }
 
@@ -137,11 +151,13 @@ async function recordReceiptSpend(
 /**
  * QT-03/QT-69: ONE bounded serial queue for every transaction broadcast from
  * the single relayer EOA. It serializes nonce-sensitive preflight + broadcast
- * locally and leases a Redis lock across replicas. Receipt polling happens
- * outside this critical section so a slow confirmation does not block the
- * nonce queue.
+ * locally and leases a Redis lock across replicas. The lease is renewed while
+ * the task runs and every broadcast path passes the lease fence immediately
+ * before submitting, so an expired/stolen lease cannot result in a duplicate
+ * relayer submission. Receipt polling and spend reconciliation happen outside
+ * this critical section so a slow confirmation does not block the nonce queue.
  */
-function withRelayerQueue<T>(fn: () => Promise<T>): Promise<T> {
+function withRelayerQueue<T>(fn: (lease: RelayerLease) => Promise<T>): Promise<T> {
   return relayerQueue.run(fn);
 }
 
@@ -321,10 +337,13 @@ export async function withRelayerContractWrite(
   options: RelayerContractWriteOptions = {},
 ): Promise<`0x${string}`> {
   const scope = options.budgetScope ?? "system:relayer-contract-write";
-  const txHash = await withRelayerQueue(() =>
-    withFinancialGuard(scope, () =>
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      getWalletClient().writeContract({ address, abi, functionName, args } as any),
+  const txHash = await withRelayerQueue((lease) =>
+    withFinancialGuard(
+      scope,
+      () =>
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        getWalletClient().writeContract({ address, abi, functionName, args } as any),
+      lease,
     ),
   );
   await confirmRelayerReceipt(txHash, scope, options.operation ?? functionName);
@@ -341,16 +360,20 @@ export async function registerCBOM(
   options: RelayerWriteOptions = {},
 ) {
   const scope = options.budgetScope ?? "operator:unscoped";
-  const txHash = await withRelayerQueue(() =>
-    withFinancialGuard(scope, async () => {
-      const txHash = await getWalletClient().writeContract({
-        address: ASSET_REGISTRY,
-        abi: AssetRegistryAbi,
-        functionName: "registerCBOM",
-        args: [payload.cbomHash as `0x${string}`, payload.metadataURI],
-      });
-      return txHash;
-    }),
+  const txHash = await withRelayerQueue((lease) =>
+    withFinancialGuard(
+      scope,
+      async () => {
+        const txHash = await getWalletClient().writeContract({
+          address: ASSET_REGISTRY,
+          abi: AssetRegistryAbi,
+          functionName: "registerCBOM",
+          args: [payload.cbomHash as `0x${string}`, payload.metadataURI],
+        });
+        return txHash;
+      },
+      lease,
+    ),
   );
   await confirmRelayerReceipt(txHash, scope, "registerCBOM");
   return { txHash };
@@ -369,22 +392,26 @@ export async function attestProduct(
   options: RelayerWriteOptions = {},
 ) {
   const scope = options.budgetScope ?? "operator:unscoped";
-  const txHash = await withRelayerQueue(() =>
-    withFinancialGuard(scope, async () => {
-      const txHash = await getWalletClient().writeContract({
-        address: VENDOR_REGISTRY,
-        abi: VendorRegistryAbi,
-        functionName: "attestProduct",
-        args: [
-          payload.productId,
-          payload.version,
-          payload.algorithm,
-          payload.supported,
-          payload.evidenceURI,
-        ],
-      });
-      return txHash;
-    }),
+  const txHash = await withRelayerQueue((lease) =>
+    withFinancialGuard(
+      scope,
+      async () => {
+        const txHash = await getWalletClient().writeContract({
+          address: VENDOR_REGISTRY,
+          abi: VendorRegistryAbi,
+          functionName: "attestProduct",
+          args: [
+            payload.productId,
+            payload.version,
+            payload.algorithm,
+            payload.supported,
+            payload.evidenceURI,
+          ],
+        });
+        return txHash;
+      },
+      lease,
+    ),
   );
   await confirmRelayerReceipt(txHash, scope, "attestProduct");
   return { txHash };
@@ -404,23 +431,27 @@ export async function recordMigration(
   options: RelayerWriteOptions = {},
 ) {
   const scope = options.budgetScope ?? "operator:unscoped";
-  const txHash = await withRelayerQueue(() =>
-    withFinancialGuard(scope, async () => {
-      const txHash = await getWalletClient().writeContract({
-        address: MIGRATION_REGISTRY,
-        abi: MigrationRegistryAbi,
-        functionName: "recordMigration",
-        args: [
-          payload.migrationId as `0x${string}`,
-          payload.assetId as `0x${string}`,
-          payload.fromAlgorithm,
-          payload.toAlgorithm,
-          payload.evidenceHash as `0x${string}`,
-          payload.evidenceURI,
-        ],
-      });
-      return txHash;
-    }),
+  const txHash = await withRelayerQueue((lease) =>
+    withFinancialGuard(
+      scope,
+      async () => {
+        const txHash = await getWalletClient().writeContract({
+          address: MIGRATION_REGISTRY,
+          abi: MigrationRegistryAbi,
+          functionName: "recordMigration",
+          args: [
+            payload.migrationId as `0x${string}`,
+            payload.assetId as `0x${string}`,
+            payload.fromAlgorithm,
+            payload.toAlgorithm,
+            payload.evidenceHash as `0x${string}`,
+            payload.evidenceURI,
+          ],
+        });
+        return txHash;
+      },
+      lease,
+    ),
   );
   await confirmRelayerReceipt(txHash, scope, "recordMigration");
   return { txHash };
@@ -505,7 +536,7 @@ export async function relaySignedAttestation(
   // two concurrent same-nonce requests would otherwise both pass the read and
   // one transaction would revert on-chain, wasting gas).
   const scope = orgBudgetScope(signer);
-  const txHash = await withRelayerQueue(async () => {
+  const txHash = await withRelayerQueue(async (lease) => {
     const onChainNonce = await publicClient.readContract({
       address: VENDOR_REGISTRY,
       abi: VendorRegistryAbi,
@@ -519,22 +550,25 @@ export async function relaySignedAttestation(
     // Audit H-3: reject signers without VENDOR_ROLE before spending gas.
     await assertHasRole(VENDOR_REGISTRY, VendorRegistryAbi, VENDOR_ROLE, "VENDOR_ROLE", signer);
 
-    return withFinancialGuard(scope, () =>
-      getWalletClient().writeContract({
-        address: VENDOR_REGISTRY,
-        abi: VendorRegistryAbi,
-        functionName: "attestProductSigned",
-        args: [
-          payload.productId,
-          payload.version,
-          payload.algorithm,
-          payload.supported,
-          payload.evidenceURI ?? "",
-          normalizeRelayNonce(payload.nonce),
-          normalizeRelayNonce(payload.deadline),
-          payload.signature as `0x${string}`,
-        ],
-      }),
+    return withFinancialGuard(
+      scope,
+      () =>
+        getWalletClient().writeContract({
+          address: VENDOR_REGISTRY,
+          abi: VendorRegistryAbi,
+          functionName: "attestProductSigned",
+          args: [
+            payload.productId,
+            payload.version,
+            payload.algorithm,
+            payload.supported,
+            payload.evidenceURI ?? "",
+            normalizeRelayNonce(payload.nonce),
+            normalizeRelayNonce(payload.deadline),
+            payload.signature as `0x${string}`,
+          ],
+        }),
+      lease,
     );
   });
   const receipt = await confirmRelayerReceipt(txHash, scope, "attestProductSigned");
@@ -628,7 +662,7 @@ export async function relaySignedCBOMRegistration(
 
   // Check + broadcast serialized EOA-wide and across replicas (audit H-4).
   const scope = orgBudgetScope(signer);
-  const txHash = await withRelayerQueue(async () => {
+  const txHash = await withRelayerQueue(async (lease) => {
     const onChainNonce = await publicClient.readContract({
       address: ASSET_REGISTRY,
       abi: AssetRegistryAbi,
@@ -642,19 +676,22 @@ export async function relaySignedCBOMRegistration(
     // Audit H-3: reject signers without REGISTRAR_ROLE before spending gas.
     await assertHasRole(ASSET_REGISTRY, AssetRegistryAbi, REGISTRAR_ROLE, "REGISTRAR_ROLE", signer);
 
-    return withFinancialGuard(scope, () =>
-      getWalletClient().writeContract({
-        address: ASSET_REGISTRY,
-        abi: AssetRegistryAbi,
-        functionName: "registerCBOMSigned",
-        args: [
-          payload.cbomHash as `0x${string}`,
-          payload.metadataURI ?? "",
-          normalizeRelayNonce(payload.nonce),
-          normalizeRelayNonce(payload.deadline),
-          payload.signature as `0x${string}`,
-        ],
-      }),
+    return withFinancialGuard(
+      scope,
+      () =>
+        getWalletClient().writeContract({
+          address: ASSET_REGISTRY,
+          abi: AssetRegistryAbi,
+          functionName: "registerCBOMSigned",
+          args: [
+            payload.cbomHash as `0x${string}`,
+            payload.metadataURI ?? "",
+            normalizeRelayNonce(payload.nonce),
+            normalizeRelayNonce(payload.deadline),
+            payload.signature as `0x${string}`,
+          ],
+        }),
+      lease,
     );
   });
   const receipt = await confirmRelayerReceipt(txHash, scope, "registerCBOMSigned");
@@ -759,7 +796,7 @@ export async function relaySignedMigration(
 
   // Check + broadcast serialized EOA-wide and across replicas (audit H-4).
   const scope = orgBudgetScope(signer);
-  const txHash = await withRelayerQueue(async () => {
+  const txHash = await withRelayerQueue(async (lease) => {
     const onChainNonce = await publicClient.readContract({
       address: MIGRATION_REGISTRY,
       abi: MigrationRegistryAbi,
@@ -773,23 +810,26 @@ export async function relaySignedMigration(
     // Audit H-3: reject signers without MIGRATOR_ROLE before spending gas.
     await assertHasRole(MIGRATION_REGISTRY, MigrationRegistryAbi, MIGRATOR_ROLE, "MIGRATOR_ROLE", signer);
 
-    return withFinancialGuard(scope, () =>
-      getWalletClient().writeContract({
-        address: MIGRATION_REGISTRY,
-        abi: MigrationRegistryAbi,
-        functionName: "recordMigrationSigned",
-        args: [
-          payload.migrationId as `0x${string}`,
-          payload.assetId as `0x${string}`,
-          payload.fromAlgorithm,
-          payload.toAlgorithm,
-          payload.evidenceHash as `0x${string}`,
-          payload.evidenceURI ?? "",
-          normalizeRelayNonce(payload.nonce),
-          normalizeRelayNonce(payload.deadline),
-          payload.signature as `0x${string}`,
-        ],
-      }),
+    return withFinancialGuard(
+      scope,
+      () =>
+        getWalletClient().writeContract({
+          address: MIGRATION_REGISTRY,
+          abi: MigrationRegistryAbi,
+          functionName: "recordMigrationSigned",
+          args: [
+            payload.migrationId as `0x${string}`,
+            payload.assetId as `0x${string}`,
+            payload.fromAlgorithm,
+            payload.toAlgorithm,
+            payload.evidenceHash as `0x${string}`,
+            payload.evidenceURI ?? "",
+            normalizeRelayNonce(payload.nonce),
+            normalizeRelayNonce(payload.deadline),
+            payload.signature as `0x${string}`,
+          ],
+        }),
+      lease,
     );
   });
   const receipt = await confirmRelayerReceipt(txHash, scope, "recordMigrationSigned");
@@ -889,7 +929,7 @@ export async function relaySignedAudit(
 
   // Check + broadcast serialized EOA-wide and across replicas (audit H-4).
   const scope = orgBudgetScope(signer);
-  const txHash = await withRelayerQueue(async () => {
+  const txHash = await withRelayerQueue(async (lease) => {
     const onChainNonce = await publicClient.readContract({
       address: AUDIT_REGISTRY,
       abi: AuditRegistryAbi,
@@ -903,23 +943,26 @@ export async function relaySignedAudit(
     // Audit H-3: reject signers without AUDITOR_ROLE before spending gas.
     await assertHasRole(AUDIT_REGISTRY, AuditRegistryAbi, AUDITOR_ROLE, "AUDITOR_ROLE", signer);
 
-    return withFinancialGuard(scope, () =>
-      getWalletClient().writeContract({
-        address: AUDIT_REGISTRY,
-        abi: AuditRegistryAbi,
-        functionName: "postAuditSigned",
-        args: [
-          payload.orgDid as Address,
-          payload.result,
-          BigInt(payload.assetsReviewed),
-          BigInt(payload.assetsMigrated),
-          payload.reportHash as `0x${string}`,
-          payload.reportURI,
-          normalizeRelayNonce(payload.nonce),
-          normalizeRelayNonce(payload.deadline),
-          payload.signature as `0x${string}`,
-        ],
-      }),
+    return withFinancialGuard(
+      scope,
+      () =>
+        getWalletClient().writeContract({
+          address: AUDIT_REGISTRY,
+          abi: AuditRegistryAbi,
+          functionName: "postAuditSigned",
+          args: [
+            payload.orgDid as Address,
+            payload.result,
+            BigInt(payload.assetsReviewed),
+            BigInt(payload.assetsMigrated),
+            payload.reportHash as `0x${string}`,
+            payload.reportURI,
+            normalizeRelayNonce(payload.nonce),
+            normalizeRelayNonce(payload.deadline),
+            payload.signature as `0x${string}`,
+          ],
+        }),
+      lease,
     );
   });
   const receipt = await confirmRelayerReceipt(txHash, scope, "postAuditSigned");
