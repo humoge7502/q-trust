@@ -44,6 +44,8 @@ Postgres-gated tests were run against disposable `postgres:16-alpine` containers
 
 | #363 | fix/qt72-tenant-key-scopes | `9ab2d42dd2b86fc1d6ab8e032fe4e562174d1b24` | qt72 scope/expiry/route/compute/quota focused 7/7; **PostgreSQL normalized-store tests 8/8** on disposable Postgres including migration 012 round-trip, fail-closed before 012, and existing-schema upgrade for a restricted role | full suite first run: 93 files passed + 1 qt87 hook timeout under concurrent load (qt87 alone 8/8; 846 passed / 12 skipped); typecheck clean; lint 0 errors / 11 pre-existing warnings; CI no failing/pending checks |
 
+| #358 | fix/qt74-contract-rpc-validation | `406e4993400c47d5883bdf88cc82266ab7edb8bc` | qt74 contract/RPC + rpc-pool-diagnostics 10/10; qt67 chain-read-failures + certification-chain 30/30 (matching chain accepted, wrong-chain disabled permanently, all-disabled writes rejected, lazy serverless verification, recovered endpoint revalidation without starvation while another healthy) | full backend 94 files, 854 passed / 2 skipped; typecheck clean; lint 0 errors / 11 pre-existing warnings; CI no failing/pending checks |
+
 ## Additional prior evidence (handoff)
 
 Earlier fixed commits in the mission trail include #303 `bc6e839`, #321 `3d3077b`, #338 `a4556ee`, #339 `a3c98b9`, #344 `f417ed0`, #349 `981a450`, #367 `3af6837`. These were not rerun in this report checkpoint; see the session progress note for their earlier local results.
