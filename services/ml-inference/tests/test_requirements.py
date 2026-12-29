@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 REQUIREMENTS = ROOT / "services" / "ml-inference" / "requirements.txt"
@@ -21,7 +24,10 @@ def _pins() -> dict[str, str]:
 
 
 def _version(text: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in re.findall(r"\d+", text)[:3])
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", text.strip())
+    if match is None:
+        raise ValueError(f"expected a stable three-part version, got {text!r}")
+    return tuple(int(part) for part in match.groups())
 
 
 def test_starlette_has_patched_security_floor() -> None:
@@ -30,9 +36,28 @@ def test_starlette_has_patched_security_floor() -> None:
     assert _version(pins["starlette"]) >= (1, 3, 1)
 
 
+def test_version_rejects_prerelease() -> None:
+    with pytest.raises(ValueError):
+        _version("1.3.1rc1")
+
+
+def _assert_ci_install_matches(install_line: str, pins: dict[str, str]) -> None:
+    tokens = shlex.split(install_line)
+    for package in ("fastapi", "starlette", "pydantic"):
+        assert f"{package}=={pins[package]}" in tokens
+
+
 def test_ci_test_install_matches_requirement_pins() -> None:
     pins = _pins()
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
     install_line = next(line for line in workflow.splitlines() if "pip install fastapi==" in line)
-    for package in ("fastapi", "starlette", "pydantic"):
-        assert f"{package}=={pins[package]}" in install_line
+    _assert_ci_install_matches(install_line, pins)
+
+
+def test_ci_pin_match_is_exact_not_prefix() -> None:
+    install_line = (
+        "run: pip install fastapi==0.168.5 starlette==1.11.2 "
+        "pydantic==2.14.40 pytest httpx"
+    )
+    with pytest.raises(AssertionError):
+        _assert_ci_install_matches(install_line, _pins())
