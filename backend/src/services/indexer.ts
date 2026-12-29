@@ -26,7 +26,7 @@
  */
 import pg from "pg";
 import { parseAbiItem, type AbiEvent, type Address, type Log } from "viem";
-import { CONTRACTS, INDEXER_FROM_BLOCK, isZeroAddress, PG_URL } from "../config.js";
+import { CHAIN_ID, CONTRACTS, INDEXER_FROM_BLOCK, isZeroAddress, PG_URL } from "../config.js";
 import { getPublicClient } from "./rpc-pool.js";
 import { setIndexerLag } from "../plugins/metrics.js";
 import {
@@ -276,12 +276,19 @@ export async function getCursor(key: string): Promise<bigint> {
   return res.rows.length ? BigInt(res.rows[0].block) : BigInt(0);
 }
 
-export async function setCursor(key: string, block: bigint, blockHash = ""): Promise<void> {
+export async function setCursor(
+  key: string,
+  block: bigint,
+  blockHash = "",
+  scanComplete = false,
+): Promise<void> {
   if (!pool) return;
   await pool.query(
-    `INSERT INTO indexer_state (key, block, block_hash, updated_at) VALUES ($1,$2,$3,now())
-     ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash, updated_at=now()`,
-    [key, block.toString(), blockHash],
+    `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+     VALUES ($1,$2,$3,$4,$5,now())
+     ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash,
+       chain_id=EXCLUDED.chain_id, scan_complete=EXCLUDED.scan_complete, updated_at=now()`,
+    [key, block.toString(), blockHash, CHAIN_ID, scanComplete],
   );
 }
 
@@ -345,9 +352,11 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
         // miss the re-executed events.
         for (const s of EVENTS as unknown as EventSpec[]) {
           await client.query(
-            `INSERT INTO indexer_state (key, block, block_hash, updated_at) VALUES ($1, $2, '', now())
-             ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '', updated_at = now()`,
-            [s.key, storedNumber.toString()],
+            `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+             VALUES ($1, $2, '', $3, FALSE, now())
+             ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '',
+               chain_id = EXCLUDED.chain_id, scan_complete = FALSE, updated_at = now()`,
+            [s.key, storedNumber.toString(), CHAIN_ID],
           );
         }
         await client.query("COMMIT");
@@ -432,9 +441,9 @@ async function getUnifiedCursor(): Promise<{ cursor: bigint; hasStored: boolean 
   return { cursor: BigInt(res.rows[0]?.min_block ?? 0), hasStored: true };
 }
 
-async function setAllCursors(block: bigint): Promise<void> {
+async function setAllCursors(block: bigint, scanComplete = false): Promise<void> {
   for (const s of EVENTS as unknown as EventSpec[]) {
-    await setCursor(s.key, block);
+    await setCursor(s.key, block, "", scanComplete);
   }
   lastCursorBlock = block;
 }
@@ -621,14 +630,17 @@ async function runPollIteration(gen: number): Promise<void> {
 
     if (failed) {
       const advanceTo = lastGoodBlock ?? cursor;
-      if (advanceTo !== cursor) await setAllCursors(advanceTo);
+      // A failed batch is never authoritative, even when the cursor did not
+      // move. Clear scan_complete so a later equal-head/freshness check cannot
+      // treat a previously completed scan as current.
+      await setAllCursors(advanceTo, false);
       lastLagBlocks = Number(head - advanceTo > 0n ? head - advanceTo : 0n);
       setIndexerLag(lastLagBlocks);
       return;
     }
 
     cursor = chunkEnd + 1n;
-    await setAllCursors(cursor);
+    await setAllCursors(cursor, cursor > head);
     lastLagBlocks = cursor > head ? 0 : Number(head - cursor);
     setIndexerLag(lastLagBlocks);
   }
@@ -685,6 +697,20 @@ export async function startIndexer(): Promise<void> {
   const gen = ++indexerGeneration;
   try {
     await initSchema();
+    // QT-102 review: chain_id/scan_complete live in an append-only migration
+    // applied by the versioned runner (QT-85). A legacy or partially migrated
+    // volume must not silently resume indexing with stale defaults or fail
+    // later mid-batch; disable the indexer here and let readers use direct RPC.
+    try {
+      await pool.query("SELECT key, chain_id, scan_complete FROM indexer_state LIMIT 0");
+    } catch (err) {
+      console.warn(
+        "Indexer disabled: indexer_state readiness columns are missing or partial; apply migration 009_indexer_readiness.sql (QT-102). API reads will use direct RPC:",
+        err,
+      );
+      started = false;
+      return;
+    }
     const { hasStored } = await getUnifiedCursor();
     // QT-08: in production a fresh indexer must declare its start block —
     // silently scanning from genesis can take days and hammer the RPC.
@@ -724,8 +750,202 @@ export async function startIndexer(): Promise<void> {
 // Query helpers (used by verify.ts when Postgres is available)
 // ------------------------------------------------------------------
 
+/**
+ * True only when the read model has both schema and a complete, fresh cursor
+ * set. A pool connection alone is not readiness: bootstrap may have failed
+ * (no tables) or the indexer may never have completed a first scan (no
+ * cursor), in which case an empty query result must not be treated as an
+ * authoritative empty chain state.
+ *
+ * QT-102: readiness is per read model. Every required event stream for that
+ * read model must have a cursor recorded for the selected chain, all those
+ * cursors must agree on the same unified block, the initial scan must have
+ * caught up to the head (scan_complete), and the persisted cursor must be
+ * exactly one past the chain head observed at read time. Equal complete
+ * cursors alone prove only where indexing stopped, not that it is still
+ * caught up after downtime; `getIndexerReadiness` exposes the observed-vs-head
+ * comparison for freshness-aware consumers.
+ */
+export const INDEXER_STREAM_KEYS = {
+  assets: ["assets", "assets.updated", "assets.retired"],
+  attestations: ["attestations", "attestations.revoked"],
+  migrations: ["migrations", "migrations.verified"],
+  audits: ["audits"],
+  summary: [
+    "assets",
+    "assets.updated",
+    "assets.retired",
+    "migrations",
+    "migrations.verified",
+    "audits",
+  ],
+} as const;
+
+const ALL_STREAM_KEYS = (EVENTS as unknown as EventSpec[]).map((spec) => spec.key);
+
+export type IndexerReadinessReason =
+  | "fresh"
+  | "stale"
+  | "cursor_ahead_of_head"
+  | "head_unavailable"
+  | "incomplete_streams"
+  | "wrong_chain"
+  | "scan_incomplete"
+  | "cursor_mismatch"
+  | "unavailable";
+
+/**
+ * Persisted read-model freshness at the moment of the check.
+ *
+ * `observedCursor` is the persisted unified cursor (the next block the
+ * indexer will scan); a caught-up indexer stores `currentHead + 1`.
+ * `currentHead` comes from a fresh RPC head read. Consumers must treat
+ * `stale: true` (including head-unavailable) as non-authoritative and fall
+ * back to direct RPC / fail closed.
+ */
+export interface IndexerReadiness {
+  /** Required streams are present on the selected chain with equal cursors and completed scans. */
+  complete: boolean;
+  /** Complete and the persisted cursor is exactly one past the observed chain head. */
+  fresh: boolean;
+  /** Explicit stale marker: true whenever the read model must not be presented as fresh. */
+  stale: boolean;
+  /** Persisted unified cursor (next unscanned block), or null when streams disagree. */
+  observedCursor: string | null;
+  /** Chain head observed from RPC for this check, or null when unavailable. */
+  currentHead: string | null;
+  /** Unindexed blocks relative to the observed head, or null when not comparable. */
+  lagBlocks: number | null;
+  reason: IndexerReadinessReason;
+}
+
+function unavailableReadiness(
+  reason: IndexerReadinessReason,
+  observedCursor: string | null = null,
+): IndexerReadiness {
+  return {
+    complete: false,
+    fresh: false,
+    stale: true,
+    observedCursor,
+    currentHead: null,
+    lagBlocks: null,
+    reason,
+  };
+}
+
+export async function getIndexerReadiness(
+  streams: readonly string[] = ALL_STREAM_KEYS,
+): Promise<IndexerReadiness> {
+  if (!pool) return unavailableReadiness("unavailable");
+  const required = [...new Set(streams)];
+  if (required.length === 0) return unavailableReadiness("incomplete_streams");
+
+  let res: pg.QueryResult<Record<string, unknown>>;
+  try {
+    // Select the readiness columns explicitly so a missing/partial schema
+    // (migration 009 not applied) throws and fails closed.
+    res = await pool.query(
+      `SELECT key, block, chain_id, scan_complete FROM indexer_state
+       WHERE key = ANY($1::text[])`,
+      [required],
+    );
+  } catch (err) {
+    console.warn("Indexer readiness check failed; falling back to direct RPC reads:", err);
+    return unavailableReadiness("unavailable");
+  }
+  if (res.rows.length !== required.length) {
+    return unavailableReadiness("incomplete_streams");
+  }
+
+  const rows = res.rows as Array<{
+    key?: unknown;
+    block?: unknown;
+    chain_id?: unknown;
+    scan_complete?: unknown;
+  }>;
+  const blocks = new Set(rows.map((row) => String(row.block)));
+  const observedCursor = blocks.size === 1 ? String(rows[0]?.block) : null;
+  if (rows.some((row) => Number(row.chain_id) !== CHAIN_ID)) {
+    return unavailableReadiness("wrong_chain", observedCursor);
+  }
+  if (rows.some((row) => row.scan_complete !== true)) {
+    return unavailableReadiness("scan_incomplete", observedCursor);
+  }
+  if (observedCursor === null) {
+    return unavailableReadiness("cursor_mismatch");
+  }
+
+  let cursor: bigint;
+  try {
+    cursor = BigInt(observedCursor);
+  } catch {
+    return unavailableReadiness("unavailable", observedCursor);
+  }
+
+  let head: bigint;
+  try {
+    head = await getPublicClient().getBlockNumber();
+  } catch (err) {
+    console.warn(
+      "Indexer freshness check failed: chain head unavailable; falling back to direct RPC reads:",
+      err,
+    );
+    return {
+      complete: true,
+      fresh: false,
+      stale: true,
+      observedCursor,
+      currentHead: null,
+      lagBlocks: null,
+      reason: "head_unavailable",
+    };
+  }
+
+  const currentHead = head.toString();
+  if (cursor === head + 1n) {
+    return {
+      complete: true,
+      fresh: true,
+      stale: false,
+      observedCursor,
+      currentHead,
+      lagBlocks: 0,
+      reason: "fresh",
+    };
+  }
+  if (cursor > head + 1n) {
+    // The stored cursor claims blocks beyond the canonical head (for example
+    // a reorg or a check against a lagging RPC endpoint). Never call it fresh.
+    return {
+      complete: true,
+      fresh: false,
+      stale: true,
+      observedCursor,
+      currentHead,
+      lagBlocks: 0,
+      reason: "cursor_ahead_of_head",
+    };
+  }
+  return {
+    complete: true,
+    fresh: false,
+    stale: true,
+    observedCursor,
+    currentHead,
+    lagBlocks: Number(head - cursor + 1n),
+    reason: "stale",
+  };
+}
+
+export async function isIndexerReadable(
+  streams: readonly string[] = ALL_STREAM_KEYS,
+): Promise<boolean> {
+  return (await getIndexerReadiness(streams)).fresh;
+}
+
 export async function querySummary(org: string) {
-  if (!pool) return null;
+  if (!pool || !(await isIndexerReadable(INDEXER_STREAM_KEYS.summary))) return null;
   const [assets, migrations, audits] = await Promise.all([
     pool.query("SELECT COUNT(*)::int AS count FROM assets WHERE lower(org_did)=lower($1)", [org]),
     pool.query(
@@ -752,7 +972,7 @@ export async function queryAssets(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool) return null;
+  if (!pool || !(await isIndexerReadable(INDEXER_STREAM_KEYS.assets))) return null;
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -771,7 +991,7 @@ export async function queryAttestations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool) return null;
+  if (!pool || !(await isIndexerReadable(INDEXER_STREAM_KEYS.attestations))) return null;
   const where = vendor ? "WHERE lower(vendor_did)=lower($1)" : "";
   const params = vendor ? [vendor, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -790,7 +1010,7 @@ export async function queryMigrations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool) return null;
+  if (!pool || !(await isIndexerReadable(INDEXER_STREAM_KEYS.migrations))) return null;
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([

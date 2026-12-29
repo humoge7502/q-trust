@@ -14,6 +14,10 @@ vi.mock("pg", () => {
   return { default: { Pool } };
 });
 
+vi.mock("../src/services/rpc-pool.js", () => ({
+  getPublicClient: () => ({ getBlockNumber: vi.fn(async () => 99n) }),
+}));
+
 const ORG = "0xE610569aE0352DC3262419bb051a86145f52875c" as const;
 
 describe("getMigrationProgress read model", () => {
@@ -29,15 +33,30 @@ describe("getMigrationProgress read model", () => {
       QTRUST_AUDIT_REGISTRY_ADDRESS: "0x4444444444444444444444444444444444444444",
     };
     query.mockReset();
-    query.mockResolvedValue({
-      rows: [
-        {
-          total_migrations: 1,
-          verified_migrations: 0,
-          asset_count: 3,
-          attestation_count: 2,
-        },
-      ],
+    query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (String(sql).includes("FROM indexer_state")) {
+        const { CHAIN_ID } = await import("../src/config.js");
+        const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+        return {
+          rows: keys.map((key) => ({
+            key,
+            block: "100",
+            chain_id: CHAIN_ID,
+            scan_complete: true,
+          })),
+          rowCount: keys.length,
+        };
+      }
+      return {
+        rows: [
+          {
+            total_migrations: 1,
+            verified_migrations: 0,
+            asset_count: 3,
+            attestation_count: 2,
+          },
+        ],
+      };
     });
   });
 
@@ -59,7 +78,11 @@ describe("getMigrationProgress read model", () => {
       attestation_count: 2,
     });
 
-    const [sql, params] = query.mock.calls[0];
+    const progressCall = query.mock.calls.find(([sql]) =>
+      String(sql).includes("COUNT(DISTINCT m.migration_id)"),
+    );
+    expect(progressCall).toBeDefined();
+    const [sql, params] = progressCall!;
     expect(String(sql)).toContain("lower(m.org_did) = $1");
     expect(String(sql)).toContain("lower(a.org_did) = $1");
     expect(String(sql)).toContain("lower(att.vendor_did) = $1");
