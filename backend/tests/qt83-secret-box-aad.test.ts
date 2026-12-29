@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { decryptSecret, encryptSecret } from "../src/services/secret-box.js";
+import {
+  decryptIdentityBoundSecret,
+  decryptLegacySecret,
+  decryptSecret,
+  encryptIdentityBoundSecret,
+  encryptSecret,
+} from "../src/services/secret-box.js";
 
 const KEY =
   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -30,5 +36,17 @@ describe("QT-83 secret-box AAD binding", () => {
     const legacy = encryptSecret("legacy-v1-secret");
     expect(legacy.startsWith("enc.v1.")).toBe(true);
     expect(decryptSecret(legacy)).toBe("legacy-v1-secret");
+    expect(decryptLegacySecret(legacy)).toBe("legacy-v1-secret");
+    expect(() => decryptIdentityBoundSecret(legacy, "identity")).toThrow(/identity-bound/);
+  });
+
+  it("round-trips identity-bound v3 secrets and never accepts them on legacy paths", () => {
+    const binding = JSON.stringify(["subscription", "0xorg", "sub-id", "https://hooks.example/a"]);
+    const stored = encryptIdentityBoundSecret("v3-secret", binding);
+    expect(stored.startsWith("enc.v3.")).toBe(true);
+    expect(decryptIdentityBoundSecret(stored, binding)).toBe("v3-secret");
+    expect(decryptSecret(stored, binding)).toBe("v3-secret");
+    expect(() => decryptIdentityBoundSecret(stored, "other-identity")).toThrow();
+    expect(() => decryptLegacySecret(stored, binding)).toThrow(/identity-bound/);
   });
 });

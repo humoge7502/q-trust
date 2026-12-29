@@ -9,7 +9,16 @@ import { createHmac, createHash, randomBytes, timingSafeEqual } from "node:crypt
 import * as dns from "node:dns";
 import * as https from "node:https";
 import { pool as pgPool } from "./indexer.js";
-import { decryptSecret, encryptSecret } from "./secret-box.js";
+import {
+  decryptIdentityBoundSecret,
+  decryptLegacySecret,
+  encryptIdentityBoundSecret,
+  isIdentityBoundSecret,
+} from "./secret-box.js";
+import {
+  legacyWebhookOutboxSecretAad,
+  webhookOutboxSecretAad,
+} from "./webhook-secret-identity.js";
 import { stringifyWebhookJson } from "./webhook-serialization.js";
 
 const MAX_ATTEMPTS = 3;
@@ -419,6 +428,15 @@ function outboxBackoffMs(attempts: number): number {
   return Math.min(5_000 * 2 ** attempts, 300_000);
 }
 
+function outboxTenantFromBody(body: string): string {
+  try {
+    const parsedBody = JSON.parse(body) as { orgDid?: unknown };
+    return typeof parsedBody.orgDid === "string" ? parsedBody.orgDid : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Enqueue one delivery; duplicate ids are ignored (idempotent producer). */
 export async function enqueueWebhook(
   url: string,
@@ -428,9 +446,16 @@ export async function enqueueWebhook(
 ): Promise<boolean> {
   if (!db) return false;
   await ensureOutboxSchema(db);
-  const id = (JSON.parse(body) as { id?: unknown }).id;
+  const parsedBody = JSON.parse(body) as { id?: unknown; orgDid?: unknown };
+  const id = parsedBody.id;
   if (typeof id !== "string" || !id) return false;
-  const secretEnc = secret ? encryptSecret(secret, undefined, `webhook-outbox:${url}`) : "";
+  const orgDid = typeof parsedBody.orgDid === "string" ? parsedBody.orgDid : "";
+  const secretEnc = secret
+    ? encryptIdentityBoundSecret(
+        secret,
+        webhookOutboxSecretAad({ orgDid, deliveryId: id, url }),
+      )
+    : "";
   const res = await db.query(
     `INSERT INTO webhook_outbox (id, url, secret_enc, body) VALUES ($1,$2,$3,$4)
      ON CONFLICT (id) DO NOTHING`,
@@ -460,9 +485,23 @@ export async function processOutboxOnce(
     const attempts = Number(row.attempts ?? 0);
     let secret: string | undefined;
     try {
-      secret = row.secret_enc
-        ? decryptSecret(String(row.secret_enc), `webhook-outbox:${url}`)
-        : undefined;
+      const stored = row.secret_enc ? String(row.secret_enc) : "";
+      if (stored) {
+        if (isIdentityBoundSecret(stored)) {
+          secret = decryptIdentityBoundSecret(
+            stored,
+            webhookOutboxSecretAad({
+              orgDid: outboxTenantFromBody(body),
+              deliveryId: id,
+              url,
+            }),
+          );
+        } else {
+          // Explicit migration path for rows written before identity binding:
+          // v1 had no AAD and the earlier outbox v2 AAD covered only the URL.
+          secret = decryptLegacySecret(stored, legacyWebhookOutboxSecretAad(url));
+        }
+      }
     } catch {
       secret = undefined;
     }
@@ -489,6 +528,49 @@ export async function processOutboxOnce(
     }
   }
   return delivered;
+}
+
+/**
+ * Explicit operator migration for outbox rows written before identity binding:
+ * re-encrypt legacy v1/v2 ciphertext as tenant+delivery-bound v3. Undecryptable
+ * rows are counted and left untouched. The conditional update avoids clobbering
+ * a concurrent worker's replacement.
+ */
+export async function migrateLegacyOutboxSecrets(
+  db: OutboxDb | null = pgPool as unknown as OutboxDb | null,
+): Promise<{ migrated: number; skipped: number }> {
+  if (!db) return { migrated: 0, skipped: 0 };
+  await ensureOutboxSchema(db);
+  const { rows } = await db.query(
+    "SELECT id, url, secret_enc, body FROM webhook_outbox WHERE secret_enc <> ''",
+  );
+  let migrated = 0;
+  let skipped = 0;
+  for (const row of rows) {
+    const id = String(row.id);
+    const url = String(row.url);
+    const stored = String(row.secret_enc);
+    if (!stored || isIdentityBoundSecret(stored)) continue;
+    try {
+      const secret = decryptLegacySecret(stored, legacyWebhookOutboxSecretAad(url));
+      const next = encryptIdentityBoundSecret(
+        secret,
+        webhookOutboxSecretAad({
+          orgDid: outboxTenantFromBody(String(row.body)),
+          deliveryId: id,
+          url,
+        }),
+      );
+      const result = await db.query(
+        "UPDATE webhook_outbox SET secret_enc = $2 WHERE id = $1 AND secret_enc = $3",
+        [id, next, stored],
+      );
+      if ((result.rowCount ?? 0) > 0) migrated += 1;
+    } catch {
+      skipped += 1;
+    }
+  }
+  return { migrated, skipped };
 }
 
 let outboxTimer: NodeJS.Timeout | null = null;

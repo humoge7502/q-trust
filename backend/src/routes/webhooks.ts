@@ -1,10 +1,18 @@
 
 import type { FastifyInstance } from "fastify";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
 import { bindingAddress, orgScopeViolation, requireApiKey, subjectAddress } from "../middleware/auth.js";
 import { isPublicHttpsUrl, verifyWebhookDestination } from "../services/webhook.js"; // REG-19
-import { encryptSecret, decryptSecret } from "../services/secret-box.js";
+import {
+  decryptIdentityBoundSecret,
+  decryptLegacySecret,
+  encryptIdentityBoundSecret,
+} from "../services/secret-box.js";
+import {
+  legacyWebhookSubscriptionSecretAad,
+  webhookSubscriptionSecretAad,
+} from "../services/webhook-secret-identity.js";
 import { setSubscriberResolver } from "../services/webhook.js";
 import { isValidAddress } from "../config.js";
 import { WebhookSubscribeSchema, WebhookUnsubscribeSchema } from "../schemas/index.js";
@@ -14,6 +22,7 @@ const SUBSCRIPTION_ORG_INDEX_PREFIX = "webhook-org:";
 const SUBSCRIPTION_ORG_INDEX_MARKER = "__index_v1__";
 
 interface StoredSubscription {
+  id?: string;
   url?: string;
   address?: string;
   secret?: string;
@@ -57,6 +66,7 @@ function stringEvents(value: unknown): string[] {
 function parseStoredSubscription(raw: string): StoredSubscription | null {
   try {
     const parsed = JSON.parse(raw) as {
+      id?: unknown;
       url?: unknown;
       address?: unknown;
       secret?: unknown;
@@ -64,6 +74,7 @@ function parseStoredSubscription(raw: string): StoredSubscription | null {
     };
     if (typeof parsed.url !== "string" || typeof parsed.address !== "string") return null;
     return {
+      ...(typeof parsed.id === "string" && parsed.id.length > 0 ? { id: parsed.id } : {}),
       url: parsed.url,
       address: parsed.address,
       ...(typeof parsed.secret === "string" ? { secret: parsed.secret } : {}),
@@ -76,6 +87,7 @@ function parseStoredSubscription(raw: string): StoredSubscription | null {
 
 function canonicalSubscription(record: OrgSubscriptionRecord): string {
   return JSON.stringify({
+    ...(record.subscription.id !== undefined ? { id: record.subscription.id } : {}),
     url: record.subscription.url,
     address: record.subscription.address,
     ...(record.subscription.secret !== undefined ? { secret: record.subscription.secret } : {}),
@@ -221,6 +233,75 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 25;
   })();
 
+  const onPlaintextFallback = (): void => {
+    app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED");
+  };
+
+  function decryptSubscriptionSecret(subscription: StoredSubscription): string | undefined {
+    if (!subscription.secret) return undefined;
+    if (!subscription.url || !subscription.address) {
+      throw new Error("Webhook subscription is missing its address or URL identity");
+    }
+    if (subscription.id) {
+      return decryptIdentityBoundSecret(
+        subscription.secret,
+        webhookSubscriptionSecretAad({
+          address: subscription.address,
+          subscriptionId: subscription.id,
+          url: subscription.url,
+        }),
+      );
+    }
+    // Records written before immutable subscription ids existed remain on the
+    // explicit legacy path until a write migrates them. A record that carries
+    // an id can never fall back here.
+    return decryptLegacySecret(
+      subscription.secret,
+      legacyWebhookSubscriptionSecretAad(subscription.address, subscription.url),
+    );
+  }
+
+  function migrateSubscriptionRecord(record: OrgSubscriptionRecord): OrgSubscriptionRecord {
+    const subscription = record.subscription;
+    if (subscription.id) return record;
+    if (!subscription.url || !subscription.address) return record;
+    const subscriptionId = randomUUID();
+    let secret = subscription.secret;
+    if (secret) {
+      try {
+        const plaintext = decryptLegacySecret(
+          secret,
+          legacyWebhookSubscriptionSecretAad(subscription.address, subscription.url),
+        );
+        secret = encryptIdentityBoundSecret(
+          plaintext,
+          webhookSubscriptionSecretAad({
+            address: subscription.address,
+            subscriptionId,
+            url: subscription.url,
+          }),
+          onPlaintextFallback,
+        );
+      } catch {
+        // Keep an undecryptable legacy record and its ciphertext byte-for-byte
+        // intact rather than corrupting it or attaching a misleading new id.
+        return record;
+      }
+    }
+    const upgraded: StoredSubscription = {
+      id: subscriptionId,
+      url: subscription.url,
+      address: subscription.address,
+      ...(secret !== undefined ? { secret } : {}),
+      events: record.events,
+    };
+    return {
+      raw: canonicalSubscription({ raw: "", subscription: upgraded, events: record.events }),
+      subscription: upgraded,
+      events: record.events,
+    };
+  }
+
   function planRemoveRecord(plan: StorePlan, record: OrgSubscriptionRecord): void {
     for (const event of record.events) {
       plan.remove.push({ key: eventBucketKey(event), value: record.raw });
@@ -245,6 +326,23 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       plan.add.push({
         key: orgIndexKey(record.subscription.address),
         value: canonical,
+      });
+    }
+  }
+
+  function planReplaceRecord(
+    plan: StorePlan,
+    current: OrgSubscriptionRecord,
+    replacement: OrgSubscriptionRecord,
+  ): void {
+    planRemoveRecord(plan, current);
+    for (const event of replacement.events) {
+      plan.add.push({ key: eventBucketKey(event), value: replacement.raw });
+    }
+    if (replacement.subscription.address) {
+      plan.add.push({
+        key: orgIndexKey(replacement.subscription.address),
+        value: replacement.raw,
       });
     }
   }
@@ -304,23 +402,37 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
           code: "subscription_limit",
         });
       }
+      const existingSubscription = state.records.find(
+        (record) => record.subscription.url === url && record.subscription.id,
+      );
+      // Rotation updates the secret in place while preserving the immutable
+      // subscription id, so the new ciphertext has the same tenant scope.
+      const subscriptionId = existingSubscription?.subscription.id ?? randomUUID();
       const plan: StorePlan = { remove: [], add: [] };
       for (const record of state.records) {
         if (record.subscription.url === url) {
           planRemoveRecord(plan, record);
+          continue;
+        }
+        const migrated = migrateSubscriptionRecord(record);
+        if (migrated !== record) {
+          planReplaceRecord(plan, record, migrated);
         } else if (!state.indexComplete) {
-          planCanonicalizeIndex(plan, record);
+          planCanonicalizeIndex(plan, migrated);
         }
       }
-      stored = JSON.stringify({
-        url, address,
+      const subscription: StoredSubscription = {
+        id: subscriptionId,
+        url,
+        address,
         events: eventList,
-        secret: encryptSecret(
-          secret ?? "",
-          () => app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED"),
-          `${address.toLowerCase()}|${url}`,
+        secret: encryptIdentityBoundSecret(
+          secret,
+          webhookSubscriptionSecretAad({ address, subscriptionId, url }),
+          onPlaintextFallback,
         ),
-      });
+      };
+      stored = canonicalSubscription({ raw: "", subscription, events: eventList });
       for (const event of eventList) {
         plan.add.push({ key: eventBucketKey(event), value: stored });
       }
@@ -369,14 +481,24 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       const plan: StorePlan = { remove: [], add: [] };
       for (const record of state.records) {
         if (record.subscription.url !== url) {
-          if (!state.indexComplete) planCanonicalizeIndex(plan, record);
+          const migrated = migrateSubscriptionRecord(record);
+          if (migrated !== record) {
+            planReplaceRecord(plan, record, migrated);
+          } else if (!state.indexComplete) {
+            planCanonicalizeIndex(plan, migrated);
+          }
           continue;
         }
         const matching = filter
           ? record.events.filter((event) => filter.has(event))
           : record.events;
         if (filter && matching.length === 0) {
-          if (!state.indexComplete) planCanonicalizeIndex(plan, record);
+          const migrated = migrateSubscriptionRecord(record);
+          if (migrated !== record) {
+            planReplaceRecord(plan, record, migrated);
+          } else if (!state.indexComplete) {
+            planCanonicalizeIndex(plan, migrated);
+          }
           continue;
         }
         removed += matching.length;
@@ -385,8 +507,14 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
           ? record.events.filter((event) => !filter.has(event))
           : [];
         if (remaining.length > 0) {
-          const updated = JSON.stringify({
-            ...record.subscription,
+          const migrated = migrateSubscriptionRecord(record);
+          const updatedSubscription: StoredSubscription = {
+            ...migrated.subscription,
+            events: remaining,
+          };
+          const updated = canonicalSubscription({
+            raw: "",
+            subscription: updatedSubscription,
             events: remaining,
           });
           for (const event of remaining) {
@@ -476,8 +604,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
         seen.add(dedupeKey);
         let secret: string | undefined;
         try {
-          const aad = `${parsed.address.toLowerCase()}|${parsed.url}`;
-          secret = parsed.secret ? decryptSecret(parsed.secret, aad) : undefined;
+          secret = decryptSubscriptionSecret(parsed);
         } catch {
           console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret - delivering unsigned`);
         }
@@ -489,14 +616,14 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       const records = await storeMembers(key);
       for (const raw of records) {
         try {
-          const parsed = JSON.parse(raw) as { url?: string; address?: string; secret?: string };
-          if (!parsed.url || seen.has(`${parsed.address ?? ""}|${parsed.url}`)) continue;
-          if (eventAddress && typeof parsed.address === "string" && parsed.address.toLowerCase() !== eventAddress) continue;
-          seen.add(`${parsed.address ?? ""}|${parsed.url}`);
+          const parsed = parseStoredSubscription(raw);
+          if (!parsed?.url) continue;
+          const dedupeKey = `${parsed.address ?? ""}|${parsed.url}`;
+          if (seen.has(dedupeKey)) continue;
+          seen.add(dedupeKey);
           let secret: string | undefined;
           try {
-            const aad = `${typeof parsed.address === "string" ? parsed.address.toLowerCase() : ""}|${parsed.url}`;
-            secret = parsed.secret ? decryptSecret(parsed.secret, aad) : undefined;
+            secret = decryptSubscriptionSecret(parsed);
           } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret — delivering unsigned`); }
           out.push({ url: parsed.url, secret });
         } catch { continue; }
