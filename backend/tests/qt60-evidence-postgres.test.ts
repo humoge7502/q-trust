@@ -70,5 +70,49 @@ describe.skipIf(!PG_TEST_URL)("QT-60 evidence bounds (PostgreSQL)", () => {
     const verified = await store.verifyBatched({ batchSize: 2 });
     expect(verified).toMatchObject({ valid: true, chainLength: 4 });
     expect(verified.head?.chainIndex).toBe(3);
+
+    const snapshotHead = await store.head();
+    expect(snapshotHead?.chainIndex).toBe(3);
+    const [pinned, appended] = await Promise.all([
+      store.verifyBatched({ batchSize: 1, throughChainIndex: snapshotHead?.chainIndex }),
+      store.append({ scanTarget: "concurrent-pg", timestamp: new Date().toISOString() }),
+    ]);
+    expect(appended.chainIndex).toBe(4);
+    expect(pinned).toMatchObject({
+      valid: true,
+      chainLength: 4,
+      head: { chainIndex: 3 },
+      snapshotThroughIndex: 3,
+      verifiedThroughIndex: 3,
+    });
+
+    const emptyRange = await store.verifyBatched({ throughChainIndex: null });
+    expect(emptyRange).toMatchObject({
+      valid: true,
+      chainLength: 0,
+      head: null,
+      snapshotThroughIndex: null,
+      verifiedThroughIndex: null,
+    });
+
+    const nextPass = await store.verifyBatched({ batchSize: 2 });
+    expect(nextPass).toMatchObject({
+      valid: true,
+      chainLength: 5,
+      head: { chainIndex: 4 },
+      snapshotThroughIndex: 4,
+      verifiedThroughIndex: 4,
+    });
+
+    const truncated = await store.verifyBatched({ batchSize: 2, throughChainIndex: 9 });
+    expect(truncated).toMatchObject({
+      valid: false,
+      reason: "chain_index_mismatch",
+      failedIndex: 9,
+      chainLength: 5,
+      head: { chainIndex: 4 },
+      snapshotThroughIndex: 9,
+      verifiedThroughIndex: 4,
+    });
   });
 });

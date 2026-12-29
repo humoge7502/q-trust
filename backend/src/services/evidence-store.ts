@@ -116,6 +116,26 @@ const SCHEMA_LOCK_KEY = 7_326_002;
 
 export type EvidenceStoreMode = "postgres" | "jsonl";
 
+export interface VerifyBatchedOptions {
+  batchSize?: number;
+  /**
+   * Inclusive terminal chain index for this verification pass. Real stores
+   * capture the current head once when this is omitted, so rows appended
+   * after the snapshot are left for the next pass. `null` explicitly verifies
+   * an empty range.
+   */
+  throughChainIndex?: number | null;
+}
+
+export interface BatchedVerification extends ChainVerification {
+  chainLength: number;
+  head: LedgerEntry | null;
+  /** Fixed inclusive upper bound captured before reading any batch (null: empty). */
+  snapshotThroughIndex: number | null;
+  /** Highest chain index actually verified in this pass (null when none). */
+  verifiedThroughIndex: number | null;
+}
+
 export interface EvidenceStore {
   readonly mode: EvidenceStoreMode;
   append(data: unknown, options?: { orgId?: string | null }): Promise<LedgerEntry>;
@@ -126,10 +146,8 @@ export interface EvidenceStore {
   count(): Promise<number>;
   find(chainIndex: number): Promise<LedgerEntry | null>;
   countForOrg(orgId: string): Promise<number>;
-  /** Verify the complete chain with keyset-paginated reads (bounded memory). */
-  verifyBatched(options?: { batchSize?: number }): Promise<
-    ChainVerification & { chainLength: number; head: LedgerEntry | null }
-  >;
+  /** Verify the chain through a fixed snapshot with keyset-paginated reads. */
+  verifyBatched(options?: VerifyBatchedOptions): Promise<BatchedVerification>;
   /**
    * Chain head as (chainIndex, integrityHash), or null when empty (QT-20).
    *
@@ -250,36 +268,62 @@ export function projectLedgerEntryForPublic(entry: LedgerEntry): PublicLedgerEnt
 
 export type ChainVerification = { valid: boolean; reason?: string; failedIndex?: number };
 
+type CachedChainVerification = ChainVerification & {
+  chainLength: number;
+  snapshotThroughIndex: number | null;
+  verifiedThroughIndex: number | null;
+};
+
 const CHAIN_VERIFY_CACHE_TTL_MS = 30_000;
-let chainVerifyCache: { key: string; result: ChainVerification; at: number } | null = null;
+let chainVerifyCache: { key: string; result: CachedChainVerification; at: number } | null = null;
 
 /**
  * verifyChain with a short-lived cache (QT-05). The public ledger endpoints
  * previously re-loaded and re-hashed the entire chain on every anonymous
  * request — O(n) CPU/DB per call, amplifiable by anyone. The cache key is
- * (entry count, head hash), so any append invalidates immediately; the TTL
- * only bounds how long a mid-chain tamper (which changes neither count nor
- * head) can go unnoticed by these read endpoints. /v1/evidence/verify does
- * NOT use this cache and always re-verifies fully.
+ * the captured head identity (index + hash) when the store supports
+ * snapshots, falling back to (entry count, head hash) for legacy test doubles,
+ * so any append invalidates immediately; the TTL only bounds how long a
+ * mid-chain tamper (which changes neither count nor head) can go unnoticed by
+ * these read endpoints. /v1/evidence/verify does NOT use this cache and
+ * always re-verifies fully.
  */
 export async function verifyChainCached(
   store: EvidenceStore = evidenceStore,
-): Promise<ChainVerification & { chainLength: number }> {
-  const [chainLength, tail] = await Promise.all([store.count(), store.listRecent(1)]);
-  const headHash = tail.length > 0 ? tail[tail.length - 1].integrityHash : GENESIS_HASH;
-  const key = `${chainLength}:${headHash}`;
+): Promise<CachedChainVerification> {
+  const canPinSnapshot =
+    typeof store.head === "function" && typeof store.verifyBatched === "function";
+  const snapshotHead = canPinSnapshot ? await store.head() : undefined;
+  let key: string;
+  if (snapshotHead !== undefined) {
+    key = snapshotHead
+      ? `head:${snapshotHead.chainIndex}:${snapshotHead.integrityHash}`
+      : "empty";
+  } else {
+    const [chainLength, tail] = await Promise.all([store.count(), store.listRecent(1)]);
+    const headHash = tail.length > 0 ? tail[tail.length - 1].integrityHash : GENESIS_HASH;
+    key = `count:${chainLength}:${headHash}`;
+  }
   const now = Date.now();
   if (chainVerifyCache && chainVerifyCache.key === key && now - chainVerifyCache.at < CHAIN_VERIFY_CACHE_TTL_MS) {
-    return { ...chainVerifyCache.result, chainLength };
+    return { ...chainVerifyCache.result };
   }
-  const verified = await verifyStoreBatched(store);
-  const result: ChainVerification = {
+  const verified = await verifyStoreBatched(
+    store,
+    snapshotHead !== undefined
+      ? { throughChainIndex: snapshotHead ? snapshotHead.chainIndex : null }
+      : undefined,
+  );
+  const result: CachedChainVerification = {
     valid: verified.valid,
     ...(verified.reason ? { reason: verified.reason } : {}),
     ...(verified.failedIndex !== undefined ? { failedIndex: verified.failedIndex } : {}),
+    chainLength: verified.chainLength,
+    snapshotThroughIndex: verified.snapshotThroughIndex,
+    verifiedThroughIndex: verified.verifiedThroughIndex,
   };
   chainVerifyCache = { key, result, at: now };
-  return { ...result, chainLength: verified.chainLength };
+  return { ...result };
 }
 
 /** Test seam: drop the cached chain verification. */
@@ -322,6 +366,156 @@ export function verifyChain(entries: LedgerEntry[]): {
   return { valid: true };
 }
 
+interface VerificationState {
+  first: boolean;
+  previousIndex: number;
+  previousHash: string;
+  chainLength: number;
+  head: LedgerEntry | null;
+}
+
+function createVerificationState(): VerificationState {
+  return {
+    first: true,
+    previousIndex: -1,
+    previousHash: GENESIS_HASH,
+    chainLength: 0,
+    head: null,
+  };
+}
+
+function normalizeThroughChainIndex(
+  value: number | null | undefined,
+): number | null | undefined {
+  if (value === undefined || value === null) return value;
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError("throughChainIndex must be a non-negative safe integer or null");
+  }
+  return value;
+}
+
+function normalizeBatchSize(value: number | undefined): number {
+  if (value === undefined) return 500;
+  if (!Number.isFinite(value)) return 500;
+  return Math.max(1, Math.min(5000, Math.floor(value)));
+}
+
+function failedVerification(
+  state: VerificationState,
+  reason: string,
+  failedIndex: number,
+  snapshotThroughIndex: number | null,
+): BatchedVerification {
+  return {
+    valid: false,
+    reason,
+    failedIndex,
+    chainLength: state.chainLength,
+    head: state.head,
+    snapshotThroughIndex,
+    verifiedThroughIndex: state.head ? state.head.chainIndex : null,
+  };
+}
+
+function verifyNextEntry(
+  state: VerificationState,
+  entry: LedgerEntry,
+): { reason: string; failedIndex: number } | null {
+  if (
+    typeof entry.chainIndex !== "number" ||
+    typeof entry.previousHash !== "string" ||
+    typeof entry.integrityHash !== "string"
+  ) {
+    return {
+      reason: "malformed_entry",
+      failedIndex: typeof entry.chainIndex === "number" ? entry.chainIndex : state.chainLength,
+    };
+  }
+  if (state.first) {
+    if (entry.chainIndex === 0 && entry.previousHash !== GENESIS_HASH) {
+      return { reason: "previous_hash_mismatch", failedIndex: entry.chainIndex };
+    }
+  } else {
+    if (entry.chainIndex !== state.previousIndex + 1) {
+      return { reason: "chain_index_mismatch", failedIndex: entry.chainIndex };
+    }
+    if (entry.previousHash !== state.previousHash) {
+      return { reason: "previous_hash_mismatch", failedIndex: entry.chainIndex };
+    }
+  }
+  if (!matchesIntegrityHash(entry, entry.integrityHash)) {
+    return { reason: "integrity_hash_mismatch", failedIndex: entry.chainIndex };
+  }
+  state.first = false;
+  state.previousIndex = entry.chainIndex;
+  state.previousHash = entry.integrityHash;
+  state.head = entry;
+  state.chainLength += 1;
+  return null;
+}
+
+/**
+ * QT-60 snapshot-bounded batched verification primitive.
+ *
+ * `snapshotThroughIndex` is captured once before the first read. Each read is
+ * limited to `batchSize` rows and to `chain_index <= snapshotThroughIndex`, so
+ * concurrent appends cannot extend the pass or move its reported head. A
+ * non-empty bound that cannot be reached (a gap or a truncated range) fails
+ * closed instead of claiming a verified prefix through that index. Rows at or
+ * below the bound are append-only and immutable, so the pinned upper index is a
+ * stable snapshot without holding a long-lived database transaction.
+ */
+export async function verifyBatchedEntries(
+  snapshotThroughIndex: number | null,
+  batchSizeInput: number | undefined,
+  readBatch: (after: number, limit: number, throughIndex: number) => Promise<LedgerEntry[]>,
+): Promise<BatchedVerification> {
+  const batchSize = normalizeBatchSize(batchSizeInput);
+  const state = createVerificationState();
+  let after = -1;
+
+  if (snapshotThroughIndex !== null) {
+    verifyLoop: for (;;) {
+      const rows = await readBatch(after, batchSize, snapshotThroughIndex);
+      if (rows.length === 0) break;
+      let consumed = false;
+      for (const entry of rows.slice(0, batchSize)) {
+        if (typeof entry.chainIndex === "number" && entry.chainIndex > snapshotThroughIndex) {
+          break verifyLoop;
+        }
+        const failure = verifyNextEntry(state, entry);
+        if (failure) {
+          return failedVerification(
+            state,
+            failure.reason,
+            failure.failedIndex,
+            snapshotThroughIndex,
+          );
+        }
+        after = entry.chainIndex;
+        consumed = true;
+      }
+      if (!consumed || after >= snapshotThroughIndex) break;
+    }
+    if (after < snapshotThroughIndex) {
+      return failedVerification(
+        state,
+        "chain_index_mismatch",
+        snapshotThroughIndex,
+        snapshotThroughIndex,
+      );
+    }
+  }
+
+  return {
+    valid: true,
+    chainLength: state.chainLength,
+    head: state.head,
+    snapshotThroughIndex,
+    verifiedThroughIndex: state.head ? state.head.chainIndex : null,
+  };
+}
+
 /**
  * QT-60: use the streaming keyset verifier on real stores, while retaining
  * compatibility with older/custom EvidenceStore test doubles that only
@@ -329,15 +523,33 @@ export function verifyChain(entries: LedgerEntry[]): {
  */
 export async function verifyStoreBatched(
   store: EvidenceStore,
-): Promise<ChainVerification & { chainLength: number; head: LedgerEntry | null }> {
-  if (typeof store.verifyBatched === "function") return store.verifyBatched();
+  options?: VerifyBatchedOptions,
+): Promise<BatchedVerification> {
+  if (typeof store.verifyBatched === "function") return store.verifyBatched(options);
   const entries = await store.list();
-  const result = verifyChain(entries);
-  return {
-    ...result,
-    chainLength: entries.length,
-    head: entries.length > 0 ? entries[entries.length - 1] : null,
-  };
+  const explicitBound = normalizeThroughChainIndex(options?.throughChainIndex);
+  const last = entries[entries.length - 1];
+  const snapshotThroughIndex =
+    explicitBound !== undefined
+      ? explicitBound
+      : last && typeof last.chainIndex === "number"
+        ? last.chainIndex
+        : null;
+  return verifyBatchedEntries(
+    snapshotThroughIndex,
+    options?.batchSize,
+    async (after, limit, throughIndex) => {
+      const batch: LedgerEntry[] = [];
+      for (const entry of entries) {
+        if (typeof entry.chainIndex === "number") {
+          if (entry.chainIndex <= after || entry.chainIndex > throughIndex) continue;
+        }
+        batch.push(entry);
+        if (batch.length >= limit) break;
+      }
+      return batch;
+    },
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -456,6 +668,15 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
     return schemaReady;
   }
 
+  async function readHead(): Promise<{ chainIndex: number; integrityHash: string } | null> {
+    const { rows } = await pool.query<{ chain_index: string; integrity_hash: string }>(
+      `SELECT chain_index, integrity_hash FROM ${table} ORDER BY chain_index DESC LIMIT 1`,
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return { chainIndex: Number(row.chain_index), integrityHash: row.integrity_hash };
+  }
+
   return {
     mode: "postgres",
 
@@ -562,54 +783,30 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
 
     async verifyBatched(options = {}) {
       await ensureSchema();
-      const batchSize = Math.max(1, Math.min(5000, Math.floor(options.batchSize ?? 500)));
-      let after = -1;
-      let first = true;
-      let previousHash = GENESIS_HASH;
-      let chainLength = 0;
-      let head: LedgerEntry | null = null;
-      for (;;) {
-        const { rows } = await pool.query<EvidenceRow>(
-          `SELECT chain_index, version, data, previous_hash, integrity_hash
-           FROM ${table} WHERE chain_index > $1 ORDER BY chain_index ASC LIMIT $2`,
-          [after, batchSize],
-        );
-        if (rows.length === 0) break;
-        for (const row of rows) {
-          const entry = rowToEntry(row);
-          if (first) {
-            if (entry.chainIndex === 0 && entry.previousHash !== GENESIS_HASH) {
-              return { valid: false, reason: "previous_hash_mismatch", failedIndex: entry.chainIndex, chainLength, head };
-            }
-          } else {
-            if (entry.chainIndex !== after + 1) {
-              return { valid: false, reason: "chain_index_mismatch", failedIndex: entry.chainIndex, chainLength, head };
-            }
-            if (entry.previousHash !== previousHash) {
-              return { valid: false, reason: "previous_hash_mismatch", failedIndex: entry.chainIndex, chainLength, head };
-            }
-          }
-          if (!matchesIntegrityHash(entry, entry.integrityHash)) {
-            return { valid: false, reason: "integrity_hash_mismatch", failedIndex: entry.chainIndex, chainLength, head };
-          }
-          first = false;
-          after = entry.chainIndex;
-          previousHash = entry.integrityHash;
-          head = entry;
-          chainLength += 1;
-        }
-      }
-      return { valid: true, chainLength, head };
+      const explicitBound = normalizeThroughChainIndex(options.throughChainIndex);
+      const snapshotThroughIndex =
+        explicitBound !== undefined
+          ? explicitBound
+          : (await readHead())?.chainIndex ?? null;
+      return verifyBatchedEntries(
+        snapshotThroughIndex,
+        options.batchSize,
+        async (after, limit, throughIndex) => {
+          const { rows } = await pool.query<EvidenceRow>(
+            `SELECT chain_index, version, data, previous_hash, integrity_hash
+             FROM ${table}
+             WHERE chain_index > $1 AND chain_index <= $2
+             ORDER BY chain_index ASC LIMIT $3`,
+            [after, throughIndex, limit],
+          );
+          return rows.map(rowToEntry);
+        },
+      );
     },
 
     async head() {
       await ensureSchema();
-      const { rows } = await pool.query<{ chain_index: string; integrity_hash: string }>(
-        `SELECT chain_index, integrity_hash FROM ${table} ORDER BY chain_index DESC LIMIT 1`,
-      );
-      const row = rows[0];
-      if (!row) return null;
-      return { chainIndex: Number(row.chain_index), integrityHash: row.integrity_hash };
+      return readHead();
     },
   };
 }
@@ -695,6 +892,11 @@ function createJsonlStore(): EvidenceStore {
 
   load();
 
+  async function readHead(): Promise<{ chainIndex: number; integrityHash: string } | null> {
+    const last = chain.length ? chain[chain.length - 1] : null;
+    return last ? { chainIndex: last.chainIndex, integrityHash: last.integrityHash } : null;
+  }
+
   return {
     mode: "jsonl",
     async append(data, options) {
@@ -757,79 +959,38 @@ function createJsonlStore(): EvidenceStore {
       ).length;
     },
     async verifyBatched(options = {}) {
-      const batchSize = Math.max(1, Math.min(5000, Math.floor(options.batchSize ?? 500)));
-      let first = true;
-      let previousIndex = -1;
-      let previousHash = GENESIS_HASH;
-      let head: LedgerEntry | null = null;
-      let chainLength = 0;
-      for (let offset = 0; offset < chain.length; offset += batchSize) {
-        const batch = chain.slice(offset, offset + batchSize);
-        for (const entry of batch) {
-          if (
-            typeof entry.chainIndex !== "number" ||
-            typeof entry.previousHash !== "string" ||
-            typeof entry.integrityHash !== "string"
-          ) {
-            return {
-              valid: false,
-              reason: "malformed_entry",
-              failedIndex: entry.chainIndex ?? chainLength,
-              chainLength,
-              head,
-            };
-          }
-          if (first) {
-            if (entry.chainIndex === 0 && entry.previousHash !== GENESIS_HASH) {
-              return {
-                valid: false,
-                reason: "previous_hash_mismatch",
-                failedIndex: entry.chainIndex,
-                chainLength,
-                head,
-              };
-            }
-          } else {
-            if (entry.chainIndex !== previousIndex + 1) {
-              return {
-                valid: false,
-                reason: "chain_index_mismatch",
-                failedIndex: entry.chainIndex,
-                chainLength,
-                head,
-              };
-            }
-            if (entry.previousHash !== previousHash) {
-              return {
-                valid: false,
-                reason: "previous_hash_mismatch",
-                failedIndex: entry.chainIndex,
-                chainLength,
-                head,
-              };
+      const explicitBound = normalizeThroughChainIndex(options.throughChainIndex);
+      const snapshotThroughIndex =
+        explicitBound !== undefined
+          ? explicitBound
+          : (await readHead())?.chainIndex ?? null;
+      return verifyBatchedEntries(
+        snapshotThroughIndex,
+        options.batchSize,
+        async (after, limit, throughIndex) => {
+          let low = 0;
+          let high = chain.length;
+          while (low < high) {
+            const mid = (low + high) >>> 1;
+            const entry = chain[mid];
+            if (typeof entry.chainIndex === "number" && entry.chainIndex <= after) {
+              low = mid + 1;
+            } else {
+              high = mid;
             }
           }
-          if (!matchesIntegrityHash(entry, entry.integrityHash)) {
-            return {
-              valid: false,
-              reason: "integrity_hash_mismatch",
-              failedIndex: entry.chainIndex,
-              chainLength,
-              head,
-            };
+          const batch: LedgerEntry[] = [];
+          for (let i = low; i < chain.length && batch.length < limit; i += 1) {
+            const entry = chain[i];
+            if (typeof entry.chainIndex === "number" && entry.chainIndex > throughIndex) break;
+            batch.push(entry);
           }
-          first = false;
-          previousIndex = entry.chainIndex;
-          previousHash = entry.integrityHash;
-          head = entry;
-          chainLength += 1;
-        }
-      }
-      return { valid: true, chainLength, head };
+          return batch;
+        },
+      );
     },
     async head() {
-      const last = chain.length ? chain[chain.length - 1] : null;
-      return last ? { chainIndex: last.chainIndex, integrityHash: last.integrityHash } : null;
+      return readHead();
     },
   };
 }

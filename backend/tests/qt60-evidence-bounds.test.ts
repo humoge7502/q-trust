@@ -123,9 +123,19 @@ describe("QT-60 evidence payload, quota, and verification bounds", () => {
       });
     }
     const verified = await store.verifyBatched({ batchSize: 2 });
-    expect(verified).toMatchObject({ valid: true, chainLength: 5 });
+    expect(verified).toMatchObject({
+      valid: true,
+      chainLength: 5,
+      snapshotThroughIndex: 4,
+      verifiedThroughIndex: 4,
+    });
     expect(verified.head?.chainIndex).toBe(4);
-    expect(await verifyChainCached(store)).toMatchObject({ valid: true, chainLength: 5 });
+    expect(await verifyChainCached(store)).toMatchObject({
+      valid: true,
+      chainLength: 5,
+      snapshotThroughIndex: 4,
+      verifiedThroughIndex: 4,
+    });
   });
 
   it("returns 413/429 from the HTTP routes and isolates tenant quotas", async () => {

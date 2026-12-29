@@ -659,12 +659,19 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       };
     }
 
-    // QT-20: compare the local head against the newest anchor published to
-    // EvidenceRegistry. Only enforced when the registry is configured — the
-    // default deployment has the zero address and no anchor to compare — but
-    // once configured, a missing or mismatched anchor fails closed: a DB-level
-    // principal can rewrite the tail and recompute the chain, and only an
-    // externally witnessed head can tell that apart from an intact one.
+    // QT-20: compare the verified snapshot head against the newest anchor
+    // published to EvidenceRegistry. Only enforced when the registry is
+    // configured — the default deployment has the zero address and no anchor
+    // to compare — but once configured, a missing or mismatched anchor fails
+    // closed: a DB-level principal can rewrite the tail and recompute the
+    // chain, and only an externally witnessed head can tell that apart from an
+    // intact one.
+    //
+    // QT-60/QT-59 sequencing: PR #378 changes this block to accept historical
+    // anchors. When it lands, the anchored entry must be looked up inside this
+    // fixed verified snapshot (<= verifiedThroughIndex), never against rows
+    // appended after the snapshot. An anchor ahead of the snapshot must fail
+    // closed and be retried on the next verification pass.
     if (anchorConfigured()) {
       let anchor: AnchorHead | null = null;
       try {
@@ -694,6 +701,25 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       }
     }
 
+    if (verified.verifiedThroughIndex === null) {
+      return {
+        valid: false,
+        reason: "unknown_chain_index",
+        detail: `No ledger entry exists in the verified snapshot at chainIndex ${ledger.chainIndex}`,
+        snapshotThroughIndex: verified.snapshotThroughIndex,
+        verifiedThroughIndex: verified.verifiedThroughIndex,
+      };
+    }
+    if (ledger.chainIndex > verified.verifiedThroughIndex) {
+      return {
+        valid: false,
+        reason: "entry_outside_verified_snapshot",
+        detail: `Ledger entry chainIndex ${ledger.chainIndex} is beyond the verified snapshot through ${verified.verifiedThroughIndex}`,
+        snapshotThroughIndex: verified.snapshotThroughIndex,
+        verifiedThroughIndex: verified.verifiedThroughIndex,
+      };
+    }
+
     if (known && known.integrityHash !== ledger.integrityHash) {
       return {
         valid: false,
@@ -714,6 +740,8 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       expectedHash: recomputed,
       providedHash: ledger.integrityHash,
       chainLength: verified.chainLength,
+      snapshotThroughIndex: verified.snapshotThroughIndex,
+      verifiedThroughIndex: verified.verifiedThroughIndex,
     };
   });
 
