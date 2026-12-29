@@ -45,8 +45,16 @@ const MAX_EVIDENCE_CHAIN_LENGTH = 10_000;
 
 export interface EvidenceLimits {
   maxDataBytes: number;
+  /**
+   * Per-tenant retained-entry cap (`org_total`). PostgreSQL counts the full
+   * durable chain; the local-dev JSONL fallback enforces it over the retained
+   * in-memory window only — entries evicted past MAX_EVIDENCE_CHAIN_LENGTH
+   * remain in the JSONL file but no longer count toward this quota.
+   */
   maxOrgEntries: number;
+  /** Per-tenant appends per rolling 24h (`org_daily`), authoritative on both stores. */
   maxOrgDailyEntries: number;
+  /** Global chain cap keyed by next chain index, authoritative on both stores. */
   maxChainEntries: number;
 }
 
@@ -153,6 +161,11 @@ export interface EvidenceStore {
   /** Total retained entries (QT-05: cache key / chain length without loading all rows). */
   count(): Promise<number>;
   find(chainIndex: number): Promise<LedgerEntry | null>;
+  /**
+   * Entries attributed to an org in the store's counted view. PostgreSQL counts
+   * the full durable chain; the local-dev JSONL fallback counts only its
+   * retained in-memory window (see `EvidenceLimits.maxOrgEntries`).
+   */
   countForOrg(orgId: string): Promise<number>;
   /** Verify the chain through a fixed snapshot with keyset-paginated reads. */
   verifyBatched(options?: VerifyBatchedOptions): Promise<BatchedVerification>;
@@ -995,6 +1008,12 @@ function createJsonlStore(): EvidenceStore {
       }
       const appendedAt = Date.now();
       if (orgId) {
+        // Local-dev JSONL contract (QT-60 review): `org_total` is a
+        // retained-window quota. Entries evicted past MAX_EVIDENCE_CHAIN_LENGTH
+        // stay in the append-only file but no longer count here; the durable
+        // full-chain count is enforced by the PostgreSQL backend. `global`
+        // (next chain index) and `org_daily` (append log) remain authoritative
+        // on this backend.
         let total = 0;
         for (const existing of chain) {
           const owner = orgIds.get(existing.chainIndex) ?? orgIdFromData(existing.data);

@@ -6,8 +6,9 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 /**
  * QT-60 review regressions (PR #389, CodeRabbit threads on the JSONL store):
  * cached chainLength on failure, global cap vs next index, rolling daily usage
- * independent of the retained window, store-owned append timestamps, and
- * persisted options.orgId ownership.
+ * independent of the retained window, the documented retained-window-only
+ * `org_total` contract of the local JSONL fallback, store-owned append
+ * timestamps, and persisted options.orgId ownership.
  */
 
 const TEST_DIR = mkdtempSync(path.join(tmpdir(), "qtrust-qt60-review-"));
@@ -181,6 +182,40 @@ describe("QT-60 evidence-store review regressions", () => {
       await expect(
         store.append({ scanTarget: "after-eviction" }, { orgId: org }),
       ).rejects.toMatchObject({ scope: "org_daily", limit: 1 });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("defines JSONL org_total as a retained-window quota (local-dev contract)", async () => {
+    process.env.QTRUST_EVIDENCE_ORG_QUOTA = "1";
+    process.env.QTRUST_EVIDENCE_ORG_DAILY_QUOTA = "100";
+    const org = "did:qtrust:org:qt60-retained-total";
+    const file = path.join(TEST_DIR, "org-total-retained.jsonl");
+    const entries = makeChain(0, 10_001);
+    const lines = entries.map((entry, i) =>
+      JSON.stringify(i === 0 ? { ...entry, meta: { orgId: org } } : entry),
+    );
+    writeFileSync(file, `${lines.join("\n")}\n`);
+    process.env.QTRUST_EVIDENCE_DB_PATH = file;
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const store = createEvidenceStore("");
+      expect(await store.count()).toBe(10_000);
+      // The only entry owned by `org` (index 0) was evicted from the retained
+      // window; the local JSONL fallback counts retained entries only, so the
+      // quota starts from zero here (documented local-dev-only behaviour).
+      expect(await store.countForOrg(org)).toBe(0);
+      const appended = await store.append(
+        { scanTarget: "retained-window" },
+        { orgId: org },
+      );
+      expect(appended.chainIndex).toBe(10_001);
+      // The newly retained entry now counts against the same quota.
+      await expect(
+        store.append({ scanTarget: "retained-window-2" }, { orgId: org }),
+      ).rejects.toMatchObject({ scope: "org_total", limit: 1 });
     } finally {
       warn.mockRestore();
     }
