@@ -475,6 +475,56 @@ async function setAllCursors(block: bigint, scanComplete = false): Promise<void>
   lastCursorBlock = block;
 }
 
+const REBUILD_READ_MODEL_TABLES = [
+  "assets",
+  "attestations",
+  "migrations",
+  "audits",
+  "processed_blocks",
+] as const;
+
+/**
+ * QT-102 follow-up: unverified history may contain suffix-scan placeholder
+ * rows whose order guard rejects the older event that would fill their owner
+ * fields. Delete rows in the replay window and reset all stream cursors to the
+ * deployment block in one transaction, so replay rebuilds them from scratch.
+ */
+async function rebuildReadModelFrom(fromBlock: bigint): Promise<void> {
+  if (!pool) return;
+  // Drop any completeness claim before the destructive repair. If the
+  // transaction below fails or the DB connection drops, every read model must
+  // stay non-authoritative until a later retry successfully rebuilds it.
+  await pool.query(
+    "UPDATE indexer_state SET scan_complete=FALSE WHERE key = ANY($1::text[])",
+    [(EVENTS as unknown as EventSpec[]).map((spec) => spec.key)],
+  );
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (const table of REBUILD_READ_MODEL_TABLES) {
+      await client.query(`DELETE FROM ${table} WHERE block_number >= $1`, [
+        fromBlock.toString(),
+      ]);
+    }
+    for (const spec of EVENTS as unknown as EventSpec[]) {
+      await client.query(
+        `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+         VALUES ($1, $2, '', $3, FALSE, now())
+         ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '',
+           chain_id = EXCLUDED.chain_id, scan_complete = FALSE, updated_at = now()`,
+        [spec.key, fromBlock.toString(), CHAIN_ID],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+  lastCursorBlock = fromBlock;
+}
+
 /** Minimum interval between reorg checks in the poll loop (ms). */
 const REORG_CHECK_INTERVAL_MS = Number(process.env.QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS ?? 30_000);
 let lastReorgCheckAt = 0;
@@ -576,6 +626,7 @@ async function runPollIteration(gen: number): Promise<void> {
     return;
   }
 
+  const preReorg = await getUnifiedCursor();
   const now = Date.now();
   if (now - lastReorgCheckAt >= REORG_CHECK_INTERVAL_MS) {
     lastReorgCheckAt = now;
@@ -585,6 +636,14 @@ async function runPollIteration(gen: number): Promise<void> {
     } catch (err) {
       console.warn("Indexer: reorg check failed:", err);
     }
+  }
+
+  if (!preReorg.hasStored) {
+    console.warn(
+      "Indexer: unverified or missing stream history; rebuilding read model from block",
+      preReorg.cursor.toString(),
+    );
+    await rebuildReadModelFrom(preReorg.cursor);
   }
 
   let { cursor } = await getUnifiedCursor();
