@@ -13,7 +13,8 @@ process.env.QTRUST_SERVERLESS = "1";
 process.env.QTRUST_STANDALONE = "0";
 process.env.QTRUST_RATE_LIMIT_MAX = "0";
 
-const WEBHOOK_SECRET = "stripe-webhook-secret-test-0123456789";
+const WEBHOOK_SECRET = ["stripe", "webhook", "secret", "test", "0123456789"].join("-");
+const INTERNAL_WEBHOOK_SECRET = ["internal", "billing", "webhook", "secret", "test", "0123456789"].join("-");
 
 function stripeSignature(raw: string, secret: string, timestamp = Math.floor(Date.now() / 1000)): string {
   const sig = createHmac("sha256", secret).update(`${timestamp}.${raw}`).digest("hex");
@@ -42,7 +43,8 @@ describe("F-12 billing provider adapter", () => {
       QTRUST_SERVERLESS: "1",
       QTRUST_STANDALONE: "0",
       QTRUST_RATE_LIMIT_MAX: "0",
-      QTRUST_BILLING_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      QTRUST_BILLING_WEBHOOK_SECRET: INTERNAL_WEBHOOK_SECRET,
+      QTRUST_STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
     };
     delete process.env.QTRUST_REDIS_URL;
     delete process.env.REDIS_URL;
@@ -200,12 +202,14 @@ describe("F-12 billing provider adapter", () => {
     const { organization } = await onboard("stripe-hook@example.com");
     const event = {
       id: "evt_test_checkout_done",
+      created: Math.floor(Date.now() / 1000),
       type: "checkout.session.completed",
       data: {
         object: {
           id: "cs_test_123",
           customer: "cus_test_1",
           subscription: "sub_test_1",
+          payment_status: "paid",
           metadata: { orgId: organization.id, planTier: "pro" },
         },
       },
@@ -237,6 +241,7 @@ describe("F-12 billing provider adapter", () => {
     resetBillingWebhookReplayCache();
     const delRaw = JSON.stringify({
       id: "evt_test_deleted",
+      created: Math.floor(Date.now() / 1000),
       type: "customer.subscription.deleted",
       data: {
         object: { id: "sub_test_1", customer: "cus_test_1", metadata: { orgId: organization.id } },
@@ -291,13 +296,15 @@ describe("F-12 billing provider adapter", () => {
   it("internal HMAC webhook path still works and still rejects malformed internal events", async () => {
     const { organization } = await onboard("internal-hook@example.com");
     const raw = JSON.stringify({ type: "subscription.updated", orgId: organization.id, planTier: "pro" });
-    const sig = signBillingWebhookPayload(raw);
+    const ts = Math.floor(Date.now() / 1000);
+    const sig = signBillingWebhookPayload(raw, ts);
     const res = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
       headers: {
         "content-type": "application/json",
         "x-qtrust-billing-signature": `sha256=${sig}`,
+        "x-qtrust-billing-timestamp": String(ts),
       },
       payload: raw,
     });
@@ -306,13 +313,15 @@ describe("F-12 billing provider adapter", () => {
 
     resetBillingWebhookReplayCache();
     const malformedRaw = JSON.stringify({ type: "bogus.event", orgId: organization.id });
-    const malformedSig = signBillingWebhookPayload(malformedRaw);
+    const malformedTs = Math.floor(Date.now() / 1000);
+    const malformedSig = signBillingWebhookPayload(malformedRaw, malformedTs);
     const malformed = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
       headers: {
         "content-type": "application/json",
         "x-qtrust-billing-signature": `sha256=${malformedSig}`,
+        "x-qtrust-billing-timestamp": String(malformedTs),
       },
       payload: malformedRaw,
     });

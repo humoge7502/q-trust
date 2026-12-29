@@ -9,6 +9,7 @@ import {
 
 // Composed at runtime so secret scanners never see credential-shaped literals.
 const WEBHOOK_SECRET = ["qt79", "webhook", "secret", "test", "0123456789"].join("-");
+const INTERNAL_WEBHOOK_SECRET = ["qt79", "internal", "secret", "test", "0123456789"].join("-");
 const OWNER_PASSWORD = ["Strong", "Pass", "!", "2026"].join("");
 
 const ENV_KEYS = [
@@ -19,6 +20,7 @@ const ENV_KEYS = [
   "QTRUST_REDIS_URL",
   "REDIS_URL",
   "QTRUST_BILLING_WEBHOOK_SECRET",
+  "QTRUST_STRIPE_WEBHOOK_SECRET",
   "QTRUST_BILLING_PROVIDER",
   "QTRUST_BILLING_PROVIDER_KEY",
   "QTRUST_BILLING_PRICING_APPROVED",
@@ -137,7 +139,8 @@ describe("QT-79 real server JSON parser", () => {
   beforeEach(() => {
     tenantStore.reset();
     resetBillingWebhookReplayCache();
-    process.env.QTRUST_BILLING_WEBHOOK_SECRET = WEBHOOK_SECRET;
+    process.env.QTRUST_BILLING_WEBHOOK_SECRET = INTERNAL_WEBHOOK_SECRET;
+    process.env.QTRUST_STRIPE_WEBHOOK_SECRET = WEBHOOK_SECRET;
     delete process.env.QTRUST_BILLING_PROVIDER;
     delete process.env.QTRUST_BILLING_PROVIDER_KEY;
     delete process.env.QTRUST_BILLING_PRICING_APPROVED;
@@ -192,12 +195,14 @@ describe("QT-79 real server JSON parser", () => {
 
     const event = {
       id: "evt_qt79_whitespace",
+      created: Math.floor(Date.now() / 1000),
       type: "checkout.session.completed",
       data: {
         object: {
           id: "cs_qt79",
           customer: "cus_qt79",
           subscription: "sub_qt79",
+          payment_status: "paid",
           metadata: { orgId: org.id, planTier: "pro" },
         },
       },

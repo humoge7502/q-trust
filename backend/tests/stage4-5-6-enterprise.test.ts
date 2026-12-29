@@ -218,19 +218,26 @@ describe("Stages 4, 5 & 6 — Multi-Tenant Enterprise SaaS, Security & Billing",
       planTier: "pro",
       providerSubscriptionId: "sub_live_12345",
     };
+    const webhookTs = Math.floor(Date.now() / 1000);
     const badWebhook = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
-      headers: { "x-qtrust-billing-signature": "sha256=deadbeef" },
+      headers: {
+        "x-qtrust-billing-signature": "sha256=deadbeef",
+        "x-qtrust-billing-timestamp": String(webhookTs),
+      },
       payload: webhookBody,
     });
     expect(badWebhook.statusCode).toBe(401);
 
-    const validSig = signBillingWebhookPayload(JSON.stringify(webhookBody));
+    const validSig = signBillingWebhookPayload(JSON.stringify(webhookBody), webhookTs);
     const goodWebhook = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
-      headers: { "x-qtrust-billing-signature": `sha256=${validSig}` },
+      headers: {
+        "x-qtrust-billing-signature": `sha256=${validSig}`,
+        "x-qtrust-billing-timestamp": String(webhookTs),
+      },
       payload: webhookBody,
     });
     expect(goodWebhook.statusCode).toBe(200);

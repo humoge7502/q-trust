@@ -44,13 +44,15 @@ describe("CTO-F — billing webhook signs raw bytes + replay protection", () => 
     const raw =
       `{\n  "type": "subscription.updated",\n  "orgId": "${org.id}",\n` +
       `  "planTier": "pro"\n}`;
-    const sig = signBillingWebhookPayload(raw);
+    const ts = Math.floor(Date.now() / 1000);
+    const sig = signBillingWebhookPayload(raw, ts);
     const res = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
       headers: {
         "content-type": "application/json",
         "x-qtrust-billing-signature": `sha256=${sig}`,
+        "x-qtrust-billing-timestamp": String(ts),
       },
       payload: raw,
     });
@@ -66,13 +68,15 @@ describe("CTO-F — billing webhook signs raw bytes + replay protection", () => 
       orgId: org.id,
       planTier: "pro",
     });
-    const sig = signBillingWebhookPayload(raw);
+    const ts = Math.floor(Date.now() / 1000);
+    const sig = signBillingWebhookPayload(raw, ts);
     const first = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
       headers: {
         "content-type": "application/json",
         "x-qtrust-billing-signature": `sha256=${sig}`,
+        "x-qtrust-billing-timestamp": String(ts),
       },
       payload: raw,
     });
@@ -83,6 +87,7 @@ describe("CTO-F — billing webhook signs raw bytes + replay protection", () => 
       headers: {
         "content-type": "application/json",
         "x-qtrust-billing-signature": `sha256=${sig}`,
+        "x-qtrust-billing-timestamp": String(ts),
       },
       payload: raw,
     });
@@ -94,14 +99,15 @@ describe("CTO-F — billing webhook signs raw bytes + replay protection", () => 
     resetBillingWebhookReplayCache();
     const org = await onboard("stale@example.com");
     const raw = JSON.stringify({ type: "subscription.updated", orgId: org.id, planTier: "pro" });
-    const sig = signBillingWebhookPayload(raw);
+    const ts = Math.floor(Date.now() / 1000) - 3600;
+    const sig = signBillingWebhookPayload(raw, ts);
     const res = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
       headers: {
         "content-type": "application/json",
         "x-qtrust-billing-signature": `sha256=${sig}`,
-        "x-qtrust-billing-timestamp": String(Math.floor(Date.now() / 1000) - 3600),
+        "x-qtrust-billing-timestamp": String(ts),
       },
       payload: raw,
     });

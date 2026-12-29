@@ -24,6 +24,24 @@ export function enterpriseConfigIssues(env: NodeJS.ProcessEnv = process.env): st
     issues.push("QTRUST_BILLING_WEBHOOK_SECRET must be set to at least 16 characters in production");
   }
 
+  const stripeWebhook = env.QTRUST_STRIPE_WEBHOOK_SECRET?.trim() ?? "";
+  if (stripeWebhook.length > 0 && stripeWebhook.length < 16) {
+    issues.push("QTRUST_STRIPE_WEBHOOK_SECRET must be at least 16 characters when configured");
+  }
+  if (webhook.length >= 16 && stripeWebhook.length > 0 && webhook === stripeWebhook) {
+    issues.push(
+      "QTRUST_STRIPE_WEBHOOK_SECRET must be different from QTRUST_BILLING_WEBHOOK_SECRET",
+    );
+  }
+  if (
+    env.QTRUST_BILLING_PROVIDER?.trim().toLowerCase() === "stripe" &&
+    stripeWebhook.length < 16
+  ) {
+    issues.push(
+      "QTRUST_STRIPE_WEBHOOK_SECRET must be set to at least 16 characters when QTRUST_BILLING_PROVIDER=stripe",
+    );
+  }
+
   return issues;
 }
 
