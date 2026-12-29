@@ -118,30 +118,62 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
 
   /** Fallback store: key -> raw JSON records, mirroring Redis sets. */
   const memoryStore = new Map<string, Set<string>>();
+  const orgMutationTails = new Map<string, Promise<void>>();
 
-  // QT-83: subscription mutations read the org index, build a migration plan,
-  // and commit it. Serialising the whole read-plan-write per organisation
-  // prevents a stale plan (e.g. one that migrates a legacy record) from
-  // restoring a subscription whose concurrent unsubscribe already succeeded.
-  const orgMutationLocks = new Map<string, Promise<void>>();
-
-  async function withOrgMutationLock<T>(address: string, fn: () => Promise<T>): Promise<T> {
+  async function withLocalOrgMutation<T>(address: string, fn: () => Promise<T>): Promise<T> {
     const key = address.toLowerCase();
-    const previous = orgMutationLocks.get(key) ?? Promise.resolve();
+    const previous = orgMutationTails.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     const tail = previous.then(() => gate);
-    orgMutationLocks.set(key, tail);
+    orgMutationTails.set(key, tail);
     await previous;
     try {
       return await fn();
     } finally {
       release();
-      if (orgMutationLocks.get(key) === tail) orgMutationLocks.delete(key);
+      if (orgMutationTails.get(key) === tail) orgMutationTails.delete(key);
     }
   }
+
+  async function withOrgMutationLock<T>(address: string, fn: () => Promise<T>): Promise<T> {
+    return withLocalOrgMutation(address, async () => {
+      if (!useRedis()) return fn();
+      const lockKey = `qtrust:webhook-subscriptions:lock:${address.toLowerCase()}`;
+      const token = randomUUID();
+      const deadline = Date.now() + 5_000;
+      let acquired = false;
+      while (Date.now() < deadline) {
+        const result = await redis!.set(lockKey, token, "PX", 5_000, "NX");
+        if (result === "OK") {
+          acquired = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      if (!acquired) throw new Error("Webhook subscription mutation lock timeout");
+      try {
+        return await fn();
+      } finally {
+        await redis!
+          .eval(
+            "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end",
+            1,
+            lockKey,
+            token,
+          )
+          .catch(() => undefined);
+      }
+    });
+  }
+
+  // QT-83: subscription mutations read the org index, build a migration plan,
+  // and commit it. Serialising the whole read-plan-write per organisation
+  // (locally and, with Redis, via a leased lock) prevents a stale plan (e.g.
+  // one that migrates a legacy record) from restoring a subscription whose
+  // concurrent unsubscribe already succeeded.
 
   async function storeMembers(key: string): Promise<string[]> {
     if (useRedis()) return redis!.smembers(key);
@@ -450,8 +482,10 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       }
     }
     const eventList = events && events.length ? Array.from(new Set(events)) : ["*"];
+    let stored: string;
+    let limitExceeded = false;
     try {
-      const limitedReply = await withOrgMutationLock(address, async () => {
+      await withOrgMutationLock(address, async () => {
         // QT-24: cap distinct URLs per organisation, and upsert by
         // (address, url): re-subscribing replaces the stored secret/events
         // instead of appending a duplicate record.
@@ -462,10 +496,8 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
             .filter((item): item is string => typeof item === "string" && item.length > 0),
         );
         if (!existingUrls.has(url) && existingUrls.size >= MAX_SUBSCRIPTIONS_PER_ORG) {
-          return reply.status(429).send({
-            error: `Subscription limit reached (${MAX_SUBSCRIPTIONS_PER_ORG} per organisation)`,
-            code: "subscription_limit",
-          });
+          limitExceeded = true;
+          return;
         }
         const existingSubscription = state.records.find(
           (record) => record.subscription.url === url && record.subscription.id,
@@ -497,7 +529,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
             onPlaintextFallback,
           ),
         };
-        const stored = canonicalSubscription({ raw: "", subscription, events: eventList });
+        stored = canonicalSubscription({ raw: "", subscription, events: eventList });
         for (const event of eventList) {
           plan.add.push({ key: eventBucketKey(event), value: stored });
         }
@@ -509,12 +541,16 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
           });
         }
         await applyStorePlan(plan);
-        return null;
       });
-      if (limitedReply) return limitedReply;
     } catch (err) {
       request.log.warn({ err }, "Webhook subscription storage failed");
       return reply.status(503).send({ error: "Webhook subscription storage unavailable" });
+    }
+    if (limitExceeded) {
+      return reply.status(429).send({
+        error: `Subscription limit reached (${MAX_SUBSCRIPTIONS_PER_ORG} per organisation)`,
+        code: "subscription_limit",
+      });
     }
     return {
       subscribed: true,

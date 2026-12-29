@@ -51,6 +51,21 @@ interface FakeTransaction {
 class FakeRedis {
   status = "ready";
   sets = new Map<string, Set<string>>();
+  locks = new Map<string, string>();
+
+  async set(key: string, value: string, ...args: string[]): Promise<"OK" | null> {
+    if (args.includes("NX") && this.locks.has(key)) return null;
+    this.locks.set(key, value);
+    return "OK";
+  }
+
+  async eval(_script: string, _numKeys: number, key: string, token: string): Promise<number> {
+    if (this.locks.get(key) === token) {
+      this.locks.delete(key);
+      return 1;
+    }
+    return 0;
+  }
 
   async smembers(key: string): Promise<string[]> {
     return Array.from(this.sets.get(key) ?? []);
