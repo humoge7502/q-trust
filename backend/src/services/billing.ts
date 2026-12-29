@@ -3,6 +3,7 @@ import {
   currentPeriodKey,
   tenantStore,
   type BillingCheckoutIntentRecord,
+  type BillingTransitionRollback,
   type PlanTier,
   type SubscriptionRecord,
   type SubscriptionStatus,
@@ -18,6 +19,13 @@ import {
   isSharedRedisReady,
   warnProcessLocalFallback,
 } from "./shared-redis.js";
+
+export type BillingTransitionSnapshot = BillingTransitionRollback;
+
+export interface BillingTransitionHooks {
+  onTransition?: (snapshot: BillingTransitionSnapshot) => void;
+  onAudit?: (auditEntryId: string) => void;
+}
 
 /**
  * Stage 6 — SaaS Commercialization Service.
@@ -715,11 +723,14 @@ export interface StripeBillingEvent {
  * events are ignored (handled: false) rather than guessed. Provider event
  * timestamps prevent older events from overwriting newer state.
  */
-export async function processStripeBillingEvent(event: StripeBillingEvent): Promise<{
+export function processStripeBillingEvent(
+  event: StripeBillingEvent,
+  hooks?: BillingTransitionHooks,
+): {
   handled: boolean;
   orgId: string | null;
   subscription: SubscriptionRecord | null;
-}> {
+} {
   const object = event.data?.object ?? {};
   const metadata = (object.metadata ?? {}) as Record<string, unknown>;
   const subscriptionDetails = (object.subscription_details ?? {}) as {
@@ -799,11 +810,14 @@ export async function processStripeBillingEvent(event: StripeBillingEvent): Prom
     currentPeriodStart,
     currentPeriodEnd,
   };
+  const processEvent = (
+    input: Parameters<typeof processBillingWebhookEvent>[0],
+  ) => processBillingWebhookEvent(input, hooks);
 
   let subscription: SubscriptionRecord | null = null;
   switch (event.type) {
     case "checkout.session.completed":
-      subscription = await processBillingWebhookEvent({
+      subscription = processEvent({
         type: "subscription.updated",
         orgId: resolvedOrgId,
         ...periodContext,
@@ -817,7 +831,7 @@ export async function processStripeBillingEvent(event: StripeBillingEvent): Prom
     case "customer.subscription.updated": {
       const status = typeof object.status === "string" ? object.status : "";
       if (status === "canceled" || status === "incomplete_expired") {
-        subscription = await processBillingWebhookEvent({
+        subscription = processEvent({
           type: "subscription.canceled",
           orgId: resolvedOrgId,
           ...periodContext,
@@ -826,7 +840,7 @@ export async function processStripeBillingEvent(event: StripeBillingEvent): Prom
           eventCreatedAt,
         });
       } else if (status === "past_due") {
-        subscription = await processBillingWebhookEvent({
+        subscription = processEvent({
           type: "invoice.payment_failed",
           orgId: resolvedOrgId,
           ...periodContext,
@@ -843,7 +857,7 @@ export async function processStripeBillingEvent(event: StripeBillingEvent): Prom
           status === "paused"
             ? status
             : "incomplete";
-        subscription = await processBillingWebhookEvent({
+        subscription = processEvent({
           type: "subscription.updated",
           orgId: resolvedOrgId,
           ...periodContext,
@@ -857,7 +871,7 @@ export async function processStripeBillingEvent(event: StripeBillingEvent): Prom
       break;
     }
     case "customer.subscription.deleted":
-      subscription = await processBillingWebhookEvent({
+      subscription = processEvent({
         type: "subscription.canceled",
         orgId: resolvedOrgId,
         ...periodContext,
@@ -867,7 +881,7 @@ export async function processStripeBillingEvent(event: StripeBillingEvent): Prom
       });
       break;
     case "invoice.payment_failed":
-      subscription = await processBillingWebhookEvent({
+      subscription = processEvent({
         type: "invoice.payment_failed",
         orgId: resolvedOrgId,
         ...periodContext,
@@ -930,21 +944,31 @@ export function resetBillingWebhookReplayCache(): void {
   billingWebhookReplayCache.clear();
 }
 
-export async function processBillingWebhookEvent(event: {
-  type: "subscription.updated" | "subscription.canceled" | "invoice.payment_failed";
-  orgId: string;
-  status?: SubscriptionStatus;
-  planTier?: PlanTier;
-  providerCustomerId?: string;
-  providerSubscriptionId?: string;
-  eventCreatedAt?: string;
-  billingCycle?: "monthly" | "annual";
-  currentPeriodStart?: string;
-  currentPeriodEnd?: string;
-  checkoutSessionId?: string;
-}): Promise<SubscriptionRecord | null> {
+export function processBillingWebhookEvent(
+  event: {
+    type: "subscription.updated" | "subscription.canceled" | "invoice.payment_failed";
+    orgId: string;
+    status?: SubscriptionStatus;
+    planTier?: PlanTier;
+    providerCustomerId?: string;
+    providerSubscriptionId?: string;
+    eventCreatedAt?: string;
+    billingCycle?: "monthly" | "annual";
+    currentPeriodStart?: string;
+    currentPeriodEnd?: string;
+    checkoutSessionId?: string;
+  },
+  hooks?: BillingTransitionHooks,
+): SubscriptionRecord | null {
   const existing = tenantStore.getSubscription(event.orgId);
   if (!existing) return null;
+  const transition: BillingTransitionRollback = {
+    orgId: event.orgId,
+    previousSubscription: structuredClone(existing),
+    previousOrgPlan: tenantStore.getOrganization(event.orgId)?.planTier ?? null,
+    auditEntryId: null,
+  };
+  hooks?.onTransition?.(transition);
 
   const suppliedEventMs = event.eventCreatedAt
     ? Date.parse(event.eventCreatedAt)
@@ -979,7 +1003,9 @@ export async function processBillingWebhookEvent(event: {
       currentPeriodEnd: event.currentPeriodEnd,
       lastProviderEventAt: eventAt,
     });
-    await tenantStore.completeBillingCheckoutIntent(
+    // QT-99: queue the fenced checkout-intent deletion with this transition so
+    // it commits atomically with the QT-100 webhook inbox row and snapshot.
+    transition.checkoutIntentCompletion = tenantStore.beginBillingCheckoutIntentCompletion(
       event.orgId,
       event.checkoutSessionId
         ? { expectedCheckoutSessionId: event.checkoutSessionId }
@@ -1008,7 +1034,7 @@ export async function processBillingWebhookEvent(event: {
     });
   }
 
-  tenantStore.appendAuditLog({
+  const auditEntry = tenantStore.appendAuditLog({
     orgId: event.orgId,
     actorUserId: null,
     actorEmail: "billing-webhook@system",
@@ -1017,6 +1043,7 @@ export async function processBillingWebhookEvent(event: {
     resourceId: updated?.id ?? existing.id,
     metadata: { planTier: updated?.planTier, status: updated?.status },
   });
+  hooks?.onAudit?.(auditEntry.id);
 
   return updated;
 }

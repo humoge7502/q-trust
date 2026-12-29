@@ -11,8 +11,7 @@ import {
   type TenantPersistencePool,
 } from "../src/services/tenant-store.js";
 
-const TEST_URL = process.env.QTRUST_TEST_POSTGRES_URL?.trim();
-const describePostgres = TEST_URL ? describe : describe.skip;
+const TEST_URL = process.env.QTRUST_TEST_PG_URL?.trim();
 const REUSE_AFTER = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
 function makeIntent(
@@ -36,7 +35,7 @@ function makeIntent(
   };
 }
 
-describePostgres("QT-99 checkout intent persistence on real PostgreSQL", () => {
+describe.skipIf(!TEST_URL)("QT-99 checkout intent persistence on real PostgreSQL", () => {
   let pool: Pool;
   let dbPool: TenantPersistencePool;
   const orgIds: string[] = [];
@@ -47,7 +46,7 @@ describePostgres("QT-99 checkout intent persistence on real PostgreSQL", () => {
     await pool.query("CREATE TABLE IF NOT EXISTS organizations (id TEXT PRIMARY KEY)");
     await pool.query("CREATE TABLE IF NOT EXISTS subscriptions (org_id TEXT PRIMARY KEY)");
     const migration = readFileSync(
-      path.join(process.cwd(), "src", "db", "migrations", "005_billing_checkout_intents.sql"),
+      path.join(process.cwd(), "src", "db", "migrations", "013_billing_checkout_intents.sql"),
       "utf8",
     );
     await pool.query(migration);
@@ -180,7 +179,7 @@ describePostgres("QT-99 checkout intent persistence on real PostgreSQL", () => {
     expect(rows.rowCount).toBe(0);
   });
 
-  it("fails closed on real PostgreSQL when migration 005 is absent", async () => {
+  it("fails closed on real PostgreSQL when migration 013 is absent", async () => {
     const databaseName = `qt99_missing_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const adminUrl = new URL(TEST_URL!);
     adminUrl.pathname = "/postgres";

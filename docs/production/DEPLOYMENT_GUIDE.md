@@ -49,8 +49,9 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
+6. `backend/src/db/migrations/011_billing_webhook_inbox.sql` (Durable billing webhook inbox committed atomically with subscription updates)
 
-All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+Numbered migrations from `005` onward are applied by the QT-85 migration runner; `011_billing_webhook_inbox.sql` is not mounted into `/docker-entrypoint-initdb.d/`.
 
 ### Backup & Restore Verification Procedure
 ```bash

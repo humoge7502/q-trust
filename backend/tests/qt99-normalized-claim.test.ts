@@ -243,7 +243,7 @@ describe("QT-99 normalized checkout intent claim", () => {
     expect(db.lockCalls).toBe(1);
   });
 
-  it("fails closed when migration 005 checkout table is missing", async () => {
+  it("fails closed when migration 013 checkout table is missing", async () => {
     const db = new SharedIntentDatabase();
     db.hasIntentTable = false;
     const replica = new TenantStore({
@@ -393,5 +393,64 @@ describe("QT-99 normalized checkout intent claim", () => {
       }),
     ).toBe(true);
     expect(db.intents.has("org-complete-time")).toBe(false);
+  });
+
+  it("fails closed in production when no durable checkout store is configured", async () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const replica = new TenantStore();
+      replica.saveBillingCheckoutIntent(makeIntent("org-prod-local", "cs_local_cached"));
+      await expect(
+        replica.claimBillingCheckoutIntent(
+          makeIntent("org-prod-local", "cs_production_claim"),
+          REUSE_AFTER,
+        ),
+      ).rejects.toBeInstanceOf(BillingCheckoutPersistenceError);
+      expect(replica.getBillingCheckoutIntent("org-prod-local")?.checkoutSessionId).toBe(
+        "cs_local_cached",
+      );
+    } finally {
+      process.env.NODE_ENV = previous;
+    }
+  });
+
+  it("defers checkout completion and restores the intent when its webhook transition rolls back", () => {
+    const replica = new TenantStore({
+      pool: new SharedIntentDatabase() as unknown as TenantPersistencePool,
+    });
+    const live = makeIntent("org-deferred", "cs_deferred", {
+      providerSessionId: "cs_deferred_provider",
+    });
+    replica.saveBillingCheckoutIntent(live);
+
+    const completion = replica.beginBillingCheckoutIntentCompletion("org-deferred", {
+      expectedCheckoutSessionId: "cs_deferred_provider",
+    });
+    expect(replica.getBillingCheckoutIntent("org-deferred")).toBeNull();
+    expect(completion.previousIntent?.checkoutSessionId).toBe("cs_deferred");
+
+    replica.rollbackBillingTransition({
+      orgId: "org-deferred",
+      previousSubscription: null,
+      previousOrgPlan: null,
+      auditEntryId: null,
+      checkoutIntentCompletion: completion,
+    });
+    expect(replica.getBillingCheckoutIntent("org-deferred")).toEqual(live);
+  });
+
+  it("does not remove a local intent whose id does not match the completion fence", () => {
+    const replica = new TenantStore({
+      pool: new SharedIntentDatabase() as unknown as TenantPersistencePool,
+    });
+    const live = makeIntent("org-stale-fence", "cs_still_current");
+    replica.saveBillingCheckoutIntent(live);
+
+    const completion = replica.beginBillingCheckoutIntentCompletion("org-stale-fence", {
+      expectedCheckoutSessionId: "cs_old_provider",
+    });
+    expect(completion.previousIntent).toBeNull();
+    expect(replica.getBillingCheckoutIntent("org-stale-fence")).toEqual(live);
   });
 });

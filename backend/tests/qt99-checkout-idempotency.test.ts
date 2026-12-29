@@ -359,7 +359,7 @@ describe("QT-99 idempotent checkout and provider reconciliation", () => {
     );
     const { accessToken } = await onboard("qt99-missing-migration@example.com");
     vi.spyOn(tenantStore, "claimBillingCheckoutIntent").mockRejectedValueOnce(
-      new BillingCheckoutPersistenceError("migration 005 checkout table is missing"),
+      new BillingCheckoutPersistenceError("migration 013 checkout table is missing"),
     );
 
     const res = await server.inject({
@@ -373,4 +373,5 @@ describe("QT-99 idempotent checkout and provider reconciliation", () => {
     expect(res.json()).toMatchObject({ code: "billing_state_unavailable" });
     expect(providerCalls).toHaveLength(0);
   });
+
 });
