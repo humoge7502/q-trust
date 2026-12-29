@@ -48,6 +48,8 @@ Postgres-gated tests were run against disposable `postgres:16-alpine` containers
 
 | #369 | fix/qt102-indexer-readiness | `b3df78ba1d801b5aa3af5deb05c2556971f79498` | qt102 readiness focused **19/19** (all streams/chain/scan/cursor, stale cursor after head advance, catch-up freshness recovery, unavailable head, missing schema/cursor, partial RPC fails closed); migration 009 upgrade on real PG: 2 idempotent runs exit 0, old rows chain_id=0/scan_complete=false (unready) | full backend 94 files, 865 passed / 2 skipped; typecheck clean; lint 0 errors / 11 pre-existing warnings; CI no failing checks at scan |
 
+| #368 | fix/qt63-explicit-local-dev-mode | `4f1568d4e0ef82f8e6e790d9ba6dc08e870ff4d4` | qt63 local-dev-mode + security-hardening focused **21/21** (explicit QTRUST_LOCAL_DEV opt-in, strict mode rejects dev secrets/short peppers, strict staging without Redis shared sessions fail closed, explicit local demo startup); full backend 95 files, **864 passed / 2 skipped** | typecheck clean; lint 0 errors / 11 pre-existing warnings; no failing/pending checks at scan; mergeable but BEHIND main, combined stack with #381 not verified |
+
 ## Additional prior evidence (handoff)
 
 Earlier fixed commits in the mission trail include #303 `bc6e839`, #321 `3d3077b`, #338 `a4556ee`, #339 `a3c98b9`, #344 `f417ed0`, #349 `981a450`, #367 `3af6837`. These were not rerun in this report checkpoint; see the session progress note for their earlier local results.
