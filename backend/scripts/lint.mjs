@@ -30,13 +30,28 @@ if (summary.errors > 0) {
   console.error(`eslint-warnings: FAIL — ${summary.errors} ESLint error(s).`);
   process.exitCode = 1;
 } else if (update) {
-  const baseline = {
-    total: summary.warnings,
-    updatedAt: new Date().toISOString(),
-    byRule: summary.byRule,
-  };
-  fs.writeFileSync(baselinePath, JSON.stringify(baseline, null, 2) + "\n", "utf8");
-  console.log(`eslint-warnings: baseline written = ${summary.warnings} warnings (errors are never baselined).`);
+  const existingBaseline = fs.existsSync(baselinePath)
+    ? JSON.parse(fs.readFileSync(baselinePath, "utf8"))
+    : null;
+  const comparison = existingBaseline ? compareWarningBaseline(summary, existingBaseline) : null;
+  if (comparison && !comparison.ok) {
+    console.error(
+      `eslint-warnings: FAIL — refusing to raise the tracked warning baseline (${existingBaseline.total} -> ${summary.warnings}).`,
+    );
+    for (const regression of comparison.regressions) {
+      console.error(`  ${regression.rule}: ${regression.allowed} allowed, ${regression.actual} found`);
+    }
+    console.error("Fix the new warning(s) instead; the baseline may only be lowered after cleanup.");
+    process.exitCode = 1;
+  } else {
+    const baseline = {
+      total: summary.warnings,
+      updatedAt: new Date().toISOString(),
+      byRule: summary.byRule,
+    };
+    fs.writeFileSync(baselinePath, JSON.stringify(baseline, null, 2) + "\n", "utf8");
+    console.log(`eslint-warnings: baseline written = ${summary.warnings} warnings (errors are never baselined).`);
+  }
 } else if (!fs.existsSync(baselinePath)) {
   console.error(
     "eslint-warnings: FAIL — eslint-warnings-baseline.json is missing. " +
