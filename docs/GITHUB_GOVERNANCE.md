@@ -197,7 +197,7 @@ The following GitHub-native protections are configured on this repository:
 - Secret scanning push protection: enabled.
 - Dependabot security updates: enabled (automated security fixes on).
 - Dependabot version updates: enabled via `.github/dependabot.yml`; weekly
-  grouped minor/patch updates cover GitHub Actions, npm, pip, and Docker
+  grouped minor/patch updates with a 7-day cooldown cover GitHub Actions, npm, pip, and Docker
   manifests, capped at 3 open PRs per entry with majors left individual.
   `tests/test_dependabot_coverage.py` fails if a first-party manifest loses
   coverage. Covered directories: npm (`backend`, `frontend`, `docs-v2`,

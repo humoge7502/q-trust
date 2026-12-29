@@ -51,6 +51,10 @@ class DependabotCoverageTests(unittest.TestCase):
         entries = configured_updates()
         self.assertEqual(len(entries), 16)
 
+    def test_every_update_has_a_seven_day_cooldown(self) -> None:
+        text = CONFIG.read_text(encoding="utf-8")
+        self.assertEqual(text.count("default-days: 7"), len(configured_updates()))
+
     def test_first_party_manifests_are_covered(self) -> None:
         expected: set[tuple[str, str]] = {("github-actions", "/")}
         for rel in tracked_files():

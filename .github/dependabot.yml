@@ -20,6 +20,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       github-actions-minor-patch:
         patterns:
@@ -39,6 +41,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       backend-npm-minor-patch:
         patterns:
@@ -57,6 +61,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       frontend-npm-minor-patch:
         patterns:
@@ -75,6 +81,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       docs-v2-npm-minor-patch:
         patterns:
@@ -93,6 +101,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       demo-estate-npm-minor-patch:
         patterns:
@@ -112,6 +122,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       demo-estate-pip-minor-patch:
         patterns:
@@ -130,6 +142,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       inspector-pip-minor-patch:
         patterns:
@@ -148,6 +162,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       planner-pip-minor-patch:
         patterns:
@@ -166,6 +182,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       planner-service-pip-minor-patch:
         patterns:
@@ -184,6 +202,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       scanner-service-pip-minor-patch:
         patterns:
@@ -202,6 +222,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       sdk-pip-minor-patch:
         patterns:
@@ -220,6 +242,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       ml-inference-pip-minor-patch:
         patterns:
@@ -239,6 +263,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       backend-docker-minor-patch:
         patterns:
@@ -257,6 +283,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       frontend-docker-minor-patch:
         patterns:
@@ -275,6 +303,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       planner-docker-minor-patch:
         patterns:
@@ -293,6 +323,8 @@ updates:
       - "dependencies"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
     groups:
       ml-inference-docker-minor-patch:
         patterns:
