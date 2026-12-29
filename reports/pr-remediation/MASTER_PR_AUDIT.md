@@ -15,6 +15,8 @@ gh pr list --state open --repo humoge7502/q-trust --limit 100 \
 
 At this checkpoint there are **30 open PRs**. Earlier PRs mentioned in the remediation handoff (#303, #321, #338, #339, #341, #344, #349, #367, etc.) have either been merged/closed by the owner or are no longer in the open inventory; no PR was merged, closed, force-pushed or approved by this remediation agent. Some fixed PRs in this table still show `CHANGES_REQUESTED` because the reviewer has not yet re-reviewed the pushed fix; status below distinguishes **Fixed/awaiting re-review** from **Pending**.
 
+**Post-snapshot addendum:** immediately after this 30-row snapshot, other agents opened #392 (`fix/qt83-webhook-hardening`) and #393 (`fix/qt57-reorg-reconstruction`), and this report branch was opened as #394. Those three are not in the table below and are **pending audit**, not claimed complete. Refresh the inventory before acting on merge order.
+
 Severity conventions: `Critical` = auth/tenant/data-integrity/exploit; `High` = incorrect security/durability behavior; `Medium` = reliability/validation/compat; `Low` = docs/style. `N/A` means no remediation comment was inspected for that PR in this pass (not that there are no comments).
 
 ## Open PR audit table

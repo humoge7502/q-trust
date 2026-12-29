@@ -7,6 +7,7 @@ Status: **In progress / not complete**. This is a checkpoint report, not a decla
 ## 1. PRs inspected
 
 - Current open PRs inventoried: **30** (from `gh pr list` on 2026-12-29; saved as `.audit-tmp/current-open-prs-3.json`).
+- Post-snapshot: PRs **#392**, **#393** were opened by other agents and this report set was opened as **#394**; these are pending audit and are not included in the 30-row snapshot.
 - PR branches with fixes verified in this checkpoint: **10** — #340, #343, #345, #346, #354, #358, #360, #368, #369, #371.
 - Additional PRs with prior-trail fixes awaiting reverification/re-review: **6** — #321, #344, #349, #373, #377, #378.
 - PRs still pending review remediation/audit: **14** — #333, #355, #363, #370, #376, #379, #381, #382, #385, #386, #387, #388, #389, #390.
