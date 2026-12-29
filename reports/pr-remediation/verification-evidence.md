@@ -40,6 +40,8 @@ Postgres-gated tests were run against disposable `postgres:16-alpine` containers
 
 | #379 | fix/qt75-rpc-read-freshness | `f98717d51a5d54c71981c5b5da74b5fd102340d9` | QT-75 read-fanout/freshness + QT-102 indexer readiness + rpc-pool diagnostics **29/29** (reads pinned to head observed before reads, whole-page fail-closed on one lookup error, stale indexer summary rejected and all-RPC pinned to one block, OpenAPI/generated schema/docs alignment) | full backend 95 files, **874 passed / 2 skipped**; typecheck clean; lint 0 errors / 11 pre-existing warnings; CI no failing checks at scan |
 
+| #360 | fix/qt108-session-family | `ae68dafda70517b5f160b7dbc5de03c8ffb45141` | qt108 focused 11 passed / 3 skipped without PG; **14/14 with real Postgres** (restricted-role shared revocation records shared across instances, expiry ignored, stale second replica after failed Redis write and recovery, missing migration 014 fail-closed, migration-owned DDL) | full backend 95 files, 856 passed / 5 skipped; typecheck clean; lint 0 errors / 11 pre-existing warnings; CI no failing checks at scan |
+
 ## Additional prior evidence (handoff)
 
 Earlier fixed commits in the mission trail include #303 `bc6e839`, #321 `3d3077b`, #338 `a4556ee`, #339 `a3c98b9`, #344 `f417ed0`, #349 `981a450`, #367 `3af6837`. These were not rerun in this report checkpoint; see the session progress note for their earlier local results.
