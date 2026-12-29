@@ -8,11 +8,13 @@
 import { createHmac, createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import * as dns from "node:dns";
 import * as https from "node:https";
+import type { ClientRequest } from "node:http";
 import { pool as pgPool } from "./indexer.js";
 import {
   decryptIdentityBoundSecret,
   decryptLegacySecret,
   encryptIdentityBoundSecret,
+  encryptionConfigured,
   isIdentityBoundSecret,
 } from "./secret-box.js";
 import {
@@ -196,80 +198,108 @@ export async function verifyWebhookDestination(url: string): Promise<boolean> {
     type: "qtrust.webhook.verification",
     challenge,
   });
+  let parsed: URL;
   try {
-    const parsed = new URL(url);
-    const { address } = await resolvePublicAddress(parsed.hostname);
-    return await new Promise<boolean>((resolve) => {
-      const req = https.request(
-        {
-          protocol: "https:",
-          hostname: address,
-          port: 443,
-          path: `${parsed.pathname}${parsed.search}`,
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "content-length": String(Buffer.byteLength(body)),
-            "x-qtrust-webhook-challenge": challenge,
-            host: parsed.hostname,
-          },
-          servername: parsed.hostname,
-          timeout: TIMEOUT_MS,
-        },
-        (res) => {
-          const status = res.statusCode ?? 0;
-          if (status < 200 || status >= 300) {
-            res.resume();
-            resolve(false);
-            return;
-          }
-          const rawHeader = res.headers["x-qtrust-webhook-challenge"];
-          const header = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-          if (typeof header === "string" && safeChallengeEqual(header.trim(), challenge)) {
-            res.resume();
-            resolve(true);
-            return;
-          }
-          const declared = Number(res.headers["content-length"] ?? 0);
-          if (declared > 4096) {
-            res.resume();
-            resolve(false);
-            return;
-          }
-          let received = 0;
-          const chunks: Buffer[] = [];
-          res.on("data", (chunk: Buffer) => {
-            received += chunk.length;
-            if (received > 4096) {
-              res.destroy();
-              resolve(false);
-              return;
-            }
-            chunks.push(chunk);
-          });
-          res.on("end", () => {
-            try {
-              const parsedBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-                challenge?: unknown;
-              };
-              resolve(
-                typeof parsedBody.challenge === "string" &&
-                  safeChallengeEqual(parsedBody.challenge, challenge),
-              );
-            } catch {
-              resolve(false);
-            }
-          });
-          res.on("error", () => resolve(false));
-        },
-      );
-      req.on("timeout", () => req.destroy(new Error("timeout")));
-      req.on("error", () => resolve(false));
-      req.end(body);
-    });
+    parsed = new URL(url);
   } catch {
     return false;
   }
+  return await new Promise<boolean>((resolve) => {
+    // QT-83: one overall deadline covers DNS resolution and the HTTPS
+    // exchange; the socket timeout option only detects inactivity and would
+    // let a slow-drip receiver hold the subscribe request open indefinitely.
+    let settled = false;
+    let activeRequest: ClientRequest | null = null;
+    const finish = (value: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(value);
+    };
+    const deadline = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      activeRequest?.destroy(new Error("Webhook destination verification timed out"));
+      resolve(false);
+    }, TIMEOUT_MS);
+    deadline.unref?.();
+    void (async () => {
+      try {
+        const { address } = await resolvePublicAddress(parsed.hostname);
+        if (settled) return;
+        activeRequest = https.request(
+          {
+            protocol: "https:",
+            hostname: address,
+            port: 443,
+            path: `${parsed.pathname}${parsed.search}`,
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "content-length": String(Buffer.byteLength(body)),
+              "x-qtrust-webhook-challenge": challenge,
+              host: parsed.hostname,
+            },
+            servername: parsed.hostname,
+            timeout: TIMEOUT_MS,
+          },
+          (res) => {
+            res.on("error", () => finish(false));
+            const status = res.statusCode ?? 0;
+            if (status < 200 || status >= 300) {
+              res.destroy();
+              finish(false);
+              return;
+            }
+            const rawHeader = res.headers["x-qtrust-webhook-challenge"];
+            const header = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+            if (typeof header === "string" && safeChallengeEqual(header.trim(), challenge)) {
+              res.destroy();
+              finish(true);
+              return;
+            }
+            const declared = Number(res.headers["content-length"] ?? 0);
+            if (declared > 4096) {
+              res.destroy();
+              finish(false);
+              return;
+            }
+            let received = 0;
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => {
+              received += chunk.length;
+              if (received > 4096) {
+                res.destroy();
+                finish(false);
+                return;
+              }
+              chunks.push(chunk);
+            });
+            res.on("end", () => {
+              try {
+                const parsedBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+                  challenge?: unknown;
+                };
+                finish(
+                  typeof parsedBody.challenge === "string" &&
+                    safeChallengeEqual(parsedBody.challenge, challenge),
+                );
+              } catch {
+                finish(false);
+              }
+            });
+          },
+        );
+        activeRequest.on("timeout", () =>
+          activeRequest?.destroy(new Error("Webhook destination verification timed out")),
+        );
+        activeRequest.on("error", () => finish(false));
+        activeRequest.end(body);
+      } catch {
+        finish(false);
+      }
+    })();
+  });
 }
 
 function signPayload(body: string, secret: string): string {
@@ -346,7 +376,7 @@ function deliverOnce(url: string, body: string, secret?: string): Promise<boolea
             const status = res.statusCode ?? 0;
             const declaredLen = Number(res.headers["content-length"] ?? 0);
             if (status < 200 || status >= 300 || declaredLen > MAX_BODY_BYTES) {
-              res.resume();
+              res.destroy();
               resolve(false);
               return;
             }
@@ -484,9 +514,10 @@ export async function processOutboxOnce(
     const body = String(row.body);
     const attempts = Number(row.attempts ?? 0);
     let secret: string | undefined;
-    try {
-      const stored = row.secret_enc ? String(row.secret_enc) : "";
-      if (stored) {
+    let decryptError: string | null = null;
+    const stored = row.secret_enc ? String(row.secret_enc) : "";
+    if (stored) {
+      try {
         if (isIdentityBoundSecret(stored)) {
           secret = decryptIdentityBoundSecret(
             stored,
@@ -496,14 +527,48 @@ export async function processOutboxOnce(
               url,
             }),
           );
+        } else if (stored.startsWith("enc.")) {
+          if (process.env.QTRUST_WEBHOOK_LEGACY_OUTBOX_DECRYPT === "1") {
+            // Explicit, operator-gated migration window for rows written
+            // before identity binding: v1 had no AAD and the earlier outbox v2
+            // AAD covered only the URL. Outside this window non-v3 ciphertext
+            // fails closed instead of being relocated into a new row.
+            secret = decryptLegacySecret(stored, legacyWebhookOutboxSecretAad(url));
+          } else {
+            throw new Error(
+              "legacy webhook outbox ciphertext requires QTRUST_WEBHOOK_LEGACY_OUTBOX_DECRYPT=1 migration window",
+            );
+          }
+        } else if (!encryptionConfigured() && process.env.NODE_ENV !== "production") {
+          // Dev-only plaintext fallback matching encryptIdentityBoundSecret;
+          // once a key is configured, plaintext stored secrets fail closed.
+          secret = stored;
         } else {
-          // Explicit migration path for rows written before identity binding:
-          // v1 had no AAD and the earlier outbox v2 AAD covered only the URL.
-          secret = decryptLegacySecret(stored, legacyWebhookOutboxSecretAad(url));
+          throw new Error(
+            "Cannot decrypt webhook secret: identity-bound enc.v3 ciphertext required",
+          );
         }
+      } catch (err) {
+        decryptError = err instanceof Error ? err.message : "webhook secret decryption failed";
       }
-    } catch {
-      secret = undefined;
+    }
+    if (decryptError) {
+      // Never deliver a stored-secret row unsigned: a 2xx would delete it and
+      // lose the subscription secret. Retain with backoff (and eventually
+      // dead-letter) with the decryption error recorded.
+      if (attempts + 1 >= OUTBOX_MAX_ATTEMPTS) {
+        await db.query(
+          "UPDATE webhook_outbox SET status = 'dead', attempts = attempts + 1, last_error = $2 WHERE id = $1",
+          [id, decryptError],
+        );
+        console.warn(`Webhook delivery dead-lettered after ${attempts + 1} attempts: ${url} (${id})`);
+      } else {
+        await db.query(
+          "UPDATE webhook_outbox SET attempts = attempts + 1, next_attempt_at = now() + ($2::text || ' milliseconds')::interval, last_error = $3 WHERE id = $1",
+          [id, outboxBackoffMs(attempts), decryptError],
+        );
+      }
+      continue;
     }
     let ok = false;
     try {
@@ -546,11 +611,20 @@ export async function migrateLegacyOutboxSecrets(
   );
   let migrated = 0;
   let skipped = 0;
+  const keyConfigured = encryptionConfigured();
   for (const row of rows) {
     const id = String(row.id);
     const url = String(row.url);
     const stored = String(row.secret_enc);
     if (!stored || isIdentityBoundSecret(stored)) continue;
+    // A plaintext fallback row (no key at write time) would decrypt and
+    // "re-encrypt" to the same plaintext without a configured key and be
+    // counted as migrated. Require a key and only count rows that actually
+    // receive identity-bound v3 ciphertext.
+    if (!keyConfigured) {
+      skipped += 1;
+      continue;
+    }
     try {
       const secret = decryptLegacySecret(stored, legacyWebhookOutboxSecretAad(url));
       const next = encryptIdentityBoundSecret(
@@ -561,6 +635,10 @@ export async function migrateLegacyOutboxSecrets(
           url,
         }),
       );
+      if (!isIdentityBoundSecret(next)) {
+        skipped += 1;
+        continue;
+      }
       const result = await db.query(
         "UPDATE webhook_outbox SET secret_enc = $2 WHERE id = $1 AND secret_enc = $3",
         [id, next, stored],

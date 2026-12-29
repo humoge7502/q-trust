@@ -8,6 +8,7 @@ import {
   decryptIdentityBoundSecret,
   decryptLegacySecret,
   encryptIdentityBoundSecret,
+  encryptionConfigured,
 } from "../services/secret-box.js";
 import {
   legacyWebhookSubscriptionSecretAad,
@@ -60,7 +61,12 @@ function orgIndexKey(address: string): string {
 
 function stringEvents(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string" && item.length > 0);
+  // QT-83: the event buckets are Redis sets (one membership per event), so
+  // duplicate names in a stored record must not be counted as separate
+  // subscriptions or removals.
+  return Array.from(
+    new Set(value.filter((item): item is string => typeof item === "string" && item.length > 0)),
+  );
 }
 
 function parseStoredSubscription(raw: string): StoredSubscription | null {
@@ -112,6 +118,30 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
 
   /** Fallback store: key -> raw JSON records, mirroring Redis sets. */
   const memoryStore = new Map<string, Set<string>>();
+
+  // QT-83: subscription mutations read the org index, build a migration plan,
+  // and commit it. Serialising the whole read-plan-write per organisation
+  // prevents a stale plan (e.g. one that migrates a legacy record) from
+  // restoring a subscription whose concurrent unsubscribe already succeeded.
+  const orgMutationLocks = new Map<string, Promise<void>>();
+
+  async function withOrgMutationLock<T>(address: string, fn: () => Promise<T>): Promise<T> {
+    const key = address.toLowerCase();
+    const previous = orgMutationLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => gate);
+    orgMutationLocks.set(key, tail);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (orgMutationLocks.get(key) === tail) orgMutationLocks.delete(key);
+    }
+  }
 
   async function storeMembers(key: string): Promise<string[]> {
     if (useRedis()) return redis!.smembers(key);
@@ -263,8 +293,43 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
 
   function migrateSubscriptionRecord(record: OrgSubscriptionRecord): OrgSubscriptionRecord {
     const subscription = record.subscription;
-    if (subscription.id) return record;
     if (!subscription.url || !subscription.address) return record;
+    if (subscription.id) {
+      // An id alone does not prove the secret is encrypted: records created
+      // during the non-production plaintext fallback carry an id with a
+      // plaintext secret. Once a key is configured, encrypt that secret in
+      // place under the existing id so identity-bound decryption stays strict.
+      // Non-v3 ciphertext on an id-bearing record is deliberately not migrated
+      // here; it is rejected by the resolver instead.
+      if (
+        !subscription.secret ||
+        subscription.secret.startsWith("enc.") ||
+        !encryptionConfigured()
+      ) {
+        return record;
+      }
+      const secret = encryptIdentityBoundSecret(
+        subscription.secret,
+        webhookSubscriptionSecretAad({
+          address: subscription.address,
+          subscriptionId: subscription.id,
+          url: subscription.url,
+        }),
+        onPlaintextFallback,
+      );
+      const upgraded: StoredSubscription = {
+        id: subscription.id,
+        url: subscription.url,
+        address: subscription.address,
+        secret,
+        events: record.events,
+      };
+      return {
+        raw: canonicalSubscription({ raw: "", subscription: upgraded, events: record.events }),
+        subscription: upgraded,
+        events: record.events,
+      };
+    }
     const subscriptionId = randomUUID();
     let secret = subscription.secret;
     if (secret) {
@@ -384,66 +449,69 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
         });
       }
     }
-    const eventList = events && events.length ? events : ["*"];
-    let stored: string;
+    const eventList = events && events.length ? Array.from(new Set(events)) : ["*"];
     try {
-      // QT-24: cap distinct URLs per organisation, and upsert by
-      // (address, url): re-subscribing replaces the stored secret/events
-      // instead of appending a duplicate record.
-      const state = await orgSubscriptionState(address);
-      const existingUrls = new Set(
-        state.records
-          .map((record) => record.subscription.url)
-          .filter((item): item is string => typeof item === "string" && item.length > 0),
-      );
-      if (!existingUrls.has(url) && existingUrls.size >= MAX_SUBSCRIPTIONS_PER_ORG) {
-        return reply.status(429).send({
-          error: `Subscription limit reached (${MAX_SUBSCRIPTIONS_PER_ORG} per organisation)`,
-          code: "subscription_limit",
-        });
-      }
-      const existingSubscription = state.records.find(
-        (record) => record.subscription.url === url && record.subscription.id,
-      );
-      // Rotation updates the secret in place while preserving the immutable
-      // subscription id, so the new ciphertext has the same tenant scope.
-      const subscriptionId = existingSubscription?.subscription.id ?? randomUUID();
-      const plan: StorePlan = { remove: [], add: [] };
-      for (const record of state.records) {
-        if (record.subscription.url === url) {
-          planRemoveRecord(plan, record);
-          continue;
+      const limitedReply = await withOrgMutationLock(address, async () => {
+        // QT-24: cap distinct URLs per organisation, and upsert by
+        // (address, url): re-subscribing replaces the stored secret/events
+        // instead of appending a duplicate record.
+        const state = await orgSubscriptionState(address);
+        const existingUrls = new Set(
+          state.records
+            .map((record) => record.subscription.url)
+            .filter((item): item is string => typeof item === "string" && item.length > 0),
+        );
+        if (!existingUrls.has(url) && existingUrls.size >= MAX_SUBSCRIPTIONS_PER_ORG) {
+          return reply.status(429).send({
+            error: `Subscription limit reached (${MAX_SUBSCRIPTIONS_PER_ORG} per organisation)`,
+            code: "subscription_limit",
+          });
         }
-        const migrated = migrateSubscriptionRecord(record);
-        if (migrated !== record) {
-          planReplaceRecord(plan, record, migrated);
-        } else if (!state.indexComplete) {
-          planCanonicalizeIndex(plan, migrated);
+        const existingSubscription = state.records.find(
+          (record) => record.subscription.url === url && record.subscription.id,
+        );
+        // Rotation updates the secret in place while preserving the immutable
+        // subscription id, so the new ciphertext has the same tenant scope.
+        const subscriptionId = existingSubscription?.subscription.id ?? randomUUID();
+        const plan: StorePlan = { remove: [], add: [] };
+        for (const record of state.records) {
+          if (record.subscription.url === url) {
+            planRemoveRecord(plan, record);
+            continue;
+          }
+          const migrated = migrateSubscriptionRecord(record);
+          if (migrated !== record) {
+            planReplaceRecord(plan, record, migrated);
+          } else if (!state.indexComplete) {
+            planCanonicalizeIndex(plan, migrated);
+          }
         }
-      }
-      const subscription: StoredSubscription = {
-        id: subscriptionId,
-        url,
-        address,
-        events: eventList,
-        secret: encryptIdentityBoundSecret(
-          secret,
-          webhookSubscriptionSecretAad({ address, subscriptionId, url }),
-          onPlaintextFallback,
-        ),
-      };
-      stored = canonicalSubscription({ raw: "", subscription, events: eventList });
-      for (const event of eventList) {
-        plan.add.push({ key: eventBucketKey(event), value: stored });
-      }
-      plan.add.push({ key: orgIndexKey(address), value: stored });
-      if (!state.indexComplete) {
-        plan.add.push({
-          key: orgIndexKey(address),
-          value: SUBSCRIPTION_ORG_INDEX_MARKER,
-        });
-      }
-      await applyStorePlan(plan);
+        const subscription: StoredSubscription = {
+          id: subscriptionId,
+          url,
+          address,
+          events: eventList,
+          secret: encryptIdentityBoundSecret(
+            secret,
+            webhookSubscriptionSecretAad({ address, subscriptionId, url }),
+            onPlaintextFallback,
+          ),
+        };
+        const stored = canonicalSubscription({ raw: "", subscription, events: eventList });
+        for (const event of eventList) {
+          plan.add.push({ key: eventBucketKey(event), value: stored });
+        }
+        plan.add.push({ key: orgIndexKey(address), value: stored });
+        if (!state.indexComplete) {
+          plan.add.push({
+            key: orgIndexKey(address),
+            value: SUBSCRIPTION_ORG_INDEX_MARKER,
+          });
+        }
+        await applyStorePlan(plan);
+        return null;
+      });
+      if (limitedReply) return limitedReply;
     } catch (err) {
       request.log.warn({ err }, "Webhook subscription storage failed");
       return reply.status(503).send({ error: "Webhook subscription storage unavailable" });
@@ -473,63 +541,67 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     // removed. With a filter, the record is rewritten to the remaining set.
     let removed = 0;
     try {
-      // QT-83: read the org index instead of sweeping every Redis bucket.
-      // Removal, partial-event rewrite, and legacy migration share one atomic
-      // plan so an omitted event list can never leave a stale membership.
-      const state = await orgSubscriptionState(address);
-      const filter = events && events.length ? new Set(events) : null;
-      const plan: StorePlan = { remove: [], add: [] };
-      for (const record of state.records) {
-        if (record.subscription.url !== url) {
-          const migrated = migrateSubscriptionRecord(record);
-          if (migrated !== record) {
-            planReplaceRecord(plan, record, migrated);
-          } else if (!state.indexComplete) {
-            planCanonicalizeIndex(plan, migrated);
+      await withOrgMutationLock(address, async () => {
+        // QT-83: read the org index instead of sweeping every Redis bucket.
+        // Removal, partial-event rewrite, and legacy migration share one atomic
+        // plan so an omitted event list can never leave a stale membership.
+        const state = await orgSubscriptionState(address);
+        const filter = events && events.length ? new Set(events) : null;
+        const plan: StorePlan = { remove: [], add: [] };
+        for (const record of state.records) {
+          if (record.subscription.url !== url) {
+            const migrated = migrateSubscriptionRecord(record);
+            if (migrated !== record) {
+              planReplaceRecord(plan, record, migrated);
+            } else if (!state.indexComplete) {
+              planCanonicalizeIndex(plan, migrated);
+            }
+            continue;
           }
-          continue;
-        }
-        const matching = filter
-          ? record.events.filter((event) => filter.has(event))
-          : record.events;
-        if (filter && matching.length === 0) {
-          const migrated = migrateSubscriptionRecord(record);
-          if (migrated !== record) {
-            planReplaceRecord(plan, record, migrated);
-          } else if (!state.indexComplete) {
-            planCanonicalizeIndex(plan, migrated);
+          const matching = filter
+            ? record.events.filter((event) => filter.has(event))
+            : record.events;
+          if (filter && matching.length === 0) {
+            const migrated = migrateSubscriptionRecord(record);
+            if (migrated !== record) {
+              planReplaceRecord(plan, record, migrated);
+            } else if (!state.indexComplete) {
+              planCanonicalizeIndex(plan, migrated);
+            }
+            continue;
           }
-          continue;
+          // Count distinct set memberships: one event name is one Redis set
+          // member even if an older stored record repeated it.
+          removed += new Set(matching).size;
+          planRemoveRecord(plan, record);
+          const remaining = filter
+            ? record.events.filter((event) => !filter.has(event))
+            : [];
+          if (remaining.length > 0) {
+            const migrated = migrateSubscriptionRecord(record);
+            const updatedSubscription: StoredSubscription = {
+              ...migrated.subscription,
+              events: remaining,
+            };
+            const updated = canonicalSubscription({
+              raw: "",
+              subscription: updatedSubscription,
+              events: remaining,
+            });
+            for (const event of remaining) {
+              plan.add.push({ key: eventBucketKey(event), value: updated });
+            }
+            plan.add.push({ key: orgIndexKey(address), value: updated });
+          }
         }
-        removed += matching.length;
-        planRemoveRecord(plan, record);
-        const remaining = filter
-          ? record.events.filter((event) => !filter.has(event))
-          : [];
-        if (remaining.length > 0) {
-          const migrated = migrateSubscriptionRecord(record);
-          const updatedSubscription: StoredSubscription = {
-            ...migrated.subscription,
-            events: remaining,
-          };
-          const updated = canonicalSubscription({
-            raw: "",
-            subscription: updatedSubscription,
-            events: remaining,
+        if (!state.indexComplete && state.records.length > 0) {
+          plan.add.push({
+            key: orgIndexKey(address),
+            value: SUBSCRIPTION_ORG_INDEX_MARKER,
           });
-          for (const event of remaining) {
-            plan.add.push({ key: eventBucketKey(event), value: updated });
-          }
-          plan.add.push({ key: orgIndexKey(address), value: updated });
         }
-      }
-      if (!state.indexComplete && state.records.length > 0) {
-        plan.add.push({
-          key: orgIndexKey(address),
-          value: SUBSCRIPTION_ORG_INDEX_MARKER,
-        });
-      }
-      await applyStorePlan(plan);
+        await applyStorePlan(plan);
+      });
     } catch (err) {
       request.log.warn({ err }, "Webhook unsubscription storage failed");
       return reply.status(503).send({ error: "Webhook storage unavailable" });

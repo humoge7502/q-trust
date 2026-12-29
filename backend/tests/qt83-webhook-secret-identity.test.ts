@@ -290,6 +290,36 @@ describe("QT-83 tenant and immutable subscription secret identity", () => {
     expect(targets[0]?.secret).toBeUndefined();
   });
 
+  it("migrates id-bearing plaintext fallback records in place once encryption is configured", async () => {
+    delete process.env.QTRUST_WEBHOOK_ENC_KEY;
+    expect((await subscribe(ORG_A, URL_A, SECRET_A, ["assets"])).statusCode).toBe(200);
+    const fallback = recordFor(ORG_A, URL_A);
+    expect(fallback.id).toBeTruthy();
+    expect(fallback.secret).toBe(SECRET_A);
+
+    process.env.QTRUST_WEBHOOK_ENC_KEY = ENC_KEY;
+    const resolver = resolverCapture.resolver!;
+    expect((await resolver("assets", ORG_A))[0]?.secret).toBeUndefined();
+
+    expect((await subscribe(ORG_A, URL_B, SECRET_B, ["billing"])).statusCode).toBe(200);
+    const migrated = recordFor(ORG_A, URL_A);
+    expect(migrated.id).toBe(fallback.id);
+    expect(migrated.secret?.startsWith("enc.v3.")).toBe(true);
+    expect(
+      decryptIdentityBoundSecret(
+        migrated.secret!,
+        webhookSubscriptionSecretAad({
+          address: ORG_A,
+          subscriptionId: migrated.id!,
+          url: URL_A,
+        }),
+      ),
+    ).toBe(SECRET_A);
+    expect(await resolver("assets", ORG_A)).toEqual([
+      { url: URL_A, secret: SECRET_A },
+    ]);
+  });
+
   it("keeps an undecryptable legacy record intact instead of silently replacing its ciphertext", async () => {
     process.env.QTRUST_WEBHOOK_ENC_KEY =
       "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";

@@ -120,12 +120,24 @@ legacy helpers so existing secrets are not silently broken or downgraded:
   ciphertext. If a legacy ciphertext cannot be decrypted, the record and
   ciphertext are left unchanged rather than being replaced or given a
   misleading id.
-- Legacy outbox rows are still decryptable while they are retried. Operators
-  can run `migrateLegacyOutboxSecrets()` from
+- Non-production subscriptions created while `QTRUST_WEBHOOK_ENC_KEY` was
+  unset store the plaintext secret (with an id). After configuring the key,
+  the next subscribe/unsubscribe mutation for that organisation encrypts those
+  id-bearing plaintext records in place under their existing ids; resubscribing
+  the same `(org, URL)` also repairs the record immediately. Run a
+  subscription mutation (or resubscribe) right after enabling the key:
+  identity-bound decryption rejects plaintext as soon as a key is configured.
+- Legacy outbox rows are **not** decrypted during normal processing by
+  default. For a controlled migration window, set
+  `QTRUST_WEBHOOK_LEGACY_OUTBOX_DECRYPT=1` while the worker drains queued
+  v1/v2 rows, or (preferred) run `migrateLegacyOutboxSecrets()` from
   `backend/src/services/webhook.ts` to re-encrypt all legacy outbox rows as
-  tenant+delivery-bound `enc.v3`; the helper skips undecryptable rows instead of
-  corrupting them.
+  tenant+delivery-bound `enc.v3`, then leave the flag unset. The helper
+  requires a configured encryption key and skips (does not claim to migrate)
+  undecryptable or plaintext-fallback rows it cannot convert.
 - New subscription/outbox records carrying an id accept only `enc.v3`
   ciphertext. Relocating a v1/v2 ciphertext into such a record, or moving an
   `enc.v3` ciphertext to another tenant/subscription/delivery, fails the GCM
-  authentication check and no signing secret is emitted.
+  authentication check and no signing secret is emitted. A stored-secret row
+  that fails to decrypt is retained/dead-lettered and is never delivered
+  unsigned.

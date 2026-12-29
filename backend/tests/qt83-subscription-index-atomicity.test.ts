@@ -41,6 +41,9 @@ class FakeRedis {
   sets = new Map<string, Set<string>>();
   calls: string[] = [];
   failNextExec = false;
+  pauseNextExec = false;
+  execGate: Promise<void> | null = null;
+  onExecPaused: (() => void) | null = null;
 
   async smembers(key: string): Promise<string[]> {
     this.calls.push(key);
@@ -66,6 +69,13 @@ class FakeRedis {
         return tx;
       },
       exec: async () => {
+        if (this.pauseNextExec) {
+          this.pauseNextExec = false;
+          const gate = this.execGate;
+          this.execGate = null;
+          this.onExecPaused?.();
+          if (gate) await gate;
+        }
         if (this.failNextExec) {
           this.failNextExec = false;
           return [[new Error("injected transaction failure"), null]];
@@ -149,6 +159,26 @@ describe("QT-83 per-org subscription index and atomic rewrites", () => {
       url: "/v1/webhooks/unsubscribe",
       headers: { "x-api-key": API_KEY },
       payload: { address, url, ...(events ? { events } : {}) },
+    });
+  }
+
+  function pauseNextExec(): { paused: Promise<void>; release: () => void } {
+    let release: () => void = () => undefined;
+    fake.execGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.pauseNextExec = true;
+    const paused = new Promise<void>((resolve) => {
+      fake.onExecPaused = resolve;
+    });
+    return { paused, release };
+  }
+
+  function legacyRecord(url = URL_A): string {
+    return JSON.stringify({
+      url,
+      address: ORG_A,
+      secret: encryptSecret(SECRET_ONE, undefined, `${ORG_A}|${url}`),
     });
   }
 
@@ -261,6 +291,68 @@ describe("QT-83 per-org subscription index and atomic rewrites", () => {
       expect.objectContaining({ url: URL_A, events: ["assets"] }),
     ]);
     expect(await resolver!("assets", ORG_A)).toEqual([{ url: URL_A, secret: legacySecret }]);
+    expect(await resolver!("billing", ORG_A)).toEqual([{ url: URL_B, secret: SECRET_TWO }]);
+  });
+
+  it("normalizes duplicate event names and counts a removed membership once", async () => {
+    const subscribed = await subscribe(ORG_A, URL_A, SECRET_ONE, ["assets", "assets"]);
+    expect(subscribed.statusCode).toBe(200);
+    expect(subscribed.json().subscriber.events).toEqual(["assets"]);
+    const stored = Array.from(fake.sets.get("subscribers:assets") ?? []).map(
+      (raw) => JSON.parse(raw) as { events: string[]; url: string },
+    );
+    expect(stored).toEqual([expect.objectContaining({ url: URL_A, events: ["assets"] })]);
+
+    const removed = await unsubscribe(ORG_A, URL_A);
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json()).toMatchObject({ unsubscribed: true, removed: 1 });
+    expect(Array.from(fake.sets.get("subscribers:assets") ?? [])).toEqual([]);
+  });
+
+  it("serialises subscribe and unsubscribe so a stale migration plan cannot restore a removed record", async () => {
+    fake.sets.set("subscribers:assets", new Set([legacyRecord()]));
+    const { paused, release } = pauseNextExec();
+    const subscribePromise = subscribe(ORG_A, URL_B, SECRET_TWO, ["billing"]);
+    await paused;
+    const unsubscribePromise = unsubscribe(ORG_A, URL_A);
+    // Let the unsubscribe request reach the per-org lock while subscribe's
+    // transaction is still uncommitted.
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+
+    const [subscribed, unsubscribed] = await Promise.all([
+      subscribePromise,
+      unsubscribePromise,
+    ]);
+    expect(subscribed.statusCode).toBe(200);
+    expect(unsubscribed.statusCode).toBe(200);
+    expect(unsubscribed.json()).toMatchObject({ unsubscribed: true, removed: 1 });
+
+    const resolver = resolverCapture.resolver!;
+    expect(await resolver!("assets", ORG_A)).toEqual([]);
+    expect(await resolver!("billing", ORG_A)).toEqual([{ url: URL_B, secret: SECRET_TWO }]);
+  });
+
+  it("serialises unsubscribe and subscribe so a concurrent subscribe cannot resurrect a removed record", async () => {
+    fake.sets.set("subscribers:assets", new Set([legacyRecord()]));
+    const { paused, release } = pauseNextExec();
+    const unsubscribePromise = unsubscribe(ORG_A, URL_A);
+    await paused;
+    const subscribePromise = subscribe(ORG_A, URL_B, SECRET_TWO, ["billing"]);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+
+    const [unsubscribed, subscribed] = await Promise.all([
+      unsubscribePromise,
+      subscribePromise,
+    ]);
+    expect(unsubscribed.statusCode).toBe(200);
+    expect(subscribed.statusCode).toBe(200);
+
+    const resolver = resolverCapture.resolver!;
+    expect(await resolver!("assets", ORG_A)).toEqual([]);
     expect(await resolver!("billing", ORG_A)).toEqual([{ url: URL_B, secret: SECRET_TWO }]);
   });
 });

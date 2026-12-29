@@ -15,6 +15,7 @@ vi.mock("node:https", () => ({ request: requestMock }));
 
 const { default: Fastify } = await import("fastify");
 const { registerWebhookRoutes } = await import("../src/routes/webhooks.js");
+const { verifyWebhookDestination } = await import("../src/services/webhook.js");
 
 interface RequestOptions {
   hostname?: string;
@@ -232,5 +233,108 @@ describe("QT-83 mandatory secrets and destination verification", () => {
     });
     expect(res.statusCode).toBe(422);
     expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it("destroys the response on terminal verification paths instead of draining it", async () => {
+    const cases = [
+      {
+        name: "non-2xx",
+        status: 302,
+        headers: { location: "https://internal.example/admin" },
+        expected: 422,
+        echoHeader: false,
+      },
+      {
+        name: "header challenge",
+        status: 200,
+        headers: {},
+        expected: 200,
+        echoHeader: true,
+      },
+      {
+        name: "declared oversized body",
+        status: 200,
+        headers: { "content-length": "8192" },
+        expected: 422,
+        echoHeader: false,
+      },
+    ];
+    for (const testCase of cases) {
+      const responses: FakeResponse[] = [];
+      requestMock.mockImplementationOnce(
+        (options: RequestOptions, callback: (res: FakeResponse) => void) => {
+          const req = new EventEmitter() as FakeRequest;
+          req.destroy = vi.fn();
+          req.end = (body?: string) => {
+            captured.push({ options, body: String(body ?? "") });
+            const sent = JSON.parse(String(body)) as { challenge: string };
+            const res = new EventEmitter() as FakeResponse;
+            res.statusCode = testCase.status;
+            res.headers = testCase.echoHeader
+              ? { "x-qtrust-webhook-challenge": sent.challenge }
+              : { ...testCase.headers };
+            res.resume = vi.fn();
+            res.destroy = vi.fn();
+            responses.push(res);
+            callback(res);
+          };
+          return req;
+        },
+      );
+      const res = await subscribe({ address: ADDRESS, url: URL, secret: TEST_SECRET });
+      expect(res.statusCode, testCase.name).toBe(testCase.expected);
+      expect(responses, testCase.name).toHaveLength(1);
+      expect(responses[0].destroy, testCase.name).toHaveBeenCalledTimes(1);
+      expect(responses[0].resume, testCase.name).not.toHaveBeenCalled();
+    }
+  });
+
+  it("enforces one overall verification deadline across DNS and clears the timer", async () => {
+    vi.useFakeTimers();
+    try {
+      lookupMock.mockImplementationOnce(() => new Promise(() => undefined));
+      const dnsPending = verifyWebhookDestination(URL);
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(dnsPending).resolves.toBe(false);
+
+      lookupMock.mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }]);
+      const destroy = vi.fn();
+      requestMock.mockImplementationOnce(() => {
+        const req = new EventEmitter() as FakeRequest;
+        req.destroy = destroy;
+        req.end = () => undefined;
+        return req;
+      });
+      const stalled = verifyWebhookDestination(URL);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(stalled).resolves.toBe(false);
+      expect(destroy).toHaveBeenCalledTimes(1);
+
+      lookupMock.mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }]);
+      requestMock.mockImplementationOnce(
+        (options: RequestOptions, callback: (res: FakeResponse) => void) => {
+          const req = new EventEmitter() as FakeRequest;
+          req.destroy = vi.fn();
+          req.end = (body?: string) => {
+            captured.push({ options, body: String(body ?? "") });
+            const sent = JSON.parse(String(body)) as { challenge: string };
+            const res = new EventEmitter() as FakeResponse;
+            res.statusCode = 200;
+            res.headers = { "x-qtrust-webhook-challenge": sent.challenge };
+            res.resume = vi.fn();
+            res.destroy = vi.fn();
+            callback(res);
+          };
+          return req;
+        },
+      );
+      const okPending = verifyWebhookDestination(URL);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(okPending).resolves.toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
