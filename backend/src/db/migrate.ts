@@ -263,6 +263,9 @@ async function readSchemaSnapshot(
       JSON.stringify([
         row.table_name,
         row.tgname,
+        // pg_get_triggerdef does not encode tgenabled ('O' origin, 'D'
+        // disabled, 'R' replica, 'A' always). Compare it explicitly so a
+        // disabled append-only trigger cannot be adopted as a valid baseline.
         row.enabled,
         normalizeRoutineDefinition(String(row.definition), schema),
       ]),
