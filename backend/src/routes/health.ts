@@ -20,7 +20,17 @@ export interface ReadinessDeps {
   checkPostgres: () => Promise<DepStatus>;
   checkRedis: () => Promise<DepStatus>;
   checkRpc: () => Promise<number | null>;
-  indexerStatus: () => { running: boolean; lagBlocks: number | null };
+  indexerStatus: () => {
+    running: boolean;
+    lagBlocks: number | null;
+    complete?: boolean;
+    reason?: string;
+    cursorBlock?: string | null;
+    observedHeadBlock?: string | null;
+    safeHeadBlock?: string | null;
+    completeThroughBlock?: string | null;
+    confirmationDepth?: number;
+  };
   relayerConfigured: () => boolean;
 }
 
@@ -106,7 +116,17 @@ export async function registerHealthRoutes(
         chain_id: rpcChainId,
         expected_chain_id: CHAIN_ID,
       },
-      indexer: { status: indexerStatus, lag_blocks: indexer.lagBlocks },
+      indexer: {
+        status: indexerStatus,
+        lag_blocks: indexer.lagBlocks,
+        complete: indexer.complete ?? null,
+        reason: indexer.reason ?? null,
+        cursor_block: indexer.cursorBlock ?? null,
+        observed_head_block: indexer.observedHeadBlock ?? null,
+        safe_head_block: indexer.safeHeadBlock ?? null,
+        complete_through_block: indexer.completeThroughBlock ?? null,
+        confirmation_depth: indexer.confirmationDepth ?? null,
+      },
       relayer: { status: relayerStatus },
     };
 

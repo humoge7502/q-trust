@@ -114,39 +114,9 @@ CREATE TABLE IF NOT EXISTS processed_blocks (
 -- QT-19: the old idx_processed_blocks_number duplicated the PK index.
 DROP INDEX IF EXISTS idx_processed_blocks_number;
 
--- QT-84: durable identity for each canonical event whose fan-out was claimed.
--- Keyed by the stable (txHash, logIndex) event identity so boundary rescans
--- and transaction-preserving reorgs cannot re-notify, while a genuinely new
--- replacement transaction is treated as a new event.
-CREATE TABLE IF NOT EXISTS indexer_events (
-    spec_key     TEXT NOT NULL,
-    block_hash   TEXT NOT NULL,
-    tx_hash      TEXT NOT NULL,
-    log_index    BIGINT NOT NULL,
-    block_number BIGINT NOT NULL,
-    first_seen   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (spec_key, tx_hash, log_index)
-);
-CREATE INDEX IF NOT EXISTS idx_indexer_events_block ON indexer_events (block_number);
-
--- QT-84: poison-event retry state and dead letters. The full normalized log is
--- retained so an operator can replay a malformed/dead-lettered event.
-CREATE TABLE IF NOT EXISTS indexer_dead_letters (
-    spec_key     TEXT NOT NULL,
-    block_hash   TEXT NOT NULL,
-    tx_hash      TEXT NOT NULL,
-    log_index    BIGINT NOT NULL,
-    block_number BIGINT NOT NULL,
-    payload      JSONB NOT NULL,
-    error        TEXT NOT NULL,
-    attempts     INTEGER NOT NULL DEFAULT 1,
-    status       TEXT NOT NULL DEFAULT 'retrying',
-    first_seen   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    last_seen    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (spec_key, tx_hash, log_index)
-);
-CREATE INDEX IF NOT EXISTS idx_indexer_dead_letters_status
-    ON indexer_dead_letters (status, block_number);
+-- QT-84: indexer event claims and poison-event retry/dead-letter storage are
+-- owned by the append-only migration 018_indexer_dead_letters.sql. Runtime
+-- schema bootstrap intentionally does not create them on existing volumes.
 
 -- Stage 1: Dependency discovery scan metadata & CycloneDX CBOM digest log.
 CREATE TABLE IF NOT EXISTS dependency_scans (

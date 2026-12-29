@@ -30,7 +30,8 @@ const hoisted = vi.hoisted(() => ({
   logsByEvent: {} as Record<string, unknown[]>,
   getLogsCalls: [] as Array<{ eventName: string; fromBlock: string; toBlock: string }>,
   eventClaims: new Set<string>(),
-  deadLetterAttempts: new Map<string, number>(),
+  deadLetterAttempts: new Map<string, { attempts: number; status: string; blockNumber: string }>(),
+  indexerSchemaReady: true,
   poolConfig: null as unknown,
   fanOut: vi.fn().mockResolvedValue(undefined),
   owners: new Map<string, string>(),
@@ -41,6 +42,13 @@ vi.mock("pg", () => {
     const text = String(sql);
     const recordedParams = (params ?? []) as unknown[];
     hoisted.calls.push({ sql: text, params: recordedParams });
+    if (
+      !hoisted.indexerSchemaReady &&
+      text.includes("LIMIT 0") &&
+      (text.includes("FROM indexer_events") || text.includes("FROM indexer_dead_letters"))
+    ) {
+      throw new Error('relation "indexer_events" does not exist');
+    }
     if (text.includes("pg_try_advisory_lock")) {
       return { rows: [{ locked: hoisted.lockGranted }], rowCount: 1 };
     }
@@ -74,13 +82,66 @@ vi.mock("pg", () => {
       hoisted.eventClaims.add(key);
       return { rows: [{ inserted: 1 }], rowCount: 1 };
     }
+    if (text.includes("AS has_gap")) {
+      return {
+        rows: [{ has_gap: hoisted.deadLetterAttempts.size > 0 }],
+        rowCount: 1,
+      };
+    }
+    if (
+      text.includes("FROM indexer_dead_letters") &&
+      text.includes("WHERE status IN ('retrying', 'dead_lettered')") &&
+      text.trim().startsWith("SELECT")
+    ) {
+      const rows = Array.from(hoisted.deadLetterAttempts.entries()).map(([key, value]) => {
+        const [specKey, , txHash, logIndex] = key.split("|");
+        return {
+          spec_key: specKey,
+          tx_hash: txHash,
+          log_index: logIndex,
+          block_number: value.blockNumber,
+          status: value.status,
+        };
+      });
+      return { rows, rowCount: rows.length };
+    }
+    if (text.trim().startsWith("DELETE FROM indexer_dead_letters")) {
+      let removed = 0;
+      for (const key of Array.from(hoisted.deadLetterAttempts.keys())) {
+        const [specKey, , txHash, logIndex, blockNumber] = key.split("|");
+        const matches =
+          recordedParams.length === 1
+            ? BigInt(blockNumber ?? "0") >= BigInt(String(recordedParams[0]))
+            : specKey === String(recordedParams[0]) &&
+              (txHash ?? "").toLowerCase() === String(recordedParams[1]).toLowerCase() &&
+              logIndex === String(recordedParams[2]);
+        if (matches) {
+          hoisted.deadLetterAttempts.delete(key);
+          removed += 1;
+        }
+      }
+      return { rows: [], rowCount: removed };
+    }
     if (text.includes("INSERT INTO indexer_dead_letters")) {
-      const key = recordedParams.slice(0, 4).join("|");
-      const attempts = (hoisted.deadLetterAttempts.get(key) ?? 0) + 1;
-      hoisted.deadLetterAttempts.set(key, attempts);
+      const key = recordedParams.slice(0, 5).join("|");
+      const attempts = (hoisted.deadLetterAttempts.get(key)?.attempts ?? 0) + 1;
       const maxAttempts = Number(recordedParams[7]);
       const status = attempts >= maxAttempts ? "dead_lettered" : "retrying";
+      hoisted.deadLetterAttempts.set(key, {
+        attempts,
+        status,
+        blockNumber: String(recordedParams[4]),
+      });
       return { rows: [{ attempts, status }], rowCount: 1 };
+    }
+    if (text.includes("SELECT COUNT(*)::int AS count FROM assets")) {
+      return { rows: [{ count: 0 }], rowCount: 1 };
+    }
+    if (text.includes("SELECT COUNT(*)::int AS total")) {
+      return { rows: [{ total: 0, verified: 0, unverified: 0 }], rowCount: 1 };
+    }
+    if (text.includes("SELECT result, timestamp FROM audits")) {
+      return { rows: [], rowCount: 0 };
     }
     return { rows: [], rowCount: 0 };
   });
@@ -163,6 +224,7 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     hoisted.getLogsCalls.length = 0;
     hoisted.eventClaims.clear();
     hoisted.deadLetterAttempts.clear();
+    hoisted.indexerSchemaReady = true;
     hoisted.poolConfig = null;
     vi.mocked(fanOut).mockReset();
     vi.mocked(fanOut).mockResolvedValue(undefined);
@@ -601,10 +663,98 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
         call.sql.includes("INSERT INTO indexer_state"),
       );
       expect(String(cursorWrites[cursorWrites.length - 1]!.params[1])).toBe("106");
+      expect(idx.getIndexerStatus()).toMatchObject({
+        cursorBlock: "106",
+        completeThroughBlock: "101",
+        complete: false,
+        reason: "dead_letter",
+      });
+      // A skipped poison event must not let the partial read model look
+      // authoritative to callers: indexed query helpers fall back to RPC.
+      expect(await idx.querySummary(ORG_TWO_ADDRESS)).toBeNull();
       idx.stopIndexer();
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it("clears retry state after a transient apply failure later succeeds", async () => {
+    process.env.QTRUST_INDEXER_MAX_APPLY_ATTEMPTS = "3";
+    process.env.QTRUST_INDEXER_POLL_MS = "250";
+    hoisted.failOnBlock = 102;
+    hoisted.failOnBlockTimes = 2;
+    hoisted.logsByEvent = {
+      ProductAttested: [
+        log(100, 0, {
+          attestationId: "0xgood",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000000,
+        }),
+        log(102, 0, {
+          attestationId: "0xretried",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p2",
+          version: "2",
+          algorithm: "ML-DSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000100,
+        }),
+      ],
+    };
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const idx = await start();
+      await vi.waitFor(
+        () => {
+          expect(idx.getIndexerStatus()).toMatchObject({
+            cursorBlock: "106",
+            completeThroughBlock: "105",
+            complete: true,
+            reason: "fresh",
+          });
+          expect(hoisted.deadLetterAttempts.size).toBe(0);
+        },
+        { timeout: 3_000, interval: 50 },
+      );
+      expect(
+        hoisted.calls.some((call) => call.sql.trim().startsWith("DELETE FROM indexer_dead_letters")),
+      ).toBe(true);
+      const messages = errorSpy.mock.calls.map((args) => args.map(String).join(" "));
+      expect(messages.some((message) => message.includes("dead-lettered poison event"))).toBe(false);
+      expect(await idx.querySummary(ORG_TWO_ADDRESS)).not.toBeNull();
+      idx.stopIndexer();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("refuses to start until the QT-84 migration tables exist", async () => {
+    hoisted.indexerSchemaReady = false;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const idx = await start();
+      expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+      expect(hoisted.calls.some((call) => call.sql.includes("INSERT INTO attestations"))).toBe(false);
+      expect(
+        warnSpy.mock.calls
+          .map((args) => args.map(String).join(" "))
+          .some((message) => message.includes("018_indexer_dead_letters.sql")),
+      ).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("defines confirmed freshness against safeHead, not the raw chain head", async () => {
+    const idx = await import("../src/services/indexer.js");
+    expect(idx.indexerSafeHead(105n, 3n)).toBe(102n);
+    expect(idx.indexerSafeHead(2n, 3n)).toBe(-1n);
   });
 
   it("withholds the newest blocks inside the confirmation depth", async () => {
@@ -633,6 +783,15 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     );
     expect(String(cursorWrites[cursorWrites.length - 1]!.params[1])).toBe("103");
     expect(idx.getIndexerStatus().lagBlocks).toBe(2);
+    expect(idx.getIndexerStatus()).toMatchObject({
+      observedHeadBlock: "105",
+      safeHeadBlock: "102",
+      cursorBlock: "103",
+      completeThroughBlock: "102",
+      confirmationDepth: 3,
+      complete: true,
+      reason: "fresh",
+    });
     idx.stopIndexer();
   });
 

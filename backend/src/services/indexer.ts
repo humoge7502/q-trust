@@ -61,6 +61,56 @@ function indexerMaxApplyAttempts(): number {
   return envInteger("QTRUST_INDEXER_MAX_APPLY_ATTEMPTS", 3, 1);
 }
 
+export type IndexerCompletenessReason =
+  | "uninitialized"
+  | "fresh"
+  | "scanning"
+  | "dead_letter"
+  | "transient_failure"
+  | "head_unavailable";
+
+export interface IndexerStatus {
+  running: boolean;
+  leader: boolean;
+  cursorBlock: string | null;
+  /** Blocks between the observed raw chain head and the next unscanned block. */
+  lagBlocks: number | null;
+  observedHeadBlock: string | null;
+  /** Highest block that has satisfied the configured confirmation depth. */
+  safeHeadBlock: string | null;
+  /** Last block contiguous from the stream cursor with no unresolved apply gap. */
+  completeThroughBlock: string | null;
+  confirmationDepth: number;
+  /** True only when cursor > safeHead and no unresolved dead-letter gap is below it. */
+  complete: boolean;
+  reason: IndexerCompletenessReason;
+}
+
+interface OutstandingFailure {
+  specKey: string;
+  txHash: string;
+  logIndex: string;
+  blockNumber: bigint | null;
+  status: "retrying" | "dead_lettered";
+}
+
+function failureKey(specKey: string, txHash: unknown, logIndex: unknown): string {
+  return `${specKey}|${String(txHash ?? "").toLowerCase()}|${String(logIndex ?? 0)}`;
+}
+
+/**
+ * Highest block that satisfies the confirmation policy. A cursor caught up to
+ * the *safe* head is next = safeHead + 1, which is intentionally behind the raw
+ * chain head whenever confirmation depth is non-zero. Status callers must use
+ * `complete`/`safeHeadBlock`, not compare `cursorBlock` with the raw head.
+ */
+export function indexerSafeHead(
+  head: bigint,
+  confirmationDepth: bigint = BigInt(indexerConfirmationDepth()),
+): bigint {
+  return head >= confirmationDepth ? head - confirmationDepth : -1n;
+}
+
 const { Pool } = pg;
 
 /**
@@ -400,6 +450,95 @@ async function recordApplyFailure(
 }
 
 /**
+ * Load unresolved apply failures once per poll so a successful retry can
+ * clear its row without issuing an extra DELETE for every healthy event.
+ */
+async function loadOutstandingFailures(): Promise<Map<string, OutstandingFailure>> {
+  const failures = new Map<string, OutstandingFailure>();
+  if (!pool) return failures;
+  const res = await pool.query(
+    `SELECT spec_key, tx_hash, log_index, block_number, status
+       FROM indexer_dead_letters
+      WHERE status IN ('retrying', 'dead_lettered')`,
+  );
+  for (const row of res.rows) {
+    const specKey = String(row.spec_key ?? "");
+    const txHash = String(row.tx_hash ?? "").toLowerCase();
+    const logIndex = String(row.log_index ?? 0);
+    let blockNumber: bigint | null = null;
+    try {
+      blockNumber = row.block_number == null ? null : BigInt(String(row.block_number));
+    } catch {
+      blockNumber = null;
+    }
+    failures.set(failureKey(specKey, txHash, logIndex), {
+      specKey,
+      txHash,
+      logIndex,
+      blockNumber,
+      status: row.status === "dead_lettered" ? "dead_lettered" : "retrying",
+    });
+  }
+  return failures;
+}
+
+/** A retried event succeeded: remove its retry/dead-letter row. */
+async function clearApplyFailure(spec: EventSpec, log: Log): Promise<void> {
+  if (!pool || !log.transactionHash) return;
+  await pool.query(
+    `DELETE FROM indexer_dead_letters
+      WHERE spec_key = $1 AND lower(tx_hash) = lower($2) AND log_index = $3`,
+    [spec.key, String(log.transactionHash).toLowerCase(), String(log.logIndex ?? 0)],
+  );
+}
+
+/**
+ * Publish the confirmed read-model watermark. `cursor` is the next block to
+ * scan. The read model is complete only through the last contiguous block
+ * before any unresolved failure (dead-lettered or still retrying), and never
+ * beyond the confirmation-safe head. A skipped poison event therefore keeps
+ * the scanning cursor moving but cannot make the read model look complete.
+ */
+function publishIndexerCompleteness(
+  cursor: bigint,
+  safeHead: bigint,
+  outstanding: Map<string, OutstandingFailure>,
+  failedAtBlock: bigint | null,
+): void {
+  let gapBlock: bigint | null = null;
+  let hasDeadLetter = false;
+  for (const failure of outstanding.values()) {
+    if (failure.blockNumber === null || failure.blockNumber > safeHead) continue;
+    if (gapBlock === null || failure.blockNumber < gapBlock) gapBlock = failure.blockNumber;
+    if (failure.status === "dead_lettered") hasDeadLetter = true;
+  }
+
+  const knownPrefix =
+    failedAtBlock !== null && failedAtBlock > cursor ? failedAtBlock - 1n : cursor - 1n;
+  let completeThrough = knownPrefix < safeHead ? knownPrefix : safeHead;
+  let complete = false;
+  let reason: IndexerCompletenessReason;
+
+  if (gapBlock !== null) {
+    const beforeGap = gapBlock - 1n;
+    if (beforeGap < completeThrough) completeThrough = beforeGap;
+    reason = hasDeadLetter ? "dead_letter" : "transient_failure";
+  } else if (failedAtBlock !== null) {
+    reason = "transient_failure";
+  } else if (cursor > safeHead) {
+    complete = true;
+    completeThrough = safeHead;
+    reason = "fresh";
+  } else {
+    reason = "scanning";
+  }
+
+  lastCompleteThrough = completeThrough >= 0n ? completeThrough : null;
+  lastComplete = complete;
+  lastReason = reason;
+}
+
+/**
  * Verify the last REORG_CHECK_DEPTH processed blocks against the canonical
  * chain. On a hash mismatch (reorg), delete all indexed rows from the forked
  * blocks and rewind the cursor so backfill re-indexes from the fork point.
@@ -436,6 +575,9 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
         await client.query("DELETE FROM migrations WHERE block_number >= $1", [storedNumber]);
         await client.query("DELETE FROM audits WHERE block_number >= $1", [storedNumber]);
         await client.query("DELETE FROM processed_blocks WHERE block_number >= $1", [storedNumber]);
+        // QT-84/QT-57 integration: retry state for orphaned blocks belongs to
+        // the fork and must not block reads after the canonical replay.
+        await client.query("DELETE FROM indexer_dead_letters WHERE block_number >= $1", [storedNumber]);
         // B-6 remediation: the purge above wipes every spec's data, so every
         // spec cursor must rewind to the fork point — not just the caller's.
         // Otherwise the other streams resume past the fork and permanently
@@ -487,6 +629,12 @@ let leaderHeld = false;
 let indexerGeneration = 0;
 let lastCursorBlock: bigint | null = null;
 let lastLagBlocks: number | null = null;
+let lastObservedHead: bigint | null = null;
+let lastSafeHead: bigint | null = null;
+let lastCompleteThrough: bigint | null = null;
+let lastComplete = false;
+let lastReason: IndexerCompletenessReason = "uninitialized";
+let lastConfirmationDepth = indexerConfirmationDepth();
 
 async function acquireLeader(): Promise<boolean> {
   if (!pool) return false;
@@ -635,8 +783,18 @@ async function runPollIteration(gen: number): Promise<void> {
     head = await getPublicClient().getBlockNumber();
   } catch (err) {
     console.warn("Indexer: chain head read failed:", err);
+    lastObservedHead = null;
+    lastSafeHead = null;
+    lastCompleteThrough = null;
+    lastComplete = false;
+    lastReason = "head_unavailable";
     return;
   }
+  lastObservedHead = head;
+  const confirmationDepth = BigInt(indexerConfirmationDepth());
+  lastConfirmationDepth = Number(confirmationDepth);
+  const safeHead = indexerSafeHead(head, confirmationDepth);
+  lastSafeHead = safeHead;
 
   const now = Date.now();
   if (now - lastReorgCheckAt >= REORG_CHECK_INTERVAL_MS) {
@@ -652,8 +810,17 @@ async function runPollIteration(gen: number): Promise<void> {
   let { cursor } = await getUnifiedCursor();
   lastCursorBlock = cursor;
   const CHUNK = 2000n;
-  const confirmationDepth = BigInt(indexerConfirmationDepth());
-  const safeHead = head >= confirmationDepth ? head - confirmationDepth : -1n;
+  let outstanding: Map<string, OutstandingFailure>;
+  try {
+    outstanding = await loadOutstandingFailures();
+  } catch (err) {
+    console.warn("Indexer: could not load dead-letter state; not advancing:", err);
+    lastComplete = false;
+    lastReason = "transient_failure";
+    lastCompleteThrough = cursor > 0n ? cursor - 1n : null;
+    return;
+  }
+  publishIndexerCompleteness(cursor, safeHead, outstanding, null);
   const fanOutWindow = BigInt(indexerFanOutWindow());
   const liveFanOutFrom =
     safeHead >= fanOutWindow ? safeHead - fanOutWindow + 1n : 0n;
@@ -664,7 +831,10 @@ async function runPollIteration(gen: number): Promise<void> {
     for (const spec of EVENTS as unknown as EventSpec[]) {
       const logs = await fetchSpecLogs(spec, cursor, chunkEnd);
       for (const log of logs) merged.push({ spec, log });
-      if (gen !== indexerGeneration || !started) return;
+      if (gen !== indexerGeneration || !started) {
+        publishIndexerCompleteness(cursor, safeHead, outstanding, null);
+        return;
+      }
     }
     const byLog = new Map<Log, SpecLog>();
     for (const item of merged) byLog.set(item.log, item);
@@ -674,8 +844,12 @@ async function runPollIteration(gen: number): Promise<void> {
 
     let lastGoodBlock: bigint | null = null;
     let failed = false;
+    let failedAtBlock: bigint | null = null;
     for (const { spec, log } of ordered) {
-      if (gen !== indexerGeneration || !started) return;
+      if (gen !== indexerGeneration || !started) {
+        publishIndexerCompleteness(cursor, safeHead, outstanding, null);
+        return;
+      }
       try {
         await applyLog(spec, log);
       } catch (err) {
@@ -686,6 +860,15 @@ async function runPollIteration(gen: number): Promise<void> {
         } catch (deadLetterErr) {
           console.error("Indexer: failed to persist dead-letter attempt:", deadLetterErr);
         }
+        if (outcome.attempts > 0) {
+          outstanding.set(failureKey(spec.key, log.transactionHash, log.logIndex ?? 0), {
+            specKey: spec.key,
+            txHash: String(log.transactionHash ?? "").toLowerCase(),
+            logIndex: String(log.logIndex ?? 0),
+            blockNumber: log.blockNumber ?? null,
+            status: outcome.deadLettered ? "dead_lettered" : "retrying",
+          });
+        }
         if (outcome.deadLettered) {
           incrementIndexerDeadLetters(spec.key);
           console.error(
@@ -693,10 +876,16 @@ async function runPollIteration(gen: number): Promise<void> {
           );
           continue;
         }
+        failedAtBlock = log.blockNumber ?? null;
         failed = true;
         break;
       }
       try {
+        const key = failureKey(spec.key, log.transactionHash, log.logIndex ?? 0);
+        if (outstanding.has(key)) {
+          await clearApplyFailure(spec, log);
+          outstanding.delete(key);
+        }
         if (log.blockNumber != null && log.blockHash) {
           await recordProcessedBlock(log.blockNumber, log.blockHash);
         }
@@ -742,6 +931,7 @@ async function runPollIteration(gen: number): Promise<void> {
           ":",
           bookkeepingErr,
         );
+        failedAtBlock = log.blockNumber ?? null;
         failed = true;
         break;
       }
@@ -752,6 +942,7 @@ async function runPollIteration(gen: number): Promise<void> {
       if (advanceTo !== cursor) await setAllCursors(advanceTo);
       lastLagBlocks = Number(head - advanceTo > 0n ? head - advanceTo : 0n);
       setIndexerLag(lastLagBlocks);
+      publishIndexerCompleteness(advanceTo, safeHead, outstanding, failedAtBlock);
       return;
     }
 
@@ -759,11 +950,13 @@ async function runPollIteration(gen: number): Promise<void> {
     await setAllCursors(cursor);
     lastLagBlocks = cursor > head ? 0 : Number(head - cursor);
     setIndexerLag(lastLagBlocks);
+    publishIndexerCompleteness(cursor, safeHead, outstanding, null);
   }
   if (cursor > head) {
     lastLagBlocks = 0;
     setIndexerLag(0);
   }
+  publishIndexerCompleteness(cursor, safeHead, outstanding, null);
 }
 
 let started = false;
@@ -785,17 +978,19 @@ async function indexerLoop(gen: number): Promise<void> {
 }
 
 /** Observable indexer state for /ready (QT-16). */
-export function getIndexerStatus(): {
-  running: boolean;
-  leader: boolean;
-  cursorBlock: string | null;
-  lagBlocks: number | null;
-} {
+export function getIndexerStatus(): IndexerStatus {
   return {
     running: started,
     leader: leaderHeld,
     cursorBlock: lastCursorBlock !== null ? lastCursorBlock.toString() : null,
     lagBlocks: lastLagBlocks,
+    observedHeadBlock: lastObservedHead !== null ? lastObservedHead.toString() : null,
+    safeHeadBlock: lastSafeHead !== null && lastSafeHead >= 0n ? lastSafeHead.toString() : null,
+    completeThroughBlock:
+      lastCompleteThrough !== null ? lastCompleteThrough.toString() : null,
+    confirmationDepth: lastConfirmationDepth,
+    complete: lastComplete,
+    reason: lastReason,
   };
 }
 
@@ -813,6 +1008,20 @@ export async function startIndexer(): Promise<void> {
   const gen = ++indexerGeneration;
   try {
     await initSchema();
+    // QT-84 review: these tables are owned by an append-only migration, not
+    // runtime DDL. Fail closed instead of silently claiming canonical events
+    // before the migration has been applied to existing volumes.
+    try {
+      await pool.query("SELECT spec_key FROM indexer_events LIMIT 0");
+      await pool.query("SELECT spec_key FROM indexer_dead_letters LIMIT 0");
+    } catch (err) {
+      console.warn(
+        "Indexer disabled: QT-84 tables are missing; apply migration 018_indexer_dead_letters.sql. API reads will use direct RPC:",
+        err,
+      );
+      started = false;
+      return;
+    }
     const { hasStored } = await getUnifiedCursor();
     // QT-08: in production a fresh indexer must declare its start block —
     // silently scanning from genesis can take days and hammer the RPC.
@@ -852,8 +1061,30 @@ export async function startIndexer(): Promise<void> {
 // Query helpers (used by verify.ts when Postgres is available)
 // ------------------------------------------------------------------
 
+/**
+ * Any unresolved retry/dead-letter row means the materialized read model has
+ * a gap, even when the scanning cursor has moved past the poison event. Do not
+ * serve that incomplete model as authoritative; callers fall back to direct
+ * RPC (or fail closed when the chain read is unavailable).
+ */
+async function indexerHasUnresolvedFailure(): Promise<boolean> {
+  if (!pool) return true;
+  try {
+    const res = await pool.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM indexer_dead_letters
+          WHERE status IN ('retrying', 'dead_lettered')
+       ) AS has_gap`,
+    );
+    return res.rows[0]?.has_gap !== false;
+  } catch (err) {
+    console.warn("Indexer completeness check failed; falling back to direct RPC reads:", err);
+    return true;
+  }
+}
+
 export async function querySummary(org: string) {
-  if (!pool) return null;
+  if (!pool || (await indexerHasUnresolvedFailure())) return null;
   const [assets, migrations, audits] = await Promise.all([
     pool.query("SELECT COUNT(*)::int AS count FROM assets WHERE lower(org_did)=lower($1)", [org]),
     pool.query(
@@ -880,7 +1111,7 @@ export async function queryAssets(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool) return null;
+  if (!pool || (await indexerHasUnresolvedFailure())) return null;
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -899,7 +1130,7 @@ export async function queryAttestations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool) return null;
+  if (!pool || (await indexerHasUnresolvedFailure())) return null;
   const where = vendor ? "WHERE lower(vendor_did)=lower($1)" : "";
   const params = vendor ? [vendor, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -918,7 +1149,7 @@ export async function queryMigrations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool) return null;
+  if (!pool || (await indexerHasUnresolvedFailure())) return null;
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([

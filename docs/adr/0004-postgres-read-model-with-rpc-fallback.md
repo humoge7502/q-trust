@@ -26,7 +26,20 @@ Each canonical event claim is durable in `indexer_events`, keyed by the stable
 `(txHash, logIndex)` identity, so boundary rescans do not re-notify. Poison
 events are retried and then retained in `indexer_dead_letters` with their full
 normalized payload instead of freezing the cursor; they emit an error log and
-increment `indexer_dead_letters_total`.
+increment `indexer_dead_letters_total`. A successful retry deletes its retry
+row, and a reorg purge removes retry/dead-letter state at or after the fork.
+While any unresolved retry/dead-letter row exists, indexed query helpers return
+no authoritative model and verification falls back to direct RPC reads, so
+skipping a poison event cannot make an incomplete read model look current.
+
+**Safe-head completeness.** With confirmation depth `D`, the indexer never
+applies blocks above `safeHead = head - D`. Its cursor is the next safe block
+to scan, so a fully caught-up confirmed index finishes at `cursor = safeHead + 1`,
+not `head + 1`. `getIndexerStatus()` therefore reports the observed head, the
+safe head, the contiguous complete-through block, and an explicit `complete`
+flag/reason. A read model is fresh only when `cursor > safeHead` and no
+unresolved failure lies at or before `safeHead`; readiness checks (QT-102)
+must compare against the safe head rather than the raw chain head.
 
 Every read service checks Postgres first and falls back to direct RPC reads
 when the DB is absent/unavailable — the API degrades in capability (no deep
@@ -44,3 +57,6 @@ Consequences:
   service-level tests.
 * Indexer queries run under a configurable PostgreSQL `statement_timeout`, and
   dead letters remain available for operator investigation or replay.
+* `indexer_events` and `indexer_dead_letters` are owned by append-only
+  migration `018_indexer_dead_letters.sql`; runtime schema bootstrap does not
+  create them, and startup fails closed until the migration is applied.

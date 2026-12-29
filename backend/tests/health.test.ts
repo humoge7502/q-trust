@@ -56,6 +56,41 @@ describe("GET /ready (QT-16)", () => {
     }
   });
 
+  it("surfaces confirmed safe-head completeness in readiness", async () => {
+    const app = await readyApp(
+      fakeDeps({
+        indexerStatus: () => ({
+          running: true,
+          lagBlocks: 2,
+          complete: true,
+          reason: "fresh",
+          cursorBlock: "103",
+          observedHeadBlock: "105",
+          safeHeadBlock: "102",
+          completeThroughBlock: "102",
+          confirmationDepth: 3,
+        }),
+      }),
+    );
+    try {
+      const res = await app.inject({ method: "GET", url: "/ready" });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().checks.indexer).toMatchObject({
+        status: "ok",
+        lag_blocks: 2,
+        complete: true,
+        reason: "fresh",
+        cursor_block: "103",
+        observed_head_block: "105",
+        safe_head_block: "102",
+        complete_through_block: "102",
+        confirmation_depth: 3,
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
   it("is not ready when Postgres is configured but down", async () => {
     const app = await readyApp(fakeDeps({ checkPostgres: async () => "down" }));
     try {
