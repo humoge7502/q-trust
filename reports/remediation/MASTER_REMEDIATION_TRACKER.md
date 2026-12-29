@@ -1,9 +1,9 @@
 # Master Remediation Tracker
 
-**Snapshot:** 2026-12-29 06:39 UTC
+**Snapshot:** 2026-12-29 08:56 UTC
 **Repository:** https://github.com/humoge7502/q-trust
 **Baseline:** initial live inventory: 67 open issues and 20 open PRs.
-**Current inventory:** 36 open GitHub issues and 38 open pull requests at snapshot; all 67 tracked findings are represented by merged fixes or open remediation PRs.
+**Current inventory:** 36 open GitHub issues and 40 open pull requests at snapshot; all 67 tracked findings are represented by merged fixes or open remediation PRs.
 **Lifecycle status:** IN PROGRESS - this tracker records current evidence; it is not a completion declaration.
 
 ## Status rules used here
@@ -69,6 +69,8 @@ Total tracked findings: **67**
 | [#398](https://github.com/humoge7502/q-trust/pull/398) | fix(indexer): dead-letter poison events and bound confirmations/fan-out (QT-84) | #266 | `fix/qt84-indexer-resilience` @ `a26929e` | 41 pass / 4 skip / 0 fail / 0 pending | review=REVIEW_REQUIRED; mergeable=MERGEABLE; not merged |
 | [#399](https://github.com/humoge7502/q-trust/pull/399) | fix(billing): reconcile Stripe lifecycle and secure internal webhooks (QT-65) | #247 | `fix/qt65-stripe-lifecycle-clean` @ `7294fed` | 41 pass / 4 skip / 0 fail / 0 pending | review=REVIEW_REQUIRED; mergeable=MERGEABLE; not merged |
 | [#402](https://github.com/humoge7502/q-trust/pull/402) | fix(backend): bound tenant persistence work (QT-48) | #230 | `fix/qt48-bounded-persistence-clean` @ `1877e6f` | 40 pass / 4 skip / 0 fail / 0 pending | review=REVIEW_REQUIRED; mergeable=MERGEABLE; not merged |
+| [#403](https://github.com/humoge7502/q-trust/pull/403) | fix(ml-inference): upgrade FastAPI and Starlette security stack | #227 (refs) | `fix/ml-inference-starlette` @ `55ad723` | 40 pass / 4 skip / 0 fail / 0 pending | review=REVIEW_REQUIRED; mergeable=MERGEABLE; not merged |
+| [#405](https://github.com/humoge7502/q-trust/pull/405) | chore(deps): enable Dependabot coverage for first-party manifests | #227 (refs) | `chore/dependabot-coverage` @ `3e14d9c` | 43 pass / 4 skip / 0 fail / 0 pending | review=REVIEW_REQUIRED; mergeable=MERGEABLE; not merged |
 ## Per-issue remediation inventory
 
 | Issue | Title | Severity | Component | Existing PR | Root cause | Implementation | Tests | Status | Evidence | Remaining blocker |
@@ -141,6 +143,18 @@ Total tracked findings: **67**
 | [#301](https://github.com/humoge7502/q-trust/issues/301) | fix(ml-inference): repair broken transformers 5.x dependency set and close the CI blind spot | High | ml-inference/ | [#302](https://github.com/humoge7502/q-trust/pull/302) | Reported in issue and covered by PR #302: transformers 5.25.0 requires huggingface_hub>=2.4.0 while 0.27.1 was pinned; the CI job did not install transformers, so the incompatible dependency set could pass. | PR #302 (fix(ml-inference): restore a resolvable dependency set and gate it in CI). Existing PR work is tracked rather than duplicated. | No test file listed in the linked PR diff; verify acceptance before merge. | CI_VERIFIED | PR #302 merged into main as `3ad7394` on 2026-12-27; review=APPROVED. | None for merge; production deployment not verified. |
 | [#317](https://github.com/humoge7502/q-trust/issues/317) | fix(backend): backend tests bind port 3001 and exit the worker on EADDRINUSE | Medium | backend/ test harness | [#331](https://github.com/humoge7502/q-trust/pull/331) | Verified in the test harness: QTRUST_STANDALONE was not pinned off, so suites importing buildServer() opened 0.0.0.0:3001 and could exit a worker on EADDRINUSE. | PR #331 pins QTRUST_STANDALONE=0 in backend/vitest.config.ts and asserts the invariant so no backend test binds a TCP listener. | PR #331: test-harness environment assertion; combined listener suites ran with zero 'Server listening' lines; full suite repeated twice. | CI_VERIFIED | PR #331 merged into main as `68482d4` on 2026-12-28; review=APPROVED. | None for merge; production deployment not verified. |
 
+## Supplemental repository-wide security findings
+
+These items are outside the 67 tracked audit rows and are excluded from the disposition counts above.
+
+| Item | Finding | Fixing PR | Status | Evidence |
+|---|---|---|---|---|
+| Dependabot alerts #200–#202 | node-forge vulnerabilities in `deploy/demo-estate` | [#390](https://github.com/humoge7502/q-trust/pull/390) | PR_OPEN | PR #390 head `de6ef84`; CI 40 pass / 4 skip; not merged. |
+| Code-scanning/OSV alert #69 | Seven Starlette advisories (`PYSEC-2026-161/1941/1942/2280/2281/248/249`) in `services/ml-inference` | [#403](https://github.com/humoge7502/q-trust/pull/403) | PR_OPEN | PR #403 head `55ad723`; CI 40 pass / 4 skip; not merged. |
+| Phase 7 supply-chain coverage | Missing Dependabot manifest coverage and disabled automated security fixes | [#405](https://github.com/humoge7502/q-trust/pull/405) | PR_OPEN | PR #405 head `3e14d9c`; CI 43 pass / 4 skip; repository automated security fixes enabled (`enabled=true`, `paused=false`). |
+
+Scorecard-only alerts not counted as code defects: 25 `BinaryArtifactsID` findings for vendored benchmark JARs under `benchmarks/external/`, one `BranchProtectionID` score-5 warning (the repository already enforces 33 required checks, one code-owner approval, stale-review dismissal and admins), and hash-pinning warnings for pip/Docker commands.
+
 ## Accuracy notes
 
 - Issue #296 maps to PR #297 explicitly because the issue is the CycloneDX 1.7 contract covered by
@@ -183,3 +197,4 @@ Total tracked findings: **67**
 
 
 - 2026-12-29 review-state reconciliation: every per-issue row was reconciled against live GitHub PR state. `CI_VERIFIED` is now used only for PRs merged into main with recorded evidence (not production-deployed); open PRs—including CI-green PRs with outstanding requested changes—are `PR_OPEN`, and the blocker column names the live review state. The canonical tracker is PR #333; #320/#327 are superseded historical docs. The open-PR inventory is a dated snapshot.
+- 2026-12-29 supplemental sync: added open PR rows #403/#405 and the Dependabot/OSV security findings above; refreshed the inventory to 40 open PRs / 36 open issues while the 67 audit-row counts remain 31 CI_VERIFIED, 35 PR_OPEN, 1 INVESTIGATING, 0 NOT_STARTED.
