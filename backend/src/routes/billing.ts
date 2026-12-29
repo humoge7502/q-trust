@@ -143,6 +143,22 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
             });
           }
         }
+      } else {
+        const current = tenantStore.getSubscription(claims.orgId);
+        const requestedCycle = body.billingCycle ?? "monthly";
+        if (current?.providerSubscriptionId && current.planTier !== "free") {
+          const sameActivePlan =
+            current.planTier === body.targetPlan &&
+            current.billingCycle === requestedCycle &&
+            ["active", "trialing", "past_due"].includes(current.status);
+          if (!sameActivePlan) {
+            return reply.code(409).send({
+              error:
+                "Paid plan changes with an active provider subscription require provider lifecycle support; cancel to free first or use the provider portal",
+              code: "billing_provider_plan_change_unsupported",
+            });
+          }
+        }
       }
       const checkout = createBillingCheckout({
         orgId: claims.orgId,

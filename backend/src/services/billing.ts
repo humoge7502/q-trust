@@ -540,6 +540,41 @@ export function createBillingCheckout(params: {
   const shouldActivate = params.targetPlan === "free";
 
   let subscription = tenantStore.getSubscription(params.orgId);
+  if (
+    subscription &&
+    !shouldActivate &&
+    subscription.planTier === params.targetPlan &&
+    subscription.billingCycle === params.billingCycle &&
+    subscription.providerSubscriptionId &&
+    ["active", "trialing", "past_due"].includes(subscription.status)
+  ) {
+    tenantStore.appendAuditLog({
+      orgId: params.orgId,
+      actorUserId: params.actorUserId,
+      actorEmail: params.actorEmail,
+      action: "billing.checkout_replayed",
+      resourceType: "subscription",
+      resourceId: subscription.id,
+      metadata: {
+        targetPlan: params.targetPlan,
+        billingCycle: params.billingCycle,
+        providerSubscriptionId: subscription.providerSubscriptionId,
+      },
+    });
+    return {
+      checkoutSessionId: subscription.id,
+      planTier: params.targetPlan,
+      billingCycle: params.billingCycle,
+      amountUsd,
+      provider: billingProviderName(),
+      providerConfigured: billingProviderConfigured(),
+      pricingApproved: paidPricingApproved(),
+      purchasable: planPurchasable(params.targetPlan),
+      purchaseNote: plan.purchaseNote,
+      status: "completed",
+      subscription,
+    };
+  }
   if (shouldActivate) {
     const now = new Date();
     const durationDays = params.billingCycle === "annual" ? 365 : 30;

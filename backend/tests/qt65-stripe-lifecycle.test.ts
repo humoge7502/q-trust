@@ -391,6 +391,94 @@ describe("QT-65 Stripe subscription lifecycle", () => {
     });
   });
 
+  it("treats a same-plan checkout as an idempotent completed replay", async () => {
+    process.env.QTRUST_BILLING_PROVIDER = "stripe";
+    process.env.QTRUST_BILLING_PROVIDER_KEY = PROVIDER_KEY;
+    process.env.QTRUST_BILLING_PRICING_APPROVED = "1";
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { accessToken, organization } = await onboard("qt65-same-plan@example.com");
+    tenantStore.upsertSubscription(organization.id, {
+      planTier: "pro",
+      status: "active",
+      billingCycle: "monthly",
+      providerSubscriptionId: "sub_live_same_plan",
+    });
+
+    const res = await server.inject({
+      method: "POST",
+      url: "/v1/billing/checkout",
+      headers: { authorization: `Bearer ${accessToken}` },
+      payload: { targetPlan: "pro", billingCycle: "monthly" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      status: "completed",
+      planTier: "pro",
+      billingCycle: "monthly",
+      subscription: { providerSubscriptionId: "sub_live_same_plan" },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects paid-to-paid plan or cycle changes while a provider subscription is active", async () => {
+    process.env.QTRUST_BILLING_PROVIDER = "stripe";
+    process.env.QTRUST_BILLING_PROVIDER_KEY = PROVIDER_KEY;
+    process.env.QTRUST_BILLING_PRICING_APPROVED = "1";
+    const newFetch = () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      return fetchMock;
+    };
+    const cases = [
+      {
+        email: "qt65-upgrade@example.com",
+        fromPlan: "pro" as const,
+        toPlan: "enterprise" as const,
+        fromCycle: "monthly" as const,
+        toCycle: "monthly" as const,
+      },
+      {
+        email: "qt65-downgrade-paid@example.com",
+        fromPlan: "enterprise" as const,
+        toPlan: "pro" as const,
+        fromCycle: "monthly" as const,
+        toCycle: "monthly" as const,
+      },
+      {
+        email: "qt65-cycle-change@example.com",
+        fromPlan: "pro" as const,
+        toPlan: "pro" as const,
+        fromCycle: "monthly" as const,
+        toCycle: "annual" as const,
+      },
+    ];
+    for (const item of cases) {
+      const fetchMock = newFetch();
+      const { accessToken, organization } = await onboard(item.email);
+      tenantStore.upsertSubscription(organization.id, {
+        planTier: item.fromPlan,
+        status: "active",
+        billingCycle: item.fromCycle,
+        providerSubscriptionId: `sub_live_${item.email}`,
+      });
+      const res = await server.inject({
+        method: "POST",
+        url: "/v1/billing/checkout",
+        headers: { authorization: `Bearer ${accessToken}` },
+        payload: { targetPlan: item.toPlan, billingCycle: item.toCycle },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().code).toBe("billing_provider_plan_change_unsupported");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(tenantStore.getSubscription(organization.id)).toMatchObject({
+        planTier: item.fromPlan,
+        billingCycle: item.fromCycle,
+        providerSubscriptionId: `sub_live_${item.email}`,
+      });
+    }
+  });
+
   it("requires distinct internal and Stripe webhook secrets in production", () => {
     expect(() =>
       billing.resolveStripeWebhookSecret({ NODE_ENV: "production" } as NodeJS.ProcessEnv),
