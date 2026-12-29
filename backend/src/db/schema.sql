@@ -12,7 +12,6 @@ CREATE TABLE IF NOT EXISTS assets (
     active        BOOLEAN NOT NULL DEFAULT TRUE,
     tx_hash       TEXT NOT NULL DEFAULT '',
     block_number  BIGINT NOT NULL DEFAULT 0,
-    created_block_number BIGINT NOT NULL DEFAULT 0,
     log_index     BIGINT NOT NULL DEFAULT 0,
     first_seen    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -35,7 +34,6 @@ CREATE TABLE IF NOT EXISTS attestations (
     revoked        BOOLEAN NOT NULL DEFAULT FALSE,
     tx_hash        TEXT NOT NULL DEFAULT '',
     block_number   BIGINT NOT NULL DEFAULT 0,
-    created_block_number BIGINT NOT NULL DEFAULT 0,
     log_index      BIGINT NOT NULL DEFAULT 0,
     first_seen     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -57,7 +55,6 @@ CREATE TABLE IF NOT EXISTS migrations (
     verified       BOOLEAN NOT NULL DEFAULT FALSE,
     tx_hash        TEXT NOT NULL DEFAULT '',
     block_number   BIGINT NOT NULL DEFAULT 0,
-    created_block_number BIGINT NOT NULL DEFAULT 0,
     log_index      BIGINT NOT NULL DEFAULT 0,
     first_seen     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -79,7 +76,6 @@ CREATE TABLE IF NOT EXISTS audits (
     timestamp       BIGINT NOT NULL,
     tx_hash         TEXT NOT NULL DEFAULT '',
     block_number    BIGINT NOT NULL DEFAULT 0,
-    created_block_number BIGINT NOT NULL DEFAULT 0,
     log_index       BIGINT NOT NULL DEFAULT 0,
     first_seen      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -96,16 +92,6 @@ ALTER TABLE assets ADD COLUMN IF NOT EXISTS log_index BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE attestations ADD COLUMN IF NOT EXISTS log_index BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE migrations ADD COLUMN IF NOT EXISTS log_index BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE audits ADD COLUMN IF NOT EXISTS log_index BIGINT NOT NULL DEFAULT 0;
--- QT-57: creation block lets a reorg purge and replay from the original event
--- instead of losing rows whose latest update was in an orphaned block.
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS created_block_number BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE attestations ADD COLUMN IF NOT EXISTS created_block_number BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE migrations ADD COLUMN IF NOT EXISTS created_block_number BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE audits ADD COLUMN IF NOT EXISTS created_block_number BIGINT NOT NULL DEFAULT 0;
-UPDATE assets SET created_block_number = block_number WHERE created_block_number = 0;
-UPDATE attestations SET created_block_number = block_number WHERE created_block_number = 0;
-UPDATE migrations SET created_block_number = block_number WHERE created_block_number = 0;
-UPDATE audits SET created_block_number = block_number WHERE created_block_number = 0;
 
 -- Chain cursor: last block processed per contract/event.
 CREATE TABLE IF NOT EXISTS indexer_state (

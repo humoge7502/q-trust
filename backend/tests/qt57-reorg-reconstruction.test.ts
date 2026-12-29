@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 
 const PG_URL = process.env.QTRUST_TEST_POSTGRES_URL?.trim();
@@ -62,6 +63,14 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
     db = new Pool({ connectionString: PG_URL });
     indexer = await import("../src/services/indexer.js");
     await indexer.initSchema();
+    // QT-57 review: the created_block_number columns are migration-owned
+    // (016), not part of schema.sql; apply it the way the versioned runner does.
+    await db.query(
+      await readFile(
+        new URL("../src/db/migrations/016_indexer_reorg_reconstruction.sql", import.meta.url),
+        "utf-8",
+      ),
+    );
     await db.query(
       "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state",
     );

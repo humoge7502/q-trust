@@ -703,6 +703,22 @@ export async function startIndexer(): Promise<void> {
   const gen = ++indexerGeneration;
   try {
     await initSchema();
+    // QT-57 review: created_block_number lives in an append-only migration
+    // applied by the versioned runner (QT-85). A legacy or partially migrated
+    // volume must not resume indexing with the old schema; disable the indexer
+    // here and let readers use direct RPC instead.
+    try {
+      for (const table of ["assets", "attestations", "migrations", "audits"]) {
+        await pool.query(`SELECT created_block_number FROM ${table} LIMIT 0`);
+      }
+    } catch (err) {
+      console.warn(
+        "Indexer disabled: created_block_number columns are missing or partial; apply migration 016_indexer_reorg_reconstruction.sql (QT-57). API reads will use direct RPC:",
+        err,
+      );
+      started = false;
+      return;
+    }
     const { hasStored } = await getUnifiedCursor();
     // QT-08: in production a fresh indexer must declare its start block —
     // silently scanning from genesis can take days and hammer the RPC.

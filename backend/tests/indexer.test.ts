@@ -32,6 +32,7 @@ const hoisted = vi.hoisted(() => ({
   processedBlocks: [] as Array<{ block_number: string; block_hash: string }>,
   canonicalHashes: {} as Record<string, string>,
   purgedCreatedBlocks: {} as Record<string, string[]>,
+  reorgMigrationReady: true,
 }));
 
 vi.mock("pg", () => {
@@ -47,6 +48,12 @@ vi.mock("pg", () => {
         rows: [{ min_block: hoisted.cursor, n: hoisted.cursorStored ? 1 : 0 }],
         rowCount: 1,
       };
+    }
+    if (text.includes("SELECT created_block_number FROM")) {
+      if (!hoisted.reorgMigrationReady) {
+        throw new Error('column "created_block_number" does not exist');
+      }
+      return { rows: [], rowCount: 0 };
     }
     if (text.includes("FROM processed_blocks ORDER BY block_number DESC")) {
       const rows = [...hoisted.processedBlocks].sort(
@@ -150,6 +157,7 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     hoisted.processedBlocks = [];
     hoisted.canonicalHashes = {};
     hoisted.purgedCreatedBlocks = {};
+    hoisted.reorgMigrationReady = true;
     vi.mocked(fanOut).mockReset();
     vi.mocked(fanOut).mockResolvedValue(undefined);
     hoisted.owners.clear();
@@ -485,6 +493,15 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     const idx = await start();
     expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO attestations"))).toBe(false);
     expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+  });
+
+  it("fails closed when the reorg reconstruction migration columns are missing", async () => {
+    hoisted.reorgMigrationReady = false;
+    const idx = await start();
+
+    expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO assets"))).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.includes("pg_try_advisory_lock"))).toBe(false);
   });
 
   it("is idempotent, and a transient startup failure permits retry", async () => {
