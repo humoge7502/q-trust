@@ -29,7 +29,10 @@ services:
       - PORT=3001
       - HOST=0.0.0.0
       - QTRUST_REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379
-      - QTRUST_PG_URL=postgres://${POSTGRES_APP_USER:-qtrust_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
+      # QTRUST_COMPOSE_PG_URL points the API at the same hosted/separately
+      # provisioned database as the one-shot migrate service; without it Compose
+      # derives a local URL from the least-privilege application role (QT-98).
+      - QTRUST_PG_URL=${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_APP_USER:-qtrust_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}
       # The bootstrap-admin password, app password and migration URI belong to
       # the one-shot migrate/db-role services only. Clear them explicitly because
       # the shared env_file would otherwise pass them into the runtime API container.

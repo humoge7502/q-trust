@@ -20,6 +20,32 @@ const LEGACY_EXPECTED = [
   "004_enterprise_roles_expansion",
 ];
 const EXPECTED = [...LEGACY_EXPECTED, "005_tenant_state_snapshots"];
+const RUNTIME_OWNED_DDL = [
+  "CREATE TABLE tenant_state_snapshots (" +
+    "scope TEXT PRIMARY KEY, state JSONB NOT NULL, " +
+    "updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+  "ALTER TABLE tenant_state_snapshots ADD COLUMN version BIGINT NOT NULL DEFAULT 0",
+  "CREATE TABLE evidence_chain (" +
+    "chain_index BIGINT PRIMARY KEY, version TEXT NOT NULL, " +
+    "data JSONB NOT NULL, previous_hash TEXT NOT NULL, " +
+    "integrity_hash TEXT NOT NULL, " +
+    "created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+  "CREATE OR REPLACE FUNCTION evidence_chain_append_only() RETURNS trigger AS $$ " +
+    "BEGIN RAISE EXCEPTION '% is append-only (QT-20)', TG_TABLE_NAME; END; " +
+    "$$ LANGUAGE plpgsql",
+  "CREATE TRIGGER evidence_chain_no_update BEFORE UPDATE ON evidence_chain " +
+    "FOR EACH ROW EXECUTE FUNCTION evidence_chain_append_only()",
+  "CREATE TRIGGER evidence_chain_no_delete BEFORE DELETE ON evidence_chain " +
+    "FOR EACH ROW EXECUTE FUNCTION evidence_chain_append_only()",
+  "CREATE TRIGGER evidence_chain_no_truncate BEFORE TRUNCATE ON evidence_chain " +
+    "FOR EACH STATEMENT EXECUTE FUNCTION evidence_chain_append_only()",
+  "CREATE TABLE scan_history (" +
+    "id BIGSERIAL PRIMARY KEY, target_hash TEXT NOT NULL, " +
+    "scan_type TEXT NOT NULL, findings_count INTEGER NOT NULL, " +
+    "created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+  "CREATE INDEX scan_history_created_idx ON scan_history (created_at DESC, id DESC)",
+];
+
 const LEGACY_MIGRATION_FILES = [
   "001_dependency_scans.sql",
   "002_enterprise_saas.sql",
@@ -139,29 +165,11 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
         await existingPool.query(readFileSync(path.join(DB_DIR, "migrations", name), "utf8"));
       }
       // These three tables were created lazily by the pre-runner application,
-      // not by migrations 000-004. Adoption must tolerate and preserve them.
-      await existingPool.query(
-        "CREATE TABLE tenant_state_snapshots (" +
-          "scope TEXT PRIMARY KEY, state JSONB NOT NULL, " +
-          "updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-      );
-      await existingPool.query(
-        "ALTER TABLE tenant_state_snapshots " +
-          "ADD COLUMN version BIGINT NOT NULL DEFAULT 0",
-      );
-      await existingPool.query(
-        "CREATE TABLE evidence_chain (" +
-          "chain_index BIGINT PRIMARY KEY, version TEXT NOT NULL, " +
-          "data JSONB NOT NULL, previous_hash TEXT NOT NULL, " +
-          "integrity_hash TEXT NOT NULL, " +
-          "created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-      );
-      await existingPool.query(
-        "CREATE TABLE scan_history (" +
-          "id BIGSERIAL PRIMARY KEY, target_hash TEXT NOT NULL, " +
-          "scan_type TEXT NOT NULL, findings_count INTEGER NOT NULL, " +
-          "created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-      );
+      // not by migrations 000-004. Adoption must tolerate and preserve them,
+      // but validate their exact shapes when present.
+      for (const statement of RUNTIME_OWNED_DDL) {
+        await existingPool.query(statement);
+      }
       await existingPool.query(
         "INSERT INTO organizations (id, slug, name, plan_tier, status) " +
           "VALUES ('legacy-org', 'legacy', 'Legacy', 'free', 'active')",
@@ -327,6 +335,70 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
     } finally {
       await pool.end();
       await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await bootstrap.end();
+    }
+  }, 180_000);
+
+  it("refuses drifted runtime-owned tables and unexpected triggers or functions", async () => {
+    const pg = await import("pg");
+    const stamp = `${process.pid}_${Date.now()}`;
+    const bootstrap = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    const corruptions = [
+      {
+        name: "unexpected column on a runtime-owned table",
+        sql: "ALTER TABLE tenant_state_snapshots ADD COLUMN unexpected TEXT",
+      },
+      {
+        name: "unexpected trigger on a runtime-owned table",
+        sql:
+          "CREATE TRIGGER evidence_chain_extra AFTER UPDATE ON evidence_chain " +
+          "FOR EACH ROW EXECUTE FUNCTION evidence_chain_append_only()",
+      },
+      {
+        name: "unexpected trigger on a migration-owned table",
+        sql:
+          "CREATE FUNCTION qt85_evil_trigger() RETURNS trigger AS $$ " +
+          "BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql; " +
+          "CREATE TRIGGER qt85_evil BEFORE INSERT ON organizations " +
+          "FOR EACH ROW EXECUTE FUNCTION qt85_evil_trigger()",
+      },
+      {
+        name: "unexpected standalone function",
+        sql: "CREATE FUNCTION qt85_evil_fn() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql",
+      },
+    ];
+    try {
+      for (const [index, corruption] of corruptions.entries()) {
+        const schema = `qt85_runtime_drift_${stamp}_${index}`;
+        await bootstrap.query(`CREATE SCHEMA ${schema}`);
+        const pool = new pg.default.Pool({
+          connectionString: PG_TEST_URL,
+          options: `-c search_path=${schema}`,
+        });
+        try {
+          await pool.query(readFileSync(path.join(DB_DIR, "schema.sql"), "utf8"));
+          for (const name of LEGACY_MIGRATION_FILES) {
+            await pool.query(
+              readFileSync(path.join(DB_DIR, "migrations", name), "utf8"),
+            );
+          }
+          for (const statement of RUNTIME_OWNED_DDL) {
+            await pool.query(statement);
+          }
+          await pool.query(corruption.sql);
+          await expect(runMigrations(pool), corruption.name).rejects.toThrow(
+            /partially initialized|does not match the supported legacy baseline/i,
+          );
+          const versions = await pool.query(
+            "SELECT COUNT(*)::int AS n FROM schema_migrations",
+          );
+          expect(versions.rows[0].n).toBe(0);
+        } finally {
+          await pool.end();
+          await bootstrap.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+        }
+      }
+    } finally {
       await bootstrap.end();
     }
   }, 180_000);
