@@ -355,6 +355,10 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
           "FOR EACH ROW EXECUTE FUNCTION evidence_chain_append_only()",
       },
       {
+        name: "disabled append-only trigger",
+        sql: "ALTER TABLE evidence_chain DISABLE TRIGGER evidence_chain_no_update",
+      },
+      {
         name: "unexpected trigger on a migration-owned table",
         sql:
           "CREATE FUNCTION qt85_evil_trigger() RETURNS trigger AS $$ " +
