@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  AuditHashSchemaError,
   hydrateNormalizedState,
   syncNormalizedState,
 } from "../src/services/tenant-normalized-store.js";
@@ -174,6 +175,8 @@ describe("F-06 normalized RLS persistence", () => {
     });
     const ran = await syncNormalizedState(client, sampleState());
     expect(ran).toBe(true);
+    // Runtime code must never issue DDL for the audit hash-version column.
+    expect(client.calls.some((c) => /\b(?:ALTER|CREATE)\s+TABLE\b/i.test(c.sql))).toBe(false);
 
     // RLS GUC set for the tenant before its scoped tables are written.
     const gucIdx = client.calls.findIndex(
@@ -410,7 +413,7 @@ describe("F-06 normalized RLS persistence", () => {
     expect(inserts[1].params[11]).toBe(2);
   });
 
-  it("adds the hash_version column before writing on an older normalized schema", async () => {
+  it("fails closed without runtime DDL when the hash_version column is missing", async () => {
     const client = new RecordingClient((sql, params) => {
       if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
       if (
@@ -423,18 +426,44 @@ describe("F-06 normalized RLS persistence", () => {
       if (sql.includes("information_schema.columns")) return result([{ ok: 1 }]);
       return undefined;
     });
-    await expect(syncNormalizedState(client, sampleState())).resolves.toBe(true);
-    const alter = client.calls.find((c) =>
-      /ALTER TABLE enterprise_audit_logs ADD COLUMN IF NOT EXISTS hash_version/i.test(c.sql),
+    await expect(syncNormalizedState(client, sampleState())).rejects.toBeInstanceOf(
+      AuditHashSchemaError,
     );
-    expect(alter).toBeDefined();
+    expect(client.calls.some((c) => /\b(?:ALTER|CREATE)\s+TABLE\b/i.test(c.sql))).toBe(false);
     expect(
-      client.calls.some(
-        (c) =>
-          c.sql.toLowerCase().startsWith("insert into enterprise_audit_logs") &&
-          c.sql.includes("hash_version"),
-      ),
-    ).toBe(true);
+      client.calls.some((c) => c.sql.toLowerCase().startsWith("insert into enterprise_audit_logs")),
+    ).toBe(false);
+  });
+
+  it("fails closed when hydrating normalized audit rows without the hash_version column", async () => {
+    const client = new RecordingClient((sql, params) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (/FROM organizations/.test(sql)) {
+        return result([
+          {
+            id: UUID_ORG,
+            slug: "alpha",
+            name: "Alpha",
+            plan_tier: "free",
+            created_at: "2026-12-22T00:00:00.000Z",
+          },
+        ]);
+      }
+      if (sql.includes("information_schema.columns")) {
+        if (params[0] === "enterprise_audit_logs" && params[1] === "hash_version") {
+          return result([]);
+        }
+        return result([{ ok: 1 }]);
+      }
+      return result([]);
+    });
+    const pool: TenantPersistencePool = {
+      query: (sql, params) => client.query(sql, params),
+      connect: async () => client,
+    };
+    await expect(hydrateNormalizedState(pool)).rejects.toBeInstanceOf(AuditHashSchemaError);
+    expect(client.calls.some((c) => /\b(?:ALTER|CREATE)\s+TABLE\b/i.test(c.sql))).toBe(false);
+    expect(client.calls.some((c) => /FROM enterprise_audit_logs/.test(c.sql))).toBe(false);
   });
 
   it("returns null when normalized tables have no organizations", async () => {
