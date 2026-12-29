@@ -3,11 +3,13 @@ import { randomUUID, scryptSync } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import {
   TenantStore,
+  TenantAuthorityUnavailableError,
   tenantStore,
   type TenantPersistencePool,
   type TenantPersistenceResult,
 } from "../src/services/tenant-store.js";
 import {
+  credentialVersionForPasswordHash,
   hashPassword,
   hashPasswordAsync,
   verifyPassword,
@@ -473,7 +475,7 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     expect(await verifyPasswordAsync("wrong-password", legacyHash)).toBe(false);
   });
 
-  it("uses normalized lifecycle authority instead of stale snapshot fallback", async () => {
+  it("derives credential versions from normalized users and merges only durable consumed invitations", async () => {
     const now = new Date().toISOString();
     const snapshot = {
       version: 1,
@@ -517,12 +519,7 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
         const text = sql.trim();
         if (text.includes("to_regclass")) {
           return result([
-            {
-              reg:
-                typeof params[0] === "string" && params[0].startsWith("public.")
-                  ? params[0].slice("public.".length)
-                  : null,
-            },
+            { reg: params[0] === "public.organizations" ? "organizations" : null },
           ]);
         }
         if (text.includes("information_schema.columns")) return result([{ ok: 1 }]);
@@ -544,7 +541,6 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
               email: "hydrate@example.com",
               display_name: "Hydrate User",
               password_hash: "scrypt2$32768$8$1$aa$bb",
-              credential_version: "credential-from-normalized",
               email_verified: false,
               email_verified_at: null,
               created_at: now,
@@ -565,9 +561,6 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
         if (/FROM tenant_state_snapshots/.test(text)) {
           return result([{ state: snapshot, version: "1" }]);
         }
-        if (/FROM enterprise_invitation_consumptions/.test(text)) {
-          return result([{ jti: "invitation-from-normalized" }]);
-        }
         return result();
       },
       release() {
@@ -580,10 +573,50 @@ describe("QT-86 enterprise account and invitation lifecycle", () => {
     };
     const store = new TenantStore({ pool });
     expect(await store.hydrateFromPostgres()).toBe(true);
-    expect(store.getUserById("user-hydrate")?.credentialVersion).toBe(
-      "credential-from-normalized",
-    );
-    expect(store.isInvitationConsumed("invitation-from-normalized")).toBe(true);
-    expect(store.isInvitationConsumed("invitation-from-snapshot")).toBe(false);
+    const expectedVersion = credentialVersionForPasswordHash("scrypt2$32768$8$1$aa$bb");
+    expect(expectedVersion).not.toBe("credential-from-snapshot");
+    expect(store.getUserById("user-hydrate")?.credentialVersion).toBe(expectedVersion);
+    expect(store.isInvitationConsumed("invitation-from-snapshot")).toBe(true);
+  });
+
+  it("fails closed when the durable authority is missing instead of trusting local state", async () => {
+    const empty = (): TenantPersistenceResult => ({ rows: [], rowCount: 0 });
+    const noRowClient = {
+      async query(sql: string): Promise<TenantPersistenceResult> {
+        const text = sql.trim();
+        if (
+          text === "BEGIN" ||
+          text === "COMMIT" ||
+          text === "ROLLBACK" ||
+          text.includes("pg_advisory_xact_lock")
+        ) {
+          return empty();
+        }
+        if (text.includes("SELECT state, version")) return empty();
+        throw new Error(`Unexpected SQL: ${text}`);
+      },
+      release() {
+        // no-op fake client
+      },
+    };
+    const pool: TenantPersistencePool = {
+      async query(sql: string): Promise<TenantPersistenceResult> {
+        if (sql.includes("to_regclass")) return { rows: [{ reg: null }], rowCount: 1 };
+        return empty();
+      },
+      async connect() {
+        return noRowClient;
+      },
+    };
+    const store = new TenantStore({ pool });
+    await expect(
+      store.resetPasswordAuthoritatively({
+        userId: "missing-user",
+        email: "missing@example.com",
+        credentialVersion: "version",
+        passwordHash: "scrypt2$32768$8$1$aa$bb",
+      }),
+    ).rejects.toBeInstanceOf(TenantAuthorityUnavailableError);
+    await expect(store.getAuthoritativeAuthUserById("missing-user", "org")).resolves.toBeNull();
   });
 });

@@ -50,7 +50,6 @@ function sampleState(): TenantStoreSnapshot {
         email: "owner@alpha.example",
         fullName: "Owner",
         passwordHash: "scrypt$aa$bb",
-        credentialVersion: "credential-u1",
         emailVerified: true,
         emailVerifiedAt: now,
         createdAt: now,
@@ -145,7 +144,6 @@ function sampleState(): TenantStoreSnapshot {
         orgId: UUID_ORG,
         tokenHash: "token-hash",
         familyId: "fam1",
-        credentialVersion: "credential-u1",
         expiresAt: now,
         revokedAt: null,
         replacedBy: null,
@@ -188,8 +186,7 @@ describe("F-06 normalized RLS persistence", () => {
     const byTable = (name: string) =>
       client.calls.filter((c) => c.sql.toLowerCase().startsWith(`insert into ${name.toLowerCase()}`));
     expect(byTable("organizations")).toHaveLength(1);
-    expect(byTable("users")[0].params[4]).toBe("credential-u1");
-    expect(byTable("users")[0].params[5]).toBe(true); // email_verified
+    expect(byTable("users")[0].params[4]).toBe(true); // email_verified
     expect(byTable("memberships")).toHaveLength(1);
     expect(byTable("tenant_api_keys")).toHaveLength(1);
     expect(byTable("tenant_api_keys")[0].params).toContain("hmac-digest");
@@ -222,7 +219,6 @@ describe("F-06 normalized RLS persistence", () => {
             email: "owner@alpha.example",
             display_name: "Owner",
             password_hash: "scrypt$aa$bb",
-            credential_version: "credential-u1",
             email_verified: true,
             email_verified_at: now,
             created_at: now,
@@ -335,7 +331,6 @@ describe("F-06 normalized RLS persistence", () => {
             user_id: UUID_USER,
             token_hash: "token-hash",
             family_id: "fam1",
-            credential_version: "credential-u1",
             expires_at: now,
             revoked_at: null,
             replaced_by: null,
@@ -367,8 +362,6 @@ describe("F-06 normalized RLS persistence", () => {
     expect(state!.subscriptionsByOrg[UUID_ORG].planTier).toBe("free");
     expect(state!.usageRecords[0]).toMatchObject({ metric: "scans", quantity: 2 });
     expect(state!.refreshTokens?.[0].tokenHash).toBe("token-hash");
-    expect(state!.users[0].credentialVersion).toBe("credential-u1");
-    expect(state!.refreshTokens?.[0].credentialVersion).toBe("credential-u1");
 
     // The scoped reads ran with the tenant GUC inside a transaction.
     const guc = client.calls.find((c) => c.sql.includes("set_config('app.current_org_id'"));

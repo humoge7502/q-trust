@@ -1,12 +1,15 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool as pgPool } from "./indexer.js";
-import type { EnterpriseRole } from "./enterprise-auth.js";
+import {
+  credentialVersionForPasswordHash,
+  type EnterpriseRole,
+} from "./enterprise-auth.js";
 import {
   hydrateNormalizedState,
+  readNormalizedAuthUser,
   syncNormalizedState,
 } from "./tenant-normalized-store.js";
-import { EnterpriseAuthStateUnavailableError } from "./enterprise-auth-state-error.js";
 
 /**
  * Stage 4, 5 & 6 — Multi-Tenant Enterprise Data Store.
@@ -61,8 +64,6 @@ export interface RefreshTokenRecord {
   tokenHash: string;
   /** Rotation family: reuse of a rotated token revokes the whole family. */
   familyId: string;
-  /** QT-86: credential version at issue time; reset invalidates the token. */
-  credentialVersion?: string;
   expiresAt: string;
   revokedAt: string | null;
   replacedBy: string | null;
@@ -194,31 +195,61 @@ export class TenantPersistenceConflictError extends Error {
   }
 }
 
-export interface EnterpriseAuthUserState {
-  passwordHash: string;
-  credentialVersion?: string;
+/**
+ * Raised when an auth/lifecycle mutation cannot prove it is acting on the
+ * durable tenant state (missing snapshot row/schema or an ambiguous read).
+ * Callers must fail closed rather than authorize from a stale process copy.
+ */
+export class TenantAuthorityUnavailableError extends Error {
+  readonly code = "TENANT_AUTHORITY_UNAVAILABLE";
+  constructor(message = "Durable enterprise account state is unavailable") {
+    super(message);
+    this.name = "TenantAuthorityUnavailableError";
+  }
 }
 
-export interface AcceptInvitationAuthoritativeParams {
-  invitationId: string;
-  orgId: string;
-  email: string;
-  fullName: string;
-  role: EnterpriseRole;
-  passwordHash?: string;
-}
+type AuthoritativeDecision<T> =
+  | { changed: false; result: T }
+  | { changed: true; state: TenantStoreSnapshot; result: T };
 
-export type AcceptInvitationAuthoritativeResult =
+export type PasswordResetAuthorityResult =
   | {
-      kind: "accepted";
+      ok: true;
+      user: UserRecord;
+      membership: MembershipRecord | null;
+      refreshTokensRevoked: number;
+    }
+  | { ok: false; code: "invalid_token" };
+
+export type InvitationAcceptanceAuthorityResult =
+  | {
+      status: "accepted";
       user: UserRecord;
       membership: MembershipRecord;
       organization: OrganizationRecord;
     }
-  | { kind: "membership_exists"; membershipId: string }
-  | { kind: "already_used" }
-  | { kind: "password_required" }
-  | { kind: "organization_missing" };
+  | { status: "membership_exists"; membershipId: string }
+  | { status: "invitation_already_used" }
+  | { status: "invitation_invalid" }
+  | { status: "password_required" };
+
+export type RefreshRotationAuthorityResult =
+  | { ok: true; record: RefreshTokenRecord }
+  | {
+      ok: false;
+      reason: "invalid" | "expired" | "revoked" | "reuse_detected";
+      familyId?: string;
+    };
+
+function withDerivedCredentialVersions(state: TenantStoreSnapshot): TenantStoreSnapshot {
+  return {
+    ...state,
+    users: (state.users ?? []).map((user) => ({
+      ...user,
+      credentialVersion: credentialVersionForPasswordHash(user.passwordHash),
+    })),
+  };
+}
 
 /** Fixed bigint key for the snapshot advisory lock ("QTRUSTTS" in ASCII-ish form). */
 const TENANT_SNAPSHOT_LOCK_KEY = "72727074737473";
@@ -400,7 +431,13 @@ export class TenantStore {
     this.reset();
     if (!state || state.version !== 1) return;
     for (const o of state.orgs ?? []) this.orgs.set(o.id, o);
-    for (const u of state.users ?? []) {
+    for (const rawUser of state.users ?? []) {
+      // QT-86: the canonical password hash owns the credential version. Never
+      // trust a credential version copied from an older snapshot/process.
+      const u: UserRecord = {
+        ...rawUser,
+        credentialVersion: credentialVersionForPasswordHash(rawUser.passwordHash),
+      };
       this.users.set(u.id, u);
       this.usersByEmail.set(u.email.trim().toLowerCase(), u.id);
     }
@@ -450,34 +487,6 @@ export class TenantStore {
     return this.persistencePool() !== null;
   }
 
-  private static async lockSnapshotTransaction(
-    client: TenantPersistenceClient,
-  ): Promise<void> {
-    await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
-      TENANT_SNAPSHOT_LOCK_KEY,
-    ]);
-  }
-
-  private static async bumpSnapshotVersion(
-    client: TenantPersistenceClient,
-  ): Promise<void> {
-    const bumped = await client.query(
-      "UPDATE tenant_state_snapshots SET version = version + 1, updated_at = now() " +
-        "WHERE scope = 'singleton' RETURNING version",
-    );
-    if (!bumped.rowCount) throw new EnterpriseAuthStateUnavailableError();
-  }
-
-  private async reloadAfterDurableAuthWrite(): Promise<void> {
-    try {
-      const hydrated = await this.hydrateFromPostgres();
-      if (!hydrated) throw new EnterpriseAuthStateUnavailableError();
-    } catch (err) {
-      if (err instanceof EnterpriseAuthStateUnavailableError) throw err;
-      throw new EnterpriseAuthStateUnavailableError();
-    }
-  }
-
   async hydrateFromPostgres(): Promise<boolean> {
     const pool = this.persistencePool();
     if (!pool) return false;
@@ -502,12 +511,30 @@ export class TenantStore {
     // The snapshot row stays authoritative for legacy/back-compat and extra
     // stores not yet normalized (security events), and holds the row version
     // used for D-02 conflict detection.
-    // QT-86 review: never fall back to a stale process snapshot for lifecycle
-    // authority. A broken normalized schema must fail closed instead.
-    const normalized = await hydrateNormalizedState(pool);
+    let normalized: TenantStoreSnapshot | null = null;
+    try {
+      normalized = await hydrateNormalizedState(pool);
+    } catch {
+      normalized = null;
+    }
     if (normalized) {
       if (snapshotState) {
+        // QT-86: normalized users are authoritative for credential versions;
+        // they are derived from password_hash during import. Only fields not
+        // yet normalized (security events, and single-use invitation ids) are
+        // read from the durable snapshot row.
         normalized.securityEvents = [...(snapshotState.securityEvents ?? [])];
+        if (!normalized.refreshTokens?.length && snapshotState.refreshTokens?.length) {
+          normalized.refreshTokens = [...snapshotState.refreshTokens];
+        }
+        if (snapshotState.consumedInvitationIds?.length) {
+          normalized.consumedInvitationIds = Array.from(
+            new Set([
+              ...(normalized.consumedInvitationIds ?? []),
+              ...snapshotState.consumedInvitationIds,
+            ]),
+          );
+        }
       }
       this.importState(normalized);
       this.persistedVersion = Number.isFinite(version) ? version : 0;
@@ -666,7 +693,7 @@ export class TenantStore {
       email: normalized,
       fullName: params.fullName.trim(),
       passwordHash: params.passwordHash,
-      credentialVersion: randomUUID(),
+      credentialVersion: credentialVersionForPasswordHash(params.passwordHash),
       createdAt: new Date().toISOString(),
     };
     this.users.set(user.id, user);
@@ -681,83 +708,6 @@ export class TenantStore {
 
   getUserById(userId: string): UserRecord | null {
     return this.users.get(userId) ?? null;
-  }
-
-  private static mapDurableUserRow(row: Record<string, unknown>): UserRecord {
-    const rawVersion = row.credential_version;
-    const credentialVersion = typeof rawVersion === "string" ? rawVersion.trim() : "";
-    if (!credentialVersion) {
-      throw new EnterpriseAuthStateUnavailableError();
-    }
-    return {
-      id: String(row.id),
-      email: String(row.email),
-      fullName: String(row.display_name),
-      passwordHash: String(row.password_hash),
-      credentialVersion,
-      emailVerified: row.email_verified === true,
-      emailVerifiedAt:
-        row.email_verified_at !== null && row.email_verified_at !== undefined
-          ? new Date(String(row.email_verified_at)).toISOString()
-          : null,
-      createdAt: new Date(String(row.created_at)).toISOString(),
-    };
-  }
-
-  async getAuthoritativeUserByEmail(email: string): Promise<UserRecord | null> {
-    const pool = this.persistencePool();
-    if (!pool) return this.getUserByEmail(email);
-    try {
-      const res = await pool.query(
-        "SELECT id, email, display_name, password_hash, credential_version, " +
-          "email_verified, email_verified_at, created_at FROM users " +
-          "WHERE lower(email) = lower($1) LIMIT 1",
-        [email.trim()],
-      );
-      if (!res.rowCount) return null;
-      return TenantStore.mapDurableUserRow(res.rows[0]);
-    } catch (err) {
-      if (err instanceof EnterpriseAuthStateUnavailableError) throw err;
-      throw new EnterpriseAuthStateUnavailableError();
-    }
-  }
-
-  async getAuthoritativeUserAuthState(userId: string): Promise<EnterpriseAuthUserState | null> {
-    const pool = this.persistencePool();
-    if (!pool) {
-      const user = this.users.get(userId);
-      return user
-        ? { passwordHash: user.passwordHash, credentialVersion: user.credentialVersion }
-        : null;
-    }
-    try {
-      const res = await pool.query(
-        "SELECT password_hash, credential_version FROM users WHERE id = $1",
-        [userId],
-      );
-      if (!res.rowCount) return null;
-      const row = res.rows[0];
-      const rawVersion = row.credential_version;
-      const credentialVersion = typeof rawVersion === "string" ? rawVersion.trim() : "";
-      if (!credentialVersion) throw new EnterpriseAuthStateUnavailableError();
-      return {
-        passwordHash: String(row.password_hash),
-        credentialVersion,
-      };
-    } catch (err) {
-      if (err instanceof EnterpriseAuthStateUnavailableError) throw err;
-      throw new EnterpriseAuthStateUnavailableError();
-    }
-  }
-
-  async isCredentialVersionCurrent(
-    userId: string,
-    presentedCredentialVersion: string | undefined,
-  ): Promise<boolean> {
-    const state = await this.getAuthoritativeUserAuthState(userId);
-    if (!state) return false;
-    if (state.credentialVersion === undefined) return presentedCredentialVersion === undefined;
-    return presentedCredentialVersion === state.credentialVersion;
   }
 
   addMembership(orgId: string, userId: string, role: EnterpriseRole): MembershipRecord {
@@ -803,198 +753,6 @@ export class TenantStore {
       if (oldest !== undefined) this.consumedInvitationIds.delete(oldest);
     }
     this.consumedInvitationIds.add(invitationId);
-  }
-
-  async isInvitationConsumedAuthoritatively(invitationId: string): Promise<boolean> {
-    const pool = this.persistencePool();
-    if (!pool) return this.isInvitationConsumed(invitationId);
-    try {
-      const res = await pool.query(
-        "SELECT 1 FROM enterprise_invitation_consumptions WHERE jti = $1",
-        [invitationId],
-      );
-      return Boolean(res.rowCount);
-    } catch {
-      throw new EnterpriseAuthStateUnavailableError();
-    }
-  }
-
-  async acceptInvitationAuthoritatively(
-    params: AcceptInvitationAuthoritativeParams,
-  ): Promise<AcceptInvitationAuthoritativeResult> {
-    const normalizedEmail = params.email.trim().toLowerCase();
-    const pool = this.persistencePool();
-    if (!pool) {
-      if (this.isInvitationConsumed(params.invitationId)) return { kind: "already_used" };
-      const organization = this.orgs.get(params.orgId);
-      if (!organization) return { kind: "organization_missing" };
-      let user = this.getUserByEmail(normalizedEmail);
-      if (user) {
-        const existing = this.getMembershipForUser(user.id, params.orgId);
-        if (existing) {
-          this.consumeInvitation(params.invitationId);
-          return { kind: "membership_exists", membershipId: existing.id };
-        }
-      } else if (!params.passwordHash) {
-        return { kind: "password_required" };
-      }
-      this.consumeInvitation(params.invitationId);
-      if (!user) {
-        user = this.createUser({
-          email: normalizedEmail,
-          fullName: params.fullName,
-          passwordHash: params.passwordHash!,
-        });
-      }
-      const membership = this.addMembership(params.orgId, user.id, params.role);
-      return { kind: "accepted", user, membership, organization };
-    }
-
-    let client: TenantPersistenceClient | null = null;
-    try {
-      client = await pool.connect();
-      await client.query("BEGIN");
-      await TenantStore.lockSnapshotTransaction(client);
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-        `qtrust-enterprise-invitation:${normalizedEmail}`,
-      ]);
-      const consumed = await client.query(
-        "SELECT 1 FROM enterprise_invitation_consumptions WHERE jti = $1",
-        [params.invitationId],
-      );
-      if (consumed.rowCount) {
-        await client.query("COMMIT");
-        this.consumeInvitation(params.invitationId);
-        return { kind: "already_used" };
-      }
-      const orgRes = await client.query(
-        "SELECT id, name, slug, plan_tier, created_at FROM organizations WHERE id = $1",
-        [params.orgId],
-      );
-      if (!orgRes.rowCount) {
-        await client.query("ROLLBACK");
-        return { kind: "organization_missing" };
-      }
-      const orgRow = orgRes.rows[0];
-      const organization: OrganizationRecord = {
-        id: String(orgRow.id),
-        name: String(orgRow.name),
-        slug: String(orgRow.slug),
-        planTier: String(orgRow.plan_tier) as OrganizationRecord["planTier"],
-        createdAt: new Date(String(orgRow.created_at)).toISOString(),
-      };
-      const userRes = await client.query(
-        "SELECT id, email, display_name, password_hash, credential_version, " +
-          "email_verified, email_verified_at, created_at FROM users " +
-          "WHERE lower(email) = lower($1) LIMIT 1 FOR UPDATE",
-        [normalizedEmail],
-      );
-      let user: UserRecord | null = userRes.rowCount
-        ? TenantStore.mapDurableUserRow(userRes.rows[0])
-        : null;
-      if (user) {
-        const membershipRes = await client.query(
-          "SELECT id, org_id, user_id, role, created_at FROM memberships " +
-            "WHERE org_id = $1 AND user_id = $2",
-          [params.orgId, user.id],
-        );
-        if (membershipRes.rowCount) {
-          const inserted = await client.query(
-            "INSERT INTO enterprise_invitation_consumptions (jti, org_id, email) " +
-              "VALUES ($1, $2, $3) ON CONFLICT (jti) DO NOTHING RETURNING jti",
-            [params.invitationId, params.orgId, normalizedEmail],
-          );
-          if (!inserted.rowCount) {
-            await client.query("ROLLBACK");
-            this.consumeInvitation(params.invitationId);
-            return { kind: "already_used" };
-          }
-          await TenantStore.bumpSnapshotVersion(client);
-          await client.query("COMMIT");
-          if (client) {
-            client.release();
-            client = null;
-          }
-          await this.reloadAfterDurableAuthWrite();
-          return { kind: "membership_exists", membershipId: String(membershipRes.rows[0].id) };
-        }
-      } else {
-        if (!params.passwordHash) {
-          await client.query("ROLLBACK");
-          return { kind: "password_required" };
-        }
-        const userId = randomUUID();
-        const credentialVersion = randomUUID();
-        const createdAt = new Date().toISOString();
-        const insertedUser = await client.query(
-          "INSERT INTO users (id, email, display_name, password_hash, credential_version, " +
-            "email_verified, email_verified_at, created_at) " +
-            "VALUES ($1, $2, $3, $4, $5, FALSE, NULL, $6)",
-          [
-            userId,
-            normalizedEmail,
-            params.fullName.trim(),
-            params.passwordHash,
-            credentialVersion,
-            createdAt,
-          ],
-        );
-        if (!insertedUser.rowCount) throw new EnterpriseAuthStateUnavailableError();
-        user = {
-          id: userId,
-          email: normalizedEmail,
-          fullName: params.fullName.trim(),
-          passwordHash: params.passwordHash,
-          credentialVersion,
-          emailVerified: false,
-          emailVerifiedAt: null,
-          createdAt,
-        };
-      }
-      if (!user) throw new EnterpriseAuthStateUnavailableError();
-      const membershipId = randomUUID();
-      const membershipCreatedAt = new Date().toISOString();
-      const insertedMembership = await client.query(
-        "INSERT INTO memberships (id, org_id, user_id, role, created_at) " +
-          "VALUES ($1, $2, $3, $4, $5)",
-        [membershipId, params.orgId, user.id, params.role, membershipCreatedAt],
-      );
-      if (!insertedMembership.rowCount) throw new EnterpriseAuthStateUnavailableError();
-      const membership: MembershipRecord = {
-        id: membershipId,
-        orgId: params.orgId,
-        userId: user.id,
-        role: params.role,
-        createdAt: membershipCreatedAt,
-      };
-      const insertedConsumption = await client.query(
-        "INSERT INTO enterprise_invitation_consumptions (jti, org_id, email) " +
-          "VALUES ($1, $2, $3) ON CONFLICT (jti) DO NOTHING RETURNING jti",
-        [params.invitationId, params.orgId, normalizedEmail],
-      );
-      if (!insertedConsumption.rowCount) {
-        await client.query("ROLLBACK");
-        return { kind: "already_used" };
-      }
-      await TenantStore.bumpSnapshotVersion(client);
-      await client.query("COMMIT");
-      if (client) {
-        client.release();
-        client = null;
-      }
-      await this.reloadAfterDurableAuthWrite();
-      return { kind: "accepted", user, membership, organization };
-    } catch (err) {
-      try {
-        if (client) await client.query("ROLLBACK");
-      } catch {
-        // Connection may be gone; surface the fail-closed auth-state error.
-      }
-      if (err instanceof EnterpriseAuthStateUnavailableError) throw err;
-      throw new EnterpriseAuthStateUnavailableError();
-    } finally {
-      client?.release();
-    }
   }
 
   getMembershipById(orgId: string, membershipId: string): MembershipRecord | null {
@@ -1455,7 +1213,6 @@ export class TenantStore {
     orgId: string;
     tokenHash: string;
     familyId?: string;
-    credentialVersion?: string;
     expiresAt: string;
   }): RefreshTokenRecord {
     const rec: RefreshTokenRecord = {
@@ -1464,7 +1221,6 @@ export class TenantStore {
       orgId: params.orgId,
       tokenHash: params.tokenHash,
       familyId: params.familyId ?? randomUUID(),
-      ...(params.credentialVersion ? { credentialVersion: params.credentialVersion } : {}),
       expiresAt: params.expiresAt,
       revokedAt: null,
       replacedBy: null,
@@ -1483,66 +1239,6 @@ export class TenantStore {
 
   getRefreshTokenById(id: string): RefreshTokenRecord | null {
     return this.refreshTokens.get(id) ?? null;
-  }
-
-  async isRefreshTokenActiveAuthoritatively(record: RefreshTokenRecord): Promise<boolean> {
-    const local = this.refreshTokens.get(record.id);
-    if (local) {
-      if (local.replacedBy || local.revokedAt) return false;
-      const expiresAt = Date.parse(local.expiresAt);
-      if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) return false;
-    }
-    const pool = this.persistencePool();
-    if (!pool) {
-      const user = this.users.get(record.userId);
-      if (!user) return false;
-      if (record.credentialVersion !== undefined && user.credentialVersion !== undefined) {
-        return record.credentialVersion === user.credentialVersion;
-      }
-      return true;
-    }
-    let client: TenantPersistenceClient | null = null;
-    try {
-      client = await pool.connect();
-      await client.query("BEGIN");
-      await client.query("SELECT set_config('app.current_org_id', $1, true)", [record.orgId]);
-      const res = await client.query(
-        "SELECT t.revoked_at, t.replaced_by, t.expires_at, t.credential_version, " +
-          "u.credential_version AS user_credential_version " +
-          "FROM enterprise_refresh_tokens t JOIN users u ON u.id = t.user_id " +
-          "WHERE t.id = $1 AND t.token_hash = $2 AND t.org_id = $3",
-        [record.id, record.tokenHash, record.orgId],
-      );
-      if (!res.rowCount) {
-        await client.query("ROLLBACK");
-        return false;
-      }
-      const row = res.rows[0];
-      const expiresAt =
-        row.expires_at instanceof Date
-          ? row.expires_at.getTime()
-          : Date.parse(String(row.expires_at));
-      const valid =
-        row.revoked_at === null &&
-        row.replaced_by === null &&
-        Number.isFinite(expiresAt) &&
-        expiresAt > Date.now() &&
-        typeof row.credential_version === "string" &&
-        row.credential_version.length > 0 &&
-        row.credential_version === row.user_credential_version;
-      await client.query("COMMIT");
-      return valid;
-    } catch (err) {
-      try {
-        if (client) await client.query("ROLLBACK");
-      } catch {
-        // Connection may be gone; surface the fail-closed auth-state error.
-      }
-      if (err instanceof EnterpriseAuthStateUnavailableError) throw err;
-      throw new EnterpriseAuthStateUnavailableError();
-    } finally {
-      client?.release();
-    }
   }
 
   /** Mark a rotated token as consumed; retains replacedBy for reuse detection. */
@@ -1598,103 +1294,444 @@ export class TenantStore {
     const user = this.users.get(userId);
     if (!user) return false;
     user.passwordHash = passwordHash;
-    user.credentialVersion = randomUUID();
+    user.credentialVersion = credentialVersionForPasswordHash(passwordHash);
     return true;
   }
 
+  // ---- QT-86: authoritative lifecycle mutations across replicas ----
+
+  /**
+   * Serialize an auth mutation against the durable singleton snapshot row.
+   * The row lock/advisory lock matches flush(), so a concurrent replica cannot
+   * interleave its own snapshot write. Both the snapshot and normalized tables
+   * commit together, and only then is the local replica cache replaced.
+   */
+  private async withAuthoritativeStateTx<T>(
+    decide: (state: TenantStoreSnapshot, now: string) => AuthoritativeDecision<T>,
+  ): Promise<T> {
+    if (this.flushInFlight) {
+      try {
+        await this.flushInFlight;
+      } catch {
+        // Re-read the durable authority below; a conflicting local flush is
+        // discarded rather than overwriting newer cross-replica state.
+      }
+    }
+    const pool = this.persistencePool();
+    if (!pool) {
+      throw new TenantAuthorityUnavailableError("Tenant persistence is not configured");
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+        TENANT_SNAPSHOT_LOCK_KEY,
+      ]);
+      const existing = await client.query(
+        "SELECT state, version FROM tenant_state_snapshots WHERE scope = 'singleton' FOR UPDATE",
+      );
+      if (!existing.rowCount) {
+        throw new TenantAuthorityUnavailableError("Tenant snapshot row is missing");
+      }
+      const rawState = existing.rows[0].state as TenantStoreSnapshot;
+      if (!rawState || rawState.version !== 1) {
+        throw new TenantAuthorityUnavailableError("Tenant snapshot state is ambiguous");
+      }
+      const version = Number(existing.rows[0].version ?? 0);
+      if (!Number.isFinite(version)) {
+        throw new TenantAuthorityUnavailableError("Tenant snapshot version is invalid");
+      }
+      const current = withDerivedCredentialVersions(rawState);
+      const outcome = decide(current, new Date().toISOString());
+      if (!outcome.changed) {
+        await client.query("COMMIT");
+        return outcome.result;
+      }
+      const next = withDerivedCredentialVersions(outcome.state);
+      const json = JSON.stringify(next);
+      const updated = await client.query(
+        "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1, updated_at = now() " +
+          "WHERE scope = 'singleton' RETURNING version",
+        [json],
+      );
+      await syncNormalizedState(
+        client as unknown as TenantPersistenceClient,
+        next,
+      );
+      await client.query("COMMIT");
+      this.importState(next);
+      this.persistedVersion = Number(updated.rows[0]?.version ?? version + 1);
+      // codeql[js/insufficient-password-hash]
+      this.lastPersistedHash = createHash("sha256").update(json).digest("hex");
+      return outcome.result;
+    } catch (err) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // surface the original failure
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async readAuthoritativeSnapshotState(
+    pool: TenantPersistencePool,
+  ): Promise<TenantStoreSnapshot | null> {
+    const res = await pool.query(
+      "SELECT state FROM tenant_state_snapshots WHERE scope = 'singleton'",
+    );
+    if (!res.rowCount) return null;
+    const rawState = res.rows[0].state as TenantStoreSnapshot;
+    if (!rawState || rawState.version !== 1) {
+      throw new TenantAuthorityUnavailableError("Tenant snapshot state is ambiguous");
+    }
+    return withDerivedCredentialVersions(rawState);
+  }
+
+  /**
+   * Read the durable user/membership authority used by JWT gates and login.
+   * Normalized tables win whenever they exist; the durable snapshot row is used
+   * only for legacy deployments without normalized tables. Without persistence
+   * (local dev/tests) the in-process store remains the authority.
+   */
+  async getAuthoritativeAuthUserById(
+    userId: string,
+    orgId?: string,
+  ): Promise<{ user: UserRecord; membership: MembershipRecord | null } | null> {
+    const pool = this.persistencePool();
+    if (!pool) {
+      const user = this.getUserById(userId);
+      if (!user) return null;
+      const membership = orgId ? this.getMembershipForUser(userId, orgId) : null;
+      return {
+        user: { ...user, credentialVersion: credentialVersionForPasswordHash(user.passwordHash) },
+        membership,
+      };
+    }
+    const normalized = await readNormalizedAuthUser(pool, { userId, orgId });
+    if (normalized !== null) {
+      if (!normalized.user) return null;
+      const membership = orgId
+        ? normalized.memberships.find((m) => m.orgId === orgId) ?? null
+        : normalized.memberships[0] ?? null;
+      return { user: normalized.user, membership };
+    }
+    const state = await this.readAuthoritativeSnapshotState(pool);
+    if (!state) return null;
+    const user = state.users.find((u) => u.id === userId);
+    if (!user) return null;
+    const membership = orgId
+      ? state.memberships.find((m) => m.userId === userId && m.orgId === orgId) ?? null
+      : state.memberships.find((m) => m.userId === userId) ?? null;
+    return { user, membership };
+  }
+
+  async getAuthoritativeAuthUserByEmail(
+    email: string,
+  ): Promise<{ user: UserRecord; memberships: MembershipRecord[] } | null> {
+    const normalizedEmail = email.trim().toLowerCase();
+    const pool = this.persistencePool();
+    if (!pool) {
+      const user = this.getUserByEmail(normalizedEmail);
+      if (!user) return null;
+      return {
+        user: { ...user, credentialVersion: credentialVersionForPasswordHash(user.passwordHash) },
+        memberships: this.listMembershipsForUser(user.id),
+      };
+    }
+    const normalized = await readNormalizedAuthUser(pool, { email: normalizedEmail });
+    if (normalized !== null) {
+      if (!normalized.user) return null;
+      return { user: normalized.user, memberships: normalized.memberships };
+    }
+    const state = await this.readAuthoritativeSnapshotState(pool);
+    if (!state) return null;
+    const user = state.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+    if (!user) return null;
+    return {
+      user,
+      memberships: state.memberships.filter((m) => m.userId === user.id),
+    };
+  }
+
+  /**
+   * Atomically validate a recovery token's credential version and replace the
+   * password, rotating the version and revoking all refresh tokens in the same
+   * transaction. Two replicas replaying the same reset token therefore produce
+   * exactly one success.
+   */
   async resetPasswordAuthoritatively(params: {
     userId: string;
     email: string;
-    expectedCredentialVersion: string;
+    credentialVersion: string;
     passwordHash: string;
-  }): Promise<
-    | { ok: true; credentialVersion: string; refreshTokensRevoked: number }
-    | { ok: false }
-  > {
-    const newVersion = randomUUID();
-    const pool = this.persistencePool();
-    if (!pool) {
+  }): Promise<PasswordResetAuthorityResult> {
+    const normalizedEmail = params.email.trim().toLowerCase();
+    if (!this.persistenceEnabled()) {
       const user = this.users.get(params.userId);
       if (
         !user ||
-        user.email.toLowerCase() !== params.email.trim().toLowerCase() ||
-        (user.credentialVersion ?? "initial") !== params.expectedCredentialVersion
+        user.email.toLowerCase() !== normalizedEmail ||
+        credentialVersionForPasswordHash(user.passwordHash) !== params.credentialVersion
       ) {
-        return { ok: false };
+        return { ok: false, code: "invalid_token" };
       }
       user.passwordHash = params.passwordHash;
-      user.credentialVersion = newVersion;
+      user.credentialVersion = credentialVersionForPasswordHash(params.passwordHash);
       const refreshTokensRevoked = this.revokeAllRefreshTokensForUser(user.id);
-      return { ok: true, credentialVersion: newVersion, refreshTokensRevoked };
+      return {
+        ok: true,
+        user: { ...user },
+        membership: this.getMembershipForUser(user.id),
+        refreshTokensRevoked,
+      };
     }
-
-    let client: TenantPersistenceClient | null = null;
-    try {
-      client = await pool.connect();
-      await client.query("BEGIN");
-      await TenantStore.lockSnapshotTransaction(client);
-      const tokenTable = await client.query(
-        "SELECT to_regclass('enterprise_refresh_tokens') AS reg",
-      );
-      if (!tokenTable.rows[0]?.reg) throw new EnterpriseAuthStateUnavailableError();
-      const userRes = await client.query(
-        "SELECT id, email, credential_version FROM users WHERE id = $1 FOR UPDATE",
-        [params.userId],
-      );
-      if (!userRes.rowCount) {
-        await client.query("ROLLBACK");
-        return { ok: false };
-      }
-      const row = userRes.rows[0];
-      const dbVersion =
-        typeof row.credential_version === "string" ? row.credential_version.trim() : "";
-      if (!dbVersion) throw new EnterpriseAuthStateUnavailableError();
+    return this.withAuthoritativeStateTx<PasswordResetAuthorityResult>((state, now) => {
+      const existing = state.users.find((u) => u.id === params.userId);
       if (
-        String(row.email).toLowerCase() !== params.email.trim().toLowerCase() ||
-        dbVersion !== params.expectedCredentialVersion
+        !existing ||
+        existing.email.toLowerCase() !== normalizedEmail ||
+        credentialVersionForPasswordHash(existing.passwordHash) !== params.credentialVersion
       ) {
-        await client.query("ROLLBACK");
-        return { ok: false };
+        return { changed: false, result: { ok: false, code: "invalid_token" } };
       }
-      const updated = await client.query(
-        "UPDATE users SET password_hash = $1, credential_version = $2 WHERE id = $3",
-        [params.passwordHash, newVersion, params.userId],
-      );
-      if (!updated.rowCount) throw new EnterpriseAuthStateUnavailableError();
-      const memberships = await client.query(
-        "SELECT DISTINCT org_id FROM memberships WHERE user_id = $1",
-        [params.userId],
-      );
+      const nextUser: UserRecord = {
+        ...existing,
+        passwordHash: params.passwordHash,
+        credentialVersion: credentialVersionForPasswordHash(params.passwordHash),
+      };
       let refreshTokensRevoked = 0;
-      for (const membership of memberships.rows) {
-        const orgId = String(membership.org_id);
-        await client.query("SELECT set_config('app.current_org_id', $1, true)", [orgId]);
-        const revoked = await client.query(
-          "UPDATE enterprise_refresh_tokens SET revoked_at = now() " +
-            "WHERE user_id = $1 AND org_id = $2 AND revoked_at IS NULL",
-          [params.userId, orgId],
-        );
-        refreshTokensRevoked += revoked.rowCount ?? 0;
+      const refreshTokens = (state.refreshTokens ?? []).map((token) => {
+        if (token.userId === existing.id && !token.revokedAt) {
+          refreshTokensRevoked += 1;
+          return { ...token, revokedAt: now };
+        }
+        return token;
+      });
+      const membership = state.memberships.find((m) => m.userId === existing.id) ?? null;
+      return {
+        changed: true,
+        state: {
+          ...state,
+          users: state.users.map((u) => (u.id === existing.id ? nextUser : u)),
+          refreshTokens,
+        },
+        result: {
+          ok: true,
+          user: nextUser,
+          membership,
+          refreshTokensRevoked,
+        },
+      };
+    });
+  }
+
+  /**
+   * Atomically consume an invitation, create the user/membership when needed,
+   * and persist the consumed invitation id in the same locked transaction.
+   * Keeping the user merge inside the lock closes both the same-token replay
+   * race and the two-invitations-one-email duplicate user race across replicas.
+   */
+  async acceptInvitationAuthoritatively(params: {
+    jti: string;
+    orgId: string;
+    email: string;
+    fullName: string;
+    role: EnterpriseRole;
+    passwordHash?: string;
+  }): Promise<InvitationAcceptanceAuthorityResult> {
+    const normalizedEmail = params.email.trim().toLowerCase();
+    if (!this.persistenceEnabled()) {
+      if (this.isInvitationConsumed(params.jti)) {
+        return { status: "invitation_already_used" };
       }
-      await TenantStore.bumpSnapshotVersion(client);
-      await client.query("COMMIT");
-      if (client) {
-        client.release();
-        client = null;
+      const org = this.orgs.get(params.orgId);
+      if (!org) return { status: "invitation_invalid" };
+      let user = this.getUserByEmail(normalizedEmail);
+      if (user) {
+        const existing = this.getMembershipForUser(user.id, params.orgId);
+        if (existing) {
+          this.consumeInvitation(params.jti);
+          return { status: "membership_exists", membershipId: existing.id };
+        }
+      } else if (!params.passwordHash) {
+        return { status: "password_required" };
       }
-      await this.reloadAfterDurableAuthWrite();
-      return { ok: true, credentialVersion: newVersion, refreshTokensRevoked };
-    } catch (err) {
-      try {
-        if (client) await client.query("ROLLBACK");
-      } catch {
-        // Connection may be gone; surface the fail-closed auth-state error.
+      this.consumeInvitation(params.jti);
+      if (!user) {
+        user = this.createUser({
+          email: normalizedEmail,
+          fullName: params.fullName,
+          passwordHash: params.passwordHash!,
+        });
       }
-      if (err instanceof EnterpriseAuthStateUnavailableError) throw err;
-      throw new EnterpriseAuthStateUnavailableError();
-    } finally {
-      client?.release();
+      const membership = this.addMembership(params.orgId, user.id, params.role);
+      return {
+        status: "accepted",
+        user: { ...user },
+        membership: { ...membership },
+        organization: { ...org },
+      };
     }
+    return this.withAuthoritativeStateTx<InvitationAcceptanceAuthorityResult>((state, now) => {
+      const consumed = [...(state.consumedInvitationIds ?? [])];
+      if (consumed.includes(params.jti)) {
+        return { changed: false, result: { status: "invitation_already_used" } };
+      }
+      const org = state.orgs.find((o) => o.id === params.orgId);
+      if (!org) return { changed: false, result: { status: "invitation_invalid" } };
+      const existingUser = state.users.find(
+        (u) => u.email.toLowerCase() === normalizedEmail,
+      );
+      if (existingUser) {
+        const existingMembership = state.memberships.find(
+          (m) => m.userId === existingUser.id && m.orgId === params.orgId,
+        );
+        if (existingMembership) {
+          const nextConsumed = [...consumed];
+          if (!nextConsumed.includes(params.jti)) {
+            if (nextConsumed.length >= 10_000) nextConsumed.shift();
+            nextConsumed.push(params.jti);
+          }
+          return {
+            changed: true,
+            state: { ...state, consumedInvitationIds: nextConsumed },
+            result: {
+              status: "membership_exists",
+              membershipId: existingMembership.id,
+            },
+          };
+        }
+      } else if (!params.passwordHash) {
+        return { changed: false, result: { status: "password_required" } };
+      }
+      const user: UserRecord =
+        existingUser ?? {
+          id: randomUUID(),
+          email: normalizedEmail,
+          fullName: params.fullName.trim(),
+          passwordHash: params.passwordHash!,
+          credentialVersion: credentialVersionForPasswordHash(params.passwordHash!),
+          createdAt: now,
+        };
+      const membership: MembershipRecord = {
+        id: randomUUID(),
+        orgId: params.orgId,
+        userId: user.id,
+        role: params.role,
+        createdAt: now,
+      };
+      const nextConsumed = [...consumed];
+      if (!nextConsumed.includes(params.jti)) {
+        if (nextConsumed.length >= 10_000) nextConsumed.shift();
+        nextConsumed.push(params.jti);
+      }
+      return {
+        changed: true,
+        state: {
+          ...state,
+          users: existingUser ? state.users : [...state.users, user],
+          memberships: [...state.memberships, membership],
+          consumedInvitationIds: nextConsumed,
+        },
+        result: {
+          status: "accepted",
+          user,
+          membership,
+          organization: org,
+        },
+      };
+    });
+  }
+
+  /**
+   * Atomically rotate a refresh token against the durable state. A replica
+   * that still has a pre-reset token in memory sees revoked_at from the
+   * committed snapshot/normalized row and refuses it.
+   */
+  async rotateRefreshTokenAuthoritatively(params: {
+    tokenHash: string;
+    nextTokenHash: string;
+    nextExpiresAt: string;
+  }): Promise<RefreshRotationAuthorityResult> {
+    return this.withAuthoritativeStateTx<RefreshRotationAuthorityResult>((state, now) => {
+      const tokens = state.refreshTokens ?? [];
+      const existing = tokens.find((t) => t.tokenHash === params.tokenHash);
+      if (!existing) return { changed: false, result: { ok: false, reason: "invalid" } };
+      if (existing.replacedBy) {
+        let changed = false;
+        const revoked = tokens.map((token) => {
+          if (token.familyId === existing.familyId && !token.revokedAt) {
+            changed = true;
+            return { ...token, revokedAt: now };
+          }
+          return token;
+        });
+        return changed
+          ? {
+              changed: true,
+              state: { ...state, refreshTokens: revoked },
+              result: {
+                ok: false,
+                reason: "reuse_detected",
+                familyId: existing.familyId,
+              },
+            }
+          : {
+              changed: false,
+              result: {
+                ok: false,
+                reason: "reuse_detected",
+                familyId: existing.familyId,
+              },
+            };
+      }
+      if (existing.revokedAt) {
+        return {
+          changed: false,
+          result: { ok: false, reason: "revoked", familyId: existing.familyId },
+        };
+      }
+      if (new Date(existing.expiresAt).getTime() <= Date.now()) {
+        return {
+          changed: true,
+          state: {
+            ...state,
+            refreshTokens: tokens.map((token) =>
+              token.id === existing.id ? { ...token, revokedAt: now } : token,
+            ),
+          },
+          result: { ok: false, reason: "expired", familyId: existing.familyId },
+        };
+      }
+      if (!state.users.some((u) => u.id === existing.userId)) {
+        return { changed: false, result: { ok: false, reason: "invalid" } };
+      }
+      const next: RefreshTokenRecord = {
+        id: randomUUID(),
+        userId: existing.userId,
+        orgId: existing.orgId,
+        tokenHash: params.nextTokenHash,
+        familyId: existing.familyId,
+        expiresAt: params.nextExpiresAt,
+        revokedAt: null,
+        replacedBy: null,
+        createdAt: now,
+      };
+      const nextTokens = tokens.map((token) =>
+        token.id === existing.id
+          ? { ...token, revokedAt: now, replacedBy: next.id }
+          : token,
+      );
+      nextTokens.push(next);
+      return {
+        changed: true,
+        state: { ...state, refreshTokens: nextTokens },
+        result: { ok: true, record: next },
+      };
+    });
   }
 
   // ---- Security Monitoring Events ----

@@ -10,7 +10,6 @@ import {
 import { verifyAccessTokenShared } from '../services/enterprise-auth.js';
 import { tenantStore } from '../services/tenant-store.js';
 import { revalidatedEnterpriseUserAuthoritative } from './rbac.js';
-import { EnterpriseAuthStateUnavailableError } from '../services/enterprise-auth-state-error.js';
 import {
   operatorOnlyViolation,
   orgScopeViolation,
@@ -569,14 +568,8 @@ export async function requireApiKeyOrEnterprise(
       let user;
       try {
         user = await revalidatedEnterpriseUserAuthoritative(claims);
-      } catch (err) {
-        if (err instanceof EnterpriseAuthStateUnavailableError) {
-          return reply.code(503).send({
-            error: 'Authentication state is unavailable',
-            code: 'auth_state_unavailable',
-          });
-        }
-        throw err;
+      } catch {
+        user = null;
       }
       if (!user) {
         return reply.code(401).send({

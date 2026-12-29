@@ -5,7 +5,6 @@ import {
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
 import { tenantStore, type TenantStore } from "../services/tenant-store.js";
-import { EnterpriseAuthStateUnavailableError } from "../services/enterprise-auth-state-error.js";
 
 /**
  * Stage 5 — Role-Based Access Control (RBAC) & Tenant Isolation Middleware.
@@ -110,26 +109,28 @@ export function revalidatedEnterpriseUser(
   if (!membership) return null;
   const user = tenantStore.getUserById(claims.sub);
   if (!user) return null;
-  if (user.credentialVersion && claims.cv !== user.credentialVersion) return null;
+  if (!user.credentialVersion || claims.cv !== user.credentialVersion) return null;
   return { ...claims, role: membership.role };
 }
 
 /**
- * QT-86 review: on PostgreSQL-backed replicas the credential version is read
- * from the normalized users table, so a password reset on another replica
- * invalidates access tokens immediately. Missing/!readable auth state fails
- * closed through the typed error and never falls back to snapshot state.
+ * QT-86: every JWT gate revalidates the credential version and membership
+ * against the durable authority (normalized tables, or the durable snapshot
+ * as legacy fallback) when persistence is configured. A stale replica must not
+ * accept a token invalidated by another replica's password reset.
  */
 export async function revalidatedEnterpriseUserAuthoritative(
   claims: AccessTokenClaims,
   store: TenantStore = tenantStore,
 ): Promise<AccessTokenClaims | null> {
-  const membership = store.getMembershipForUser(claims.sub, claims.orgId);
-  if (!membership) return null;
-  const user = store.getUserById(claims.sub);
-  if (!user) return null;
-  if (!(await store.isCredentialVersionCurrent(claims.sub, claims.cv))) return null;
-  return { ...claims, role: membership.role };
+  const authenticated = await store.getAuthoritativeAuthUserById(
+    claims.sub,
+    claims.orgId,
+  );
+  if (!authenticated || !authenticated.membership) return null;
+  const credentialVersion = authenticated.user.credentialVersion;
+  if (!credentialVersion || !claims.cv || claims.cv !== credentialVersion) return null;
+  return { ...claims, role: authenticated.membership.role };
 }
 
 /** Verify Bearer JWT and populate `request.enterpriseUser`. */
@@ -146,17 +147,12 @@ export async function requireEnterpriseAuth(
   if (!claims) {
     return reply.code(401).send({ error: "Invalid or expired access token" });
   }
-  let user: AccessTokenClaims | null;
+  let user: AccessTokenClaims | null = null;
   try {
     user = await revalidatedEnterpriseUserAuthoritative(claims);
-  } catch (err) {
-    if (err instanceof EnterpriseAuthStateUnavailableError) {
-      return reply.code(503).send({
-        error: "Authentication state is unavailable",
-        code: "auth_state_unavailable",
-      });
-    }
-    throw err;
+  } catch {
+    // Durable authority could not be verified — fail closed.
+    user = null;
   }
   if (!user) {
     return reply.code(401).send({

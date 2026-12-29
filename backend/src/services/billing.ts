@@ -373,11 +373,7 @@ export function onboardEnterpriseCustomer(params: {
     role: "owner",
     credentialVersion: user.credentialVersion,
   });
-  const refresh = issueRefreshToken({
-    userId: user.id,
-    orgId: org.id,
-    credentialVersion: user.credentialVersion,
-  });
+  const refresh = issueRefreshToken({ userId: user.id, orgId: org.id });
 
   return {
     organization: org,
