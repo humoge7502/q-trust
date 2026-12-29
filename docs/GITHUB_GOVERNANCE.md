@@ -195,8 +195,31 @@ The following GitHub-native protections are configured on this repository:
 
 - Secret scanning: enabled.
 - Secret scanning push protection: enabled.
-- Dependabot security updates: disabled (automated security fixes off).
-- Dependabot version updates: disabled (no `.github/dependabot.yml`).
+- Dependabot security updates: enabled (automated security fixes on). They run
+  on a separate Dependabot pipeline: this configuration's
+  `open-pull-requests-limit`, weekly schedule, 7-day cooldown, and
+  `applies-to: version-updates` groups do not cap or delay them, and GitHub
+  applies its own fixed open-PR limit to security updates.
+- Dependabot version updates: enabled via `.github/dependabot.yml`; one entry
+  per ecosystem (GitHub Actions, npm, pip, Docker, Docker Compose) lists every
+  first-party directory in `directories` (or `directory` for the single Docker
+  Compose root), collapses same-ecosystem locations into one update job, and
+  groups minor/patch updates by dependency name across directories
+  (`group-by: dependency-name`), with majors left individual. Each entry is
+  capped at `open-pull-requests-limit: 1` with a 7-day cooldown, so at most 5
+  version-update PRs are open repo-wide; weekly schedules are staggered
+  Monday-Thursday (Docker and Docker Compose share Thursday at distinct times).
+  `tests/test_dependabot_coverage.py` fails if a first-party manifest loses
+  coverage or these limits, grouping, stagger, cooldown, and version-update-only
+  group rules drift. Covered directories: npm (`backend`, `frontend`, `docs-v2`,
+  `deploy/demo-estate`), pip (`deploy/demo-estate`, `inspector`, `planner`,
+  `planner-service`, `scanner-service`, `sdk`, `services/ml-inference`), Docker
+  (`backend`, `frontend`, `planner`, `services/ml-inference`), Docker Compose
+  (`/`), and GitHub Actions (`/` for the root action and workflows, plus
+  `/.github`, `/.github/actions/qtrust-scan` and `/cbom-action` for the nested
+  composite actions). Foundry (`contracts/foundry.lock`) is not a Dependabot
+  ecosystem, `benchmarks/external/**` is vendored benchmark fixture data, and
+  `brag-output/**/package.json` declares no dependencies.
 - Private vulnerability reporting: enabled; see
   [`SECURITY.md`](https://github.com/humoge7502/q-trust/blob/main/SECURITY.md).
 - Workflow token default: read-only (`default_workflow_permissions: read`).
@@ -204,8 +227,8 @@ The following GitHub-native protections are configured on this repository:
   triggered by a first-time contributor require maintainer approval before
   they run. Separately, `can_approve_pull_request_reviews` is false, so the
   workflow token cannot approve pull requests.
-- GitHub Actions are SHA-pinned in workflows; the trailing version comments
-  are updated manually (Dependabot is disabled).
+- GitHub Actions are SHA-pinned in workflows; trailing version comments
+  document the pinned release and are updated with the action refs.
 - Pull-request dependency review runs in `.github/workflows/dependency-review.yml`.
 
 - Actions SHA-pinning policy: **enforced** (`sha_pinning_required=true`,
