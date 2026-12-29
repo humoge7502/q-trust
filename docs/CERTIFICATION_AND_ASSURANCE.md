@@ -102,6 +102,8 @@ Verification is **fail-closed** and reports each check separately:
   "reasons": [],
   "caveats": [],
   "expired": false,
+  "issuer_trusted": true,
+  "trust_scope": "platform",
   "checked": {"structure": true, "digest": true, "merkle": true,
               "signature": true, "validity": true},
   "chain_anchor": "skipped"
@@ -116,10 +118,15 @@ Checks performed:
 4. **Signature** — resolve the issuer DID and verify Ed25519 over the canonical
    payload; `verificationMethod` must be bound to the issuer DID.
 5. **Validity** — `valid_from`/`valid_until`, with an explicit `expired` flag.
-6. **Pinned issuer** (optional) — when `trust_anchor_did` is supplied, a bundle
-   whose `issuer` differs fails the signature check even if the proof is
-   cryptographically valid. This is the check that makes a bundle admissible
-   against a known platform identity; without it, any self-signed bundle passes.
+6. **Issuer trust** - by default the signature must come from the platform's
+   current or non-compromised historical issuer DID. Callers may pin a specific
+   `trust_anchor_did`/`trust_anchor_dids`. The response reports `issuer_trusted`,
+   `trust_scope` (`platform`, `pinned`, or `signature_only`), and
+   `checked.signature` separately. `allow_any_issuer: true` opts into a
+   signature-only report for an arbitrary issuer: it never establishes platform
+   trust, and an untrusted issuer still returns `issuer_trusted: false`,
+   `trust_scope: "signature_only"`, `valid: false`, and `lifecycle_state:
+   "INVALID"`.
 7. **Chain re-anchor** (opt-in, `check_chain: true`) — refetch the anchored
    block and compare `block_hash`; unavailable RPC yields `chain_anchor:
    "unavailable"` rather than a false pass.
@@ -131,6 +138,12 @@ issuing, because a signed assurance claim is a platform-identity statement.
 Add `"trust_anchor_did": "did:key:z6Mk…"` beside `check_chain` in the request to
 pin the issuer. A bundle from a different key then fails even though its
 signature verifies.
+
+Default verification trusts the deployment's platform issuer and its
+non-compromised key history. Use `allow_any_issuer: true` only when the caller
+wants cryptographic signature verification of an arbitrary issuer without a
+platform trust claim; the result remains untrusted and invalid as a platform
+certification.
 
 ### 1.5 Offline verification
 
@@ -214,9 +227,11 @@ Not guaranteed:
 - **Revocation of the issuer key.** Verification accepts an optional pinned
   trust anchor: `trust_anchor_did` in the Python SDK and in
   `POST /v1/certify/verify`, and the "Pinned issuer DID" field on `/certify`.
-  Without a pin, a bundle signed by any self-consistent key is internally valid;
-  pin the issuer before using a bundle for an admission decision. Operational
-  key rotation and compromise handling are procedure, not crypto: see
+  Without a pin, only the deployment's current or non-compromised historical
+  issuer DIDs are trusted; untrusted issuers return `issuer_trusted: false`
+  (and `allow_any_issuer: true` reports `trust_scope: "signature_only"` without
+  making them trusted). Operational key rotation and compromise handling are
+  procedure, not crypto: see
   [Issuer Key Rotation](runbook/issuer-key-rotation.md).
 
 ### 1.8 Discovering the issuer identity to pin

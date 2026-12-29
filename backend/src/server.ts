@@ -203,6 +203,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   // is not a user-facing route handler.
   // codeql[js/missing-rate-limiting]
   server.addHook("onSend", async (request, reply, payload) => {
+    // QT-77: liveness must not wait on tenant persistence. /health is the
+    // container probe and must answer even when Postgres is slow or down.
+    if (request.url.split("?")[0] === "/health") return payload;
     try {
       await tenantStore.flush();
     } catch (err) {
