@@ -198,6 +198,83 @@ describe.skipIf(!PG_TEST_URL)(
       ]);
     });
 
+    it("reconciles divergent replica intent snapshots to the canonical checkout row while preserving unrelated writes", async () => {
+      const org = await seedOrg("QT99 Divergent Snapshot Org");
+      const replicaA = new TenantStore({ pool: dbPool });
+      const replicaB = new TenantStore({ pool: dbPool });
+      expect(await replicaA.hydrateFromPostgres()).toBe(true);
+      expect(await replicaB.hydrateFromPostgres()).toBe(true);
+
+      await replicaA.claimBillingCheckoutIntent(
+        makeIntent(org.id, "cs_pg_divergent_old"),
+        REUSE_AFTER,
+      );
+      const replacement = await replicaB.claimBillingCheckoutIntent(
+        makeIntent(org.id, "cs_pg_divergent_new", {
+          targetPlan: "enterprise",
+          billingCycle: "annual",
+          amountUsd: 2990,
+        }),
+        REUSE_AFTER,
+      );
+      expect(replacement.checkoutSessionId).toBe("cs_pg_divergent_new");
+      replicaA.createProject({
+        orgId: org.id,
+        name: "Divergent replica A project",
+        createdBy: "test",
+      });
+      replicaB.createProject({
+        orgId: org.id,
+        name: "Divergent replica B project",
+        createdBy: "test",
+      });
+
+      await replicaB.flush();
+      await expect(replicaA.flush()).rejects.toBeInstanceOf(TenantPersistenceConflictError);
+      expect(replicaA.getBillingCheckoutIntent(org.id)?.checkoutSessionId).toBe(
+        "cs_pg_divergent_old",
+      );
+
+      await replicaA.recoverFromPersistenceConflict();
+      expect(replicaA.getBillingCheckoutIntent(org.id)).toMatchObject({
+        checkoutSessionId: "cs_pg_divergent_new",
+        targetPlan: "enterprise",
+        billingCycle: "annual",
+      });
+      expect(
+        replicaA
+          .listProjects(org.id)
+          .map((project) => project.name)
+          .sort(),
+      ).toEqual(["Divergent replica A project", "Divergent replica B project"]);
+      await replicaA.flush();
+
+      const canonical = await pool.query(
+        "SELECT checkout_session_id, target_plan, billing_cycle " +
+          "FROM billing_checkout_intents WHERE org_id = $1",
+        [org.id],
+      );
+      expect(canonical.rows[0]).toEqual({
+        checkout_session_id: "cs_pg_divergent_new",
+        target_plan: "enterprise",
+        billing_cycle: "annual",
+      });
+      const snapshot = await pool.query(
+        "SELECT state->'billingCheckoutIntentsByOrg'->$1->>'checkoutSessionId' AS cs " +
+          "FROM tenant_state_snapshots WHERE scope = 'singleton'",
+        [org.id],
+      );
+      expect(snapshot.rows[0]?.cs).toBe("cs_pg_divergent_new");
+      const projects = await pool.query(
+        "SELECT name FROM projects WHERE org_id = $1 ORDER BY name",
+        [org.id],
+      );
+      expect(projects.rows.map((row) => String(row.name))).toEqual([
+        "Divergent replica A project",
+        "Divergent replica B project",
+      ]);
+    });
+
     it("commits checkout completion atomically with a pending QT-100 inbox row and rolls it back on failure", async () => {
       const org = await seedOrg("QT99 Pending Inbox Org");
       const store = new TenantStore({ pool: dbPool });

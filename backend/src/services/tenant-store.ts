@@ -306,6 +306,41 @@ async function deleteBillingCheckoutIntentOnClient(
   return (res.rowCount ?? 0) > 0;
 }
 
+async function loadCanonicalBillingCheckoutIntents(
+  pool: TenantPersistencePool,
+  orgIds: string[],
+): Promise<Record<string, BillingCheckoutIntentRecord>> {
+  const intents: Record<string, BillingCheckoutIntentRecord> = {};
+  if (orgIds.length === 0) return intents;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (const orgId of orgIds) {
+      await client.query("SELECT set_config('app.current_org_id', $1, true)", [orgId]);
+      const res = await client.query(
+        "SELECT org_id, checkout_session_id, target_plan, billing_cycle, amount_usd, provider, " +
+          "provider_session_id, checkout_url, created_at, updated_at " +
+          "FROM billing_checkout_intents WHERE org_id = $1",
+        [orgId],
+      );
+      if (res.rowCount && res.rows[0]) {
+        intents[orgId] = billingCheckoutIntentFromRow(res.rows[0]);
+      }
+    }
+    await client.query("COMMIT");
+    return intents;
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // preserve the original persistence error
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /**
  * QT-100: a billing webhook event id was already committed by another writer.
  * Raised inside the persistence transaction so the in-memory subscription
@@ -1624,7 +1659,38 @@ export class TenantStore {
     const remoteVersion = Number(result.rows[0].version ?? 0);
     const pending = new Map(this.pendingBillingWebhookEvents);
     const processed = new Map(this.processedBillingWebhookEvents);
-    const merged = mergeTenantSnapshots(base, this.exportState(), remote);
+    const checkoutTable = await persistence.query(
+      "SELECT to_regclass($1) AS reg",
+      ["public.billing_checkout_intents"],
+    );
+    const hasCanonicalCheckoutIntents = Boolean(
+      checkoutTable.rowCount && checkoutTable.rows[0]?.reg,
+    );
+    // QT-99: snapshot copies of checkout intents are legacy only. When the
+    // canonical table exists, keep it authoritative during recovery instead of
+    // letting stale snapshot copies block unrelated tenant-write recovery.
+    const withoutSnapshotIntents = (snapshot: TenantStoreSnapshot): TenantStoreSnapshot => {
+      if (!hasCanonicalCheckoutIntents) return snapshot;
+      const copy = { ...snapshot };
+      delete copy.billingCheckoutIntentsByOrg;
+      return copy;
+    };
+    const merged = mergeTenantSnapshots(
+      withoutSnapshotIntents(base),
+      withoutSnapshotIntents(this.exportState()),
+      withoutSnapshotIntents(remote),
+    );
+    if (hasCanonicalCheckoutIntents) {
+      const canonicalIntents = await loadCanonicalBillingCheckoutIntents(
+        persistence,
+        merged.orgs.map((org) => org.id),
+      );
+      if (Object.keys(canonicalIntents).length > 0) {
+        merged.billingCheckoutIntentsByOrg = canonicalIntents;
+      } else {
+        delete merged.billingCheckoutIntentsByOrg;
+      }
+    }
     this.importState(merged);
     // importState resets in-memory caches. Pending billing work and the
     // processed cache are not part of the snapshot, so preserve them across
