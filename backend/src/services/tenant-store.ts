@@ -785,12 +785,14 @@ export class TenantStore {
     if (!plaintextKey) return null;
     // API keys are 256-bit random secrets, not user passwords; the keyed
     // digest here is the same lookup digest created in createTenantApiKey.
-    // codeql[js/insufficient-password-hash]
     const currentPepper = tenantKeyPepper();
+    // codeql[js/insufficient-password-hash]
     const presented = createHmac("sha256", currentPepper).update(plaintextKey).digest();
-    const legacyPresented = legacyTenantKeyPeppers().map((pepper) =>
-      createHmac("sha256", pepper).update(plaintextKey).digest(),
-    );
+    const legacyPresented = legacyTenantKeyPeppers().map((pepper) => {
+      // Legacy peppers use the same keyed digest for 256-bit random API keys.
+      // codeql[js/insufficient-password-hash]
+      return createHmac("sha256", pepper).update(plaintextKey).digest();
+    });
     let found: TenantApiKeyRecord | null = null;
     let needsRehash = false;
     for (const record of this.apiKeys.values()) {
