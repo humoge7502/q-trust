@@ -222,3 +222,4 @@ Scorecard-only alerts not counted as code defects: 25 `BinaryArtifactsID` findin
   36 `CI_VERIFIED`, 30 `PR_OPEN`, 1 `INVESTIGATING`, 0 `NOT_STARTED`. Rows for #261 and #282 are
   updated above; the PR-inventory table remains a 17:36 snapshot for the other rows. See
   `FINAL_ENGINEERING_REPORT.md` for the 20:37 UTC state and the list of PRs whose heads advanced.
+- Post-snapshot merge: Dependabot PR #407 merged as `3fa0b86`; remaining Dependabot PRs are #408–#410.

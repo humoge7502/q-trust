@@ -157,3 +157,4 @@
   above.
 - Next actions: owner review/merge of the 30 remediation PRs (migration runner #377 first),
   Dependabot #407–#410 review, staging migration + restricted-role rollout, external validation.
+- Post-snapshot merge: Dependabot PR #407 merged as `3fa0b86` (20:4x UTC); #408–#410 remain open. The final report records this post-snapshot note; no technical content changed.

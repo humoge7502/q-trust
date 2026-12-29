@@ -1,6 +1,6 @@
 # Q-Trust — Final Engineering Report
 
-**Snapshot:** 2026-12-29 20:37 UTC
+**Snapshot:** 2026-12-29 20:37 UTC (post-snapshot note: Dependabot PR #407 merged as `3fa0b86`; 3 Dependabot PRs #408–#410 remain)
 **Repository:** https://github.com/humoge7502/q-trust
 **Main at snapshot:** `0fe96650eed2` (`chore(deps): enable Dependabot coverage for first-party manifests (#405)`)
 **Authoritative live tracker:** [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md) (dated snapshot; this report carries the later 20:37 UTC inventory)
@@ -32,7 +32,7 @@
 | Metric | Value |
 |---|---|
 | Open issues | **31** (parent `#227` + **30** QT child findings) |
-| Open pull requests | **34** (**30** remediation PRs + **4** Dependabot PRs `#407–#410`) |
+| Open pull requests | **34** at 20:37 UTC (**30** remediation PRs + **4** Dependabot PRs `#407–#410`); after `#407` merged: **3** Dependabot PRs `#408–#410` remain, plus this docs PR `#412` |
 | Merged pull requests (repository total) | **158** |
 | Closed issues (repository total) | **46** |
 | Tracked-finding disposition (67 rows) | **36 `CI_VERIFIED` · 30 `PR_OPEN` · 1 `INVESTIGATING` · 0 `NOT_STARTED`** |
@@ -44,7 +44,7 @@ in [TEST_EVIDENCE.md](TEST_EVIDENCE.md); it does **not** mean production-deploye
 Merges that landed after the 17:36 UTC tracker snapshot (all reflected in the counts above):
 `#349` (QT-77 `#261`), `#371` (QT-103 `#282`), `#333` (canonical tracker docs), `#394`
 (engineering quality-gate guidance), `#405` (Dependabot coverage), `#406` (Windows Git Bash test
-parity), plus `#390`/`#403` dependency updates. `#333` merged after `#349`/`#371`, which is why the
+parity), `#407` (Dependabot pyopenssl bump, `3fa0b86`), plus `#390`/`#403` dependency updates. `#333` merged after `#349`/`#371`, which is why the
 dated tracker snapshot still lists those two rows as `PR_OPEN`.
 
 ### Major improvements
@@ -113,9 +113,9 @@ blocked by review state and/or sequencing:
 - `REVIEW_REQUIRED` / blocked on owner code-owner approval: `#369` (parent indexer readiness PR).
 - `#373` had pending check contexts at snapshot; `#385` and `#397` had queued/ pending check
   contexts after their latest pushes; all other open remediation PRs reported 0 failing checks.
-- **Dependabot PRs opened after coverage was restored:** `#407` (pip demo-estate), `#408`
-  (GitHub Actions), `#409` (backend npm), `#410` (docker compose minor/patch) — all
-  `REVIEW_REQUIRED`, intentionally not merged by the agents.
+- **Dependabot PRs opened after coverage was restored:** `#407` (pip demo-estate) merged as
+  `3fa0b86`; `#408` (GitHub Actions), `#409` (backend npm), `#410` (docker compose minor/patch) remain
+  open `REVIEW_REQUIRED`, intentionally not merged by the agents.
 
 **Not merged by this session:** all 158 merged PRs were merged by the repository owner/automation
 with owner authority. No PR was closed or force-pushed by this continuation session.
@@ -335,8 +335,8 @@ Only actions that genuinely require the owner:
    `#377` (migration runner) → `#373`/`#321`/`#360`/`#382`/`#371`(merged)/`#385`/`#392`/`#398`/`#369`
    (DB/indexer foundation) → webhook/billing/relayer PRs → docs/tooling. Merge authority is the
    owner's per `AGENTS.md`; the agents did not merge anything.
-2. **Review the 4 Dependabot PRs** `#407–#410` (pip demo-estate, GitHub Actions, backend npm,
-   docker compose) and merge/close as appropriate.
+2. **Review the 3 remaining Dependabot PRs** `#408–#410` (GitHub Actions, backend npm,
+   docker compose) and merge/close as appropriate (`#407` already merged).
 3. **Approve code-owner review** on the PRs (branch protection requires the sole code owner
    `humoge7502`).
 4. **Provide production configuration/secrets** not present in the repository: `QTRUST_PG_URL` app
