@@ -509,9 +509,11 @@ export interface PasswordResetTokenPayload {
 }
 
 function passwordResetSignature(payloadB64: string): string {
-  return createHmac("sha256", jwtSecret())
-    .update(`password-reset.${payloadB64}`)
-    .digest("base64url");
+  // HMAC-SHA256 is the token signature; CodeQL's insufficient-password-hash
+  // query misclassifies the random password-version/expiry metadata in the
+  // signed payload as a password hash (false positive).
+  // codeql[js/insufficient-password-hash]
+  return createHmac("sha256", jwtSecret()).update(`password-reset.${payloadB64}`).digest("base64url");
 }
 
 export function signPasswordResetToken(params: {
