@@ -1,6 +1,6 @@
 
 import type { FastifyInstance } from "fastify";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Redis } from "ioredis";
 import { bindingAddress, orgScopeViolation, requireApiKey, subjectAddress } from "../middleware/auth.js";
 import { isPublicHttpsUrl } from "../services/webhook.js"; // REG-19
@@ -8,6 +8,48 @@ import { encryptSecret, decryptSecret } from "../services/secret-box.js";
 import { setSubscriberResolver } from "../services/webhook.js";
 import { isValidAddress } from "../config.js";
 import { WebhookSubscribeSchema, WebhookUnsubscribeSchema } from "../schemas/index.js";
+
+function safeChallengeEqual(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * QT-83: prove the registered HTTPS endpoint is controlled by the caller.
+ * The capability is sent to the destination and must be echoed in the
+ * response header or JSON body. Redirects are not followed.
+ */
+async function verifyWebhookDestination(url: string): Promise<boolean> {
+  const challenge = randomBytes(24).toString("base64url");
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+      headers: {
+        "content-type": "application/json",
+        "x-qtrust-webhook-challenge": challenge,
+      },
+      body: JSON.stringify({
+        type: "qtrust.webhook.verification",
+        challenge,
+      }),
+    });
+    if (!response.ok) return false;
+    const header = response.headers.get("x-qtrust-webhook-challenge");
+    if (header && safeChallengeEqual(header.trim(), challenge)) return true;
+    const raw = await response.text();
+    if (Buffer.byteLength(raw, "utf8") > 4096) return false;
+    const body = JSON.parse(raw) as { challenge?: unknown };
+    return (
+      typeof body.challenge === "string" &&
+      safeChallengeEqual(body.challenge, challenge)
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Subscriber storage is Redis-backed when a healthy Redis connection exists
@@ -137,8 +179,19 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     }
     // QT-24: unsigned deliveries are not acceptable in production — a
     // receiver cannot authenticate origin without the HMAC secret.
-    if (process.env.NODE_ENV === "production" && (!secret || secret.length < 16)) {
-      return reply.status(400).send({ error: "secret (>= 16 chars) is required in production", code: "secret_required" });
+    if (!secret || secret.length < 16) {
+      return reply.status(400).send({ error: "secret (>= 16 chars) is required", code: "secret_required" });
+    }
+    if (
+      process.env.NODE_ENV === "production" ||
+      process.env.QTRUST_WEBHOOK_REQUIRE_VERIFICATION === "1"
+    ) {
+      if (!(await verifyWebhookDestination(url))) {
+        return reply.status(422).send({
+          error: "Webhook destination ownership verification failed",
+          code: "webhook_destination_unverified",
+        });
+      }
     }
     const eventList = events && events.length ? events : ["*"];
     let stored: string;
