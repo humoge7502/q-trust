@@ -27,24 +27,40 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Run Slither
-        uses: crytic/slither-action@b52cc1cbfee9ca3e8722dd5224299d16c9a6b80f # v0.4.2
-        id: slither
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          target: contracts/
-          # lib/openzeppelin-contracts is third-party audited code (its
-          # timelock arbitrary-send is by design). Remaining src/ detector
-          # hits are Low/Informational classes (timestamp, pragma,
-          # incorrect-equality on explicit zero-checks) — gate on HIGH only.
-          slither-args: --filter-paths "lib/openzeppelin-contracts"
-          fail-on: high
-        continue-on-error: false
+          python-version: '3.12'
+
+      # QT-77: crytic/slither-action@v0.4.2 installs Foundry from an
+      # unpinned foundryup download inside its container at runtime. That
+      # download failed on the QT-77 head before analysis started, failing
+      # the job with no Solidity findings and no diagnostics. Install the
+      # same SHA-pinned Foundry toolchain action used by the contract jobs
+      # and a pinned Slither instead, so setup no longer depends on the
+      # wrapper's runtime download and the gate below stays deterministic.
+      - name: Set up Foundry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+
+      - name: Install Slither
+        run: python -m pip install "slither-analyzer==0.11.6"
+
+      - name: Run Slither
+        # lib/openzeppelin-contracts is third-party audited code (its
+        # timelock arbitrary-send is by design). Remaining src/ detector
+        # hits are Low/Informational classes (timestamp, pragma,
+        # incorrect-equality on explicit zero-checks) — gate on HIGH only.
+        run: |
+          slither contracts/ \
+            --filter-paths "lib/openzeppelin-contracts" \
+            --fail-high \
+            --sarif slither.sarif
 
       - name: Upload Slither SARIF
-        if: always() && steps.slither.outputs.sarif != ''
+        if: always() && hashFiles('slither.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          sarif_file: ${{ steps.slither.outputs.sarif }}
+          sarif_file: slither.sarif
           category: slither
 
   semgrep:
