@@ -14,9 +14,10 @@ import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js
 import { fetchWithRetry } from "./services/upstream.js";
 import { randomUUID } from "node:crypto";
 import {
+  ScanHistoryOperationConflictError,
   appendScanHistory,
-  bindScanOperationId,
   hashScanTarget,
+  resolveScanOperationIdentity,
   scanOperationPrincipal,
 } from "./services/scan-history-store.js";
 import { registerScannerRoutes } from "./routes/scanner.js";
@@ -423,11 +424,12 @@ export async function buildServer(): Promise<FastifyInstance> {
         // converge on one row when they share the Postgres store. Any
         // client-supplied value is overwritten, never trusted.
         headers["x-qtrust-operation-id"] = rawOperationId;
-        const operationId = bindScanOperationId(
+        const operation = resolveScanOperationIdentity(
           scanOperationPrincipal(request.operatorAuth),
           request.method,
           path,
           rawOperationId,
+          request.body,
         );
         const upstream = await fetchWithRetry(`${scannerProxy}${request.url}`, {
           method: request.method,
@@ -470,8 +472,18 @@ export async function buildServer(): Promise<FastifyInstance> {
               type: path.slice("/v1/scan/".length),
               timestamp: new Date().toISOString(),
               count: findings,
-            }, 2_000, { operationId });
+            }, 2_000, {
+              operationId: operation.operationId,
+              operationNamespace: operation.operationNamespace,
+              requestHash: operation.requestHash,
+            });
           } catch (err) {
+            if (err instanceof ScanHistoryOperationConflictError) {
+              return reply.code(409).send({
+                error: err.message,
+                code: "scan_operation_conflict",
+              });
+            }
             server.log.warn({ err, path }, "proxied scan history append failed");
           }
         }

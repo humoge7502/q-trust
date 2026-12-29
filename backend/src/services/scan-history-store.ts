@@ -61,6 +61,40 @@ export interface ScanHistoryEntry {
  */
 export interface ScanHistoryAppendOptions {
   operationId?: string;
+  /**
+   * Canonical request fingerprint (method + path + canonical body hash). It
+   * lets the store reject a reused operation namespace when the request body
+   * differs instead of silently suppressing the second scan's history row.
+   */
+  requestHash?: string;
+  /**
+   * Unique claim for the caller-supplied operation id before it is bound to
+   * the request identity. Kept separate from `operationId` so conflicting
+   * reuse of the same id can be detected and rejected.
+   */
+  operationNamespace?: string;
+}
+
+export interface ScanOperationIdentity {
+  /** Full key: principal + method/path + raw id + canonical request hash. */
+  operationId: string;
+  /** Principal + method/path + raw id without the request body hash. */
+  operationNamespace: string;
+  /** Canonical request fingerprint bound to the operation. */
+  requestHash: string;
+}
+
+export type ScanOperationState = "new" | "duplicate" | "conflict";
+
+/** A caller reused an operation id for a different canonical scan request. */
+export class ScanHistoryOperationConflictError extends Error {
+  readonly code = "scan_operation_conflict";
+  readonly statusCode = 409;
+
+  constructor() {
+    super("Operation id was already used for a different scan request");
+    this.name = "ScanHistoryOperationConflictError";
+  }
 }
 
 /** Stable, non-secret identifier for an authenticated API-key/session principal. */
@@ -70,9 +104,50 @@ export function scanOperationPrincipal(
   return auth ? `${auth.type}:${auth.keyFingerprint}` : "anonymous";
 }
 
+function canonicalJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJsonValue);
+  if (value !== null && typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(source).sort()) {
+      const item = source[key];
+      if (item !== undefined) sorted[key] = canonicalJsonValue(item);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+/** Deterministic JSON for a parsed request body (sorted object keys). */
+export function canonicalScanRequestBody(body: unknown): string {
+  const canonical = canonicalJsonValue(body);
+  return canonical === undefined ? "" : JSON.stringify(canonical) ?? "";
+}
+
+/**
+ * Canonical request identity for idempotency: the method and route path are
+ * fixed per operation, and the body is hashed after canonicalising key order
+ * so an equivalent retry cannot manufacture a conflict, while a different
+ * body can never reuse the same operation identity.
+ */
+export function scanRequestFingerprint(method: string, path: string, body: unknown): string {
+  const bodyHash = createHash("sha256").update(canonicalScanRequestBody(body)).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify(["qtrust-scan-request-v1", method.toUpperCase(), path, bodyHash]))
+    .digest("hex");
+}
+
+/** Fallback identity for direct store callers that do not have an HTTP body. */
+export function scanHistoryEntryFingerprint(entry: ScanHistoryEntry): string {
+  return createHash("sha256")
+    .update(JSON.stringify(["qtrust-scan-history-entry-v1", entry.targetHash, entry.type, entry.count]))
+    .digest("hex");
+}
+
 /**
  * QT-105: operation ids are scoped to the verified principal, HTTP method and
- * route path before they reach the deployment-wide history store. Two callers
+ * route path before they reach the deployment-wide history store, and the
+ * full operation key also includes the canonical request identity. Two callers
  * presenting the same caller-chosen id can therefore never coalesce each
  * other's rows, and the stored value is an opaque digest rather than the raw
  * header or an identifier derived only from a caller-controlled value.
@@ -82,11 +157,40 @@ export function bindScanOperationId(
   method: string,
   path: string,
   operationId: string,
+  requestHash?: string,
 ): string {
+  const identity = ["qtrust-scan-history-operation-v1", principal, method.toUpperCase(), path, operationId];
+  if (requestHash) identity.push(requestHash);
   const digest = createHash("sha256")
-    .update(JSON.stringify(["qtrust-scan-history-operation-v1", principal, method.toUpperCase(), path, operationId]))
+    .update(JSON.stringify(identity))
     .digest("hex");
   return `v1:${digest}`;
+}
+
+/** Claim key for the caller-supplied id, independent of the request body. */
+export function bindScanOperationNamespace(
+  principal: string,
+  method: string,
+  path: string,
+  operationId: string,
+): string {
+  return bindScanOperationId(principal, method, path, operationId);
+}
+
+/** Derive the complete operation identity for one authenticated request. */
+export function resolveScanOperationIdentity(
+  principal: string,
+  method: string,
+  path: string,
+  operationId: string,
+  body: unknown,
+): ScanOperationIdentity {
+  const requestHash = scanRequestFingerprint(method, path, body);
+  return {
+    operationNamespace: bindScanOperationNamespace(principal, method, path, operationId),
+    operationId: bindScanOperationId(principal, method, path, operationId, requestHash),
+    requestHash,
+  };
 }
 
 export interface ScanHistoryStats {
@@ -116,6 +220,12 @@ export interface ScanHistoryStore {
    * was already recorded (a duplicate that was deliberately ignored).
    */
   append(entry: ScanHistoryEntry, options?: ScanHistoryAppendOptions): Promise<boolean>;
+  /**
+   * Classify an operation against retained history before executing the scan:
+   * `new` can proceed, `duplicate` is a same-request retry, and `conflict`
+   * means the caller reused its id for a different canonical request.
+   */
+  checkOperation(options: ScanHistoryAppendOptions): Promise<ScanOperationState>;
   list(limit?: number): Promise<ScanHistoryEntry[]>;
   stats(): Promise<ScanHistoryStats>;
   retention(): Promise<ScanHistoryRetention>;
@@ -135,23 +245,42 @@ const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
 function createMemoryStore(): ScanHistoryStore {
   const entries: ScanHistoryEntry[] = [];
-  const seenOperations = new Set<string>();
+  const seenOperations = new Map<string, { requestHash: string }>();
   return {
     mode: "memory",
     async append(entry, options) {
       const operationId = options?.operationId;
-      if (operationId) {
-        if (seenOperations.has(operationId)) return false;
-        seenOperations.add(operationId);
+      const namespace = options?.operationNamespace ?? operationId;
+      if (namespace) {
+        const requestHash = options?.requestHash ?? scanHistoryEntryFingerprint(entry);
+        const existing = seenOperations.get(namespace);
+        if (existing) {
+          if (existing.requestHash !== requestHash) {
+            throw new ScanHistoryOperationConflictError();
+          }
+          return false;
+        }
+        seenOperations.set(namespace, { requestHash });
         // Bound the dedupe memory to the number of rows we can retain.
         if (seenOperations.size > MAX_ENTRIES) {
-          const oldest = seenOperations.values().next().value;
+          const oldest = seenOperations.keys().next().value;
           if (oldest !== undefined) seenOperations.delete(oldest);
         }
       }
       entries.push(entry);
       if (entries.length > MAX_ENTRIES) entries.shift();
       return true;
+    },
+    async checkOperation(options) {
+      const operationId = options.operationId;
+      const namespace = options.operationNamespace ?? operationId;
+      if (!namespace) return "new";
+      const existing = seenOperations.get(namespace);
+      if (!existing) return "new";
+      if (options.requestHash && existing.requestHash !== options.requestHash) {
+        return "conflict";
+      }
+      return "duplicate";
     },
     async list(limit = MAX_ENTRIES) {
       return entries.slice(-limit);
@@ -227,11 +356,24 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
           await client.query(
             `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS operation_id TEXT`,
           );
+          await client.query(
+            `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS operation_namespace TEXT`,
+          );
+          await client.query(
+            `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS request_hash TEXT`,
+          );
           // A partial unique index lets many NULLs coexist while making the
           // same operation id collide — the insert then becomes a no-op.
           await client.query(
             `CREATE UNIQUE INDEX IF NOT EXISTS ${table}_operation_idx
              ON ${table} (operation_id) WHERE operation_id IS NOT NULL`,
+          );
+          // QT-105: the namespace is independent of the request body so a
+          // reused caller id with a different canonical body is detected as a
+          // conflict instead of creating (or suppressing) another row.
+          await client.query(
+            `CREATE UNIQUE INDEX IF NOT EXISTS ${table}_operation_namespace_idx
+             ON ${table} (operation_namespace) WHERE operation_namespace IS NOT NULL`,
           );
           await client.query(
             `CREATE INDEX IF NOT EXISTS ${table}_created_idx ON ${table} (created_at DESC, id DESC)`,
@@ -252,6 +394,19 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
 
   let appendsSincePrune = 0;
 
+  async function findOperation(
+    namespace: string,
+    operationId: string | null,
+  ): Promise<{ request_hash: string | null } | null> {
+    const { rows } = await pool.query<{ request_hash: string | null }>(
+      `SELECT request_hash FROM ${table}
+       WHERE operation_namespace = $1 OR operation_id = $2
+       LIMIT 1`,
+      [namespace, operationId ?? namespace],
+    );
+    return rows[0] ?? null;
+  }
+
   async function prune(): Promise<void> {
     // Skip when the table is at or below the cap: the subselect returns no row
     // and the delete is a no-op anyway, so this only fires once there is work.
@@ -267,22 +422,62 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
 
     async append(entry, options) {
       await ensureSchema();
+      const operationId = options?.operationId ?? null;
+      const namespace = options?.operationNamespace ?? operationId;
+      const hasIdentity = Boolean(namespace || operationId);
+      const requestHash = hasIdentity
+        ? (options?.requestHash ?? scanHistoryEntryFingerprint(entry))
+        : null;
+      if (namespace) {
+        const existing = await findOperation(namespace, operationId);
+        if (existing) {
+          if (
+            requestHash &&
+            existing.request_hash !== requestHash
+          ) {
+            throw new ScanHistoryOperationConflictError();
+          }
+          return false;
+        }
+      }
       const createdAt = new Date(entry.timestamp);
       // QT-105: ON CONFLICT DO NOTHING makes the append idempotent per
       // operation id; rowCount tells the caller whether it was a duplicate.
-      const result = await pool.query(
-        `INSERT INTO ${table} (target_hash, scan_type, findings_count, created_at, operation_id)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (operation_id) WHERE operation_id IS NOT NULL DO NOTHING`,
-        [
-          entry.targetHash,
-          entry.type,
-          entry.count,
-          Number.isNaN(createdAt.getTime()) ? new Date() : createdAt,
-          options?.operationId ?? null,
-        ],
-      );
-      if (result.rowCount === 0) return false;
+      const insert = () =>
+        pool.query(
+          `INSERT INTO ${table}
+             (target_hash, scan_type, findings_count, created_at, operation_id, operation_namespace, request_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT DO NOTHING`,
+          [
+            entry.targetHash,
+            entry.type,
+            entry.count,
+            Number.isNaN(createdAt.getTime()) ? new Date() : createdAt,
+            operationId,
+            namespace,
+            requestHash,
+          ],
+        );
+      let result = await insert();
+      if (result.rowCount === 0) {
+        if (namespace) {
+          const existing = await findOperation(namespace, operationId);
+          if (existing) {
+            if (
+              requestHash &&
+              existing.request_hash !== requestHash
+            ) {
+              throw new ScanHistoryOperationConflictError();
+            }
+            return false;
+          }
+          // The conflicting row may have been pruned between the insert and
+          // the read. Retry once so a genuinely new request is not dropped.
+          result = await insert();
+        }
+        if (result.rowCount === 0) return false;
+      }
       appendsSincePrune += 1;
       if (appendsSincePrune >= PRUNE_EVERY) {
         appendsSincePrune = 0;
@@ -291,6 +486,22 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
         });
       }
       return true;
+    },
+
+    async checkOperation(options) {
+      const operationId = options.operationId ?? null;
+      const namespace = options.operationNamespace ?? operationId;
+      if (!namespace) return "new";
+      await ensureSchema();
+      const existing = await findOperation(namespace, operationId);
+      if (!existing) return "new";
+      if (
+        options.requestHash &&
+        existing.request_hash !== options.requestHash
+      ) {
+        return "conflict";
+      }
+      return "duplicate";
     },
 
     async list(limit = 500) {

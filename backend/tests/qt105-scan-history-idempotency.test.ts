@@ -1,5 +1,8 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { createScanHistoryStore } from "../src/services/scan-history-store.js";
+import {
+  ScanHistoryOperationConflictError,
+  createScanHistoryStore,
+} from "../src/services/scan-history-store.js";
 
 const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
 
@@ -52,6 +55,38 @@ describe("QT-105 scan-history operation idempotency (memory backend)", () => {
     expect(await store.stats()).toEqual({ totalScans: 2, totalFindings: 3 });
   });
 
+  it("rejects conflicting request identities for one operation namespace", async () => {
+    const store = createScanHistoryStore("");
+    const operation = {
+      operationId: "full-op-a",
+      operationNamespace: "namespace-a",
+      requestHash: "request-a",
+    };
+    expect(await store.append(entry("a", 3), operation)).toBe(true);
+    expect(await store.checkOperation(operation)).toBe("duplicate");
+    expect(await store.append(entry("a", 3), operation)).toBe(false);
+
+    const conflicting = {
+      ...operation,
+      operationId: "full-op-b",
+      requestHash: "request-b",
+    };
+    expect(await store.checkOperation(conflicting)).toBe("conflict");
+    await expect(store.append(entry("b", 4), conflicting)).rejects.toBeInstanceOf(
+      ScanHistoryOperationConflictError,
+    );
+    expect(await store.stats()).toEqual({ totalScans: 1, totalFindings: 3 });
+  });
+
+  it("rejects conflicting entries when a direct caller reuses an operation id", async () => {
+    const store = createScanHistoryStore("");
+    expect(await store.append(entry("a", 3), { operationId: "shared-entry" })).toBe(true);
+    await expect(
+      store.append(entry("b", 4), { operationId: "shared-entry" }),
+    ).rejects.toBeInstanceOf(ScanHistoryOperationConflictError);
+    expect(await store.stats()).toEqual({ totalScans: 1, totalFindings: 3 });
+  });
+
   it("bounds the dedupe memory alongside the retained rows", async () => {
     const store = createScanHistoryStore("");
     // The dedupe set is capped at the row cap, so the oldest id is forgotten
@@ -94,5 +129,23 @@ describe.skipIf(!PG_TEST_URL)("QT-105 scan-history idempotency (Postgres)", () =
     expect(await a.append(entry("pg-c", 1))).toBe(true);
     expect(await a.append(entry("pg-d", 1))).toBe(true);
     expect(await a.stats()).toEqual({ totalScans: 4, totalFindings: 7 });
+
+    // Reusing one namespace for a different canonical request is a conflict,
+    // not a silent duplicate, and must not add or suppress history.
+    const operationA = {
+      operationId: "pg-full-a",
+      operationNamespace: "pg-namespace-a",
+      requestHash: "pg-request-a",
+    };
+    expect(await a.append(entry("pg-e", 1), operationA)).toBe(true);
+    expect(await b.checkOperation(operationA)).toBe("duplicate");
+    await expect(
+      b.append(entry("pg-e", 1), {
+        ...operationA,
+        operationId: "pg-full-b",
+        requestHash: "pg-request-b",
+      }),
+    ).rejects.toBeInstanceOf(ScanHistoryOperationConflictError);
+    expect(await a.stats()).toEqual({ totalScans: 5, totalFindings: 8 });
   });
 });

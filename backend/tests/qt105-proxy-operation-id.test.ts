@@ -19,15 +19,19 @@ describe("QT-105 real scanner proxy operation binding", () => {
     const { keyFingerprint } = await import("../src/services/operator-sessions.js");
     const {
       appendScanHistory,
-      bindScanOperationId,
       hashScanTarget,
+      resolveScanOperationIdentity,
       scanHistoryStore,
       scanOperationPrincipal,
     } = await import("../src/services/scan-history-store.js");
 
     upstream = createServer((request, response) => {
       attempts.push({ headers: { ...request.headers } });
-      request.resume();
+      let rawBody = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        rawBody += chunk;
+      });
       request.on("end", () => {
         void (async () => {
           if (attempts.length === 1) {
@@ -38,11 +42,13 @@ describe("QT-105 real scanner proxy operation binding", () => {
           }
           const raw = request.headers["x-qtrust-operation-id"];
           if (typeof raw === "string" && raw.length > 0) {
-            const scoped = bindScanOperationId(
+            const body = rawBody.length > 0 ? JSON.parse(rawBody) : undefined;
+            const operation = resolveScanOperationIdentity(
               scanOperationPrincipal({ type: "static", keyFingerprint: keyFingerprint(PROXY_KEY) }),
               "POST",
               "/v1/scan/source",
               raw,
+              body,
             );
             await appendScanHistory(
               {
@@ -52,7 +58,7 @@ describe("QT-105 real scanner proxy operation binding", () => {
                 count: 0,
               },
               2_000,
-              { operationId: scoped },
+              operation,
             );
           }
           response.statusCode = 200;
@@ -100,5 +106,25 @@ describe("QT-105 real scanner proxy operation binding", () => {
 
     const after = await scanHistoryStore.stats();
     expect(after.totalScans - before.totalScans).toBe(1);
+  });
+
+  it("records a distinct proxied body even when a caller reuses its operation id", async () => {
+    const { scanHistoryStore } = await import("../src/services/scan-history-store.js");
+    const before = await scanHistoryStore.stats();
+    const callerId = "caller-reused-operation";
+    const send = (directory: string) =>
+      app!.inject({
+        method: "POST",
+        url: "/v1/scan/source",
+        headers: { "x-api-key": PROXY_KEY, "x-qtrust-operation-id": callerId },
+        payload: { directory },
+      });
+
+    const first = await send("/tmp/qt105-proxy-a");
+    const second = await send("/tmp/qt105-proxy-b");
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    const after = await scanHistoryStore.stats();
+    expect(after.totalScans - before.totalScans).toBe(2);
   });
 });
