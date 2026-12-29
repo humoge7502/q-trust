@@ -90,8 +90,8 @@ const EVENTS = [
     event:
       "event CBOMRegistered(bytes32 indexed assetId, address indexed orgDid, bytes32 cbomHash, string metadataURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index)
-      VALUES ($1,$2,$3,$4,$5,$5,TRUE,$6,$7,$8)
+      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index, created_block_number)
+      VALUES ($1,$2,$3,$4,$5,$5,TRUE,$6,$7,$8,$7)
       ON CONFLICT (asset_id) DO UPDATE SET
         org_did=COALESCE(NULLIF(assets.org_did,''), EXCLUDED.org_did),
         cbom_hash=EXCLUDED.cbom_hash, metadata_uri=EXCLUDED.metadata_uri,
@@ -107,8 +107,8 @@ const EVENTS = [
     event:
       "event CBOMUpdated(bytes32 indexed assetId, bytes32 newCbomHash, string newMetadataURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index)
-      VALUES ($1,'', $2,$3,$4,$4,TRUE,$5,$6,$7)
+      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index, created_block_number)
+      VALUES ($1,'', $2,$3,$4,$4,TRUE,$5,$6,$7,$6)
       ON CONFLICT (asset_id) DO UPDATE SET
         cbom_hash=EXCLUDED.cbom_hash, metadata_uri=EXCLUDED.metadata_uri,
         timestamp=CASE WHEN assets.timestamp=0 THEN EXCLUDED.timestamp ELSE assets.timestamp END,
@@ -122,8 +122,8 @@ const EVENTS = [
     abi: AssetRegistryAbi,
     event: "event CBOMRetired(bytes32 indexed assetId, uint256 timestamp)",
     upsert: `
-      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index)
-      VALUES ($1,'', '', '', 0, $2, FALSE, $3, $4, $5)
+      INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index, created_block_number)
+      VALUES ($1,'', '', '', 0, $2, FALSE, $3, $4, $5, $4)
       ON CONFLICT (asset_id) DO UPDATE SET
         last_updated=EXCLUDED.last_updated, active=FALSE,
         tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
@@ -136,8 +136,8 @@ const EVENTS = [
     event:
       "event ProductAttested(bytes32 indexed attestationId, address indexed vendorDid, string productId, string version, string algorithm, bool supported, string evidenceURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO attestations (attestation_id, vendor_did, product_id, version, algorithm, supported, evidence_uri, timestamp, revoked, tx_hash, block_number, log_index)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9,$10,$11)
+      INSERT INTO attestations (attestation_id, vendor_did, product_id, version, algorithm, supported, evidence_uri, timestamp, revoked, tx_hash, block_number, log_index, created_block_number)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9,$10,$11,$10)
       ON CONFLICT (attestation_id) DO UPDATE SET
         vendor_did=COALESCE(NULLIF(attestations.vendor_did,''), EXCLUDED.vendor_did),
         product_id=COALESCE(NULLIF(attestations.product_id,''), EXCLUDED.product_id),
@@ -155,8 +155,8 @@ const EVENTS = [
     abi: VendorRegistryAbi,
     event: "event AttestationRevoked(bytes32 indexed attestationId, uint256 timestamp)",
     upsert: `
-      INSERT INTO attestations (attestation_id, vendor_did, product_id, version, algorithm, supported, evidence_uri, timestamp, revoked, tx_hash, block_number, log_index)
-      VALUES ($1,'','','','',FALSE,'', $2, TRUE, $3, $4, $5)
+      INSERT INTO attestations (attestation_id, vendor_did, product_id, version, algorithm, supported, evidence_uri, timestamp, revoked, tx_hash, block_number, log_index, created_block_number)
+      VALUES ($1,'','','','',FALSE,'', $2, TRUE, $3, $4, $5, $4)
       ON CONFLICT (attestation_id) DO UPDATE SET
         revoked=TRUE,
         tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
@@ -169,8 +169,8 @@ const EVENTS = [
     event:
       "event MigrationRecorded(bytes32 indexed migrationId, bytes32 indexed assetId, address indexed orgDid, string fromAlgorithm, string toAlgorithm, bytes32 evidenceHash, string evidenceURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO migrations (migration_id, asset_id, org_did, from_algorithm, to_algorithm, evidence_hash, evidence_uri, timestamp, verified, tx_hash, block_number, log_index)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9,$10,$11)
+      INSERT INTO migrations (migration_id, asset_id, org_did, from_algorithm, to_algorithm, evidence_hash, evidence_uri, timestamp, verified, tx_hash, block_number, log_index, created_block_number)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9,$10,$11,$10)
       ON CONFLICT (migration_id) DO UPDATE SET
         from_algorithm=EXCLUDED.from_algorithm, to_algorithm=EXCLUDED.to_algorithm,
         evidence_hash=EXCLUDED.evidence_hash, evidence_uri=EXCLUDED.evidence_uri,
@@ -186,8 +186,8 @@ const EVENTS = [
     // QT-07: an INSERT placeholder (was a bare UPDATE that silently matched
     // 0 rows when the verified event was applied before its recorded event).
     upsert: `
-      INSERT INTO migrations (migration_id, asset_id, org_did, from_algorithm, to_algorithm, evidence_hash, evidence_uri, timestamp, verified, tx_hash, block_number, log_index)
-      VALUES ($1,'','','','','','',0,TRUE,$2,$3,$4)
+      INSERT INTO migrations (migration_id, asset_id, org_did, from_algorithm, to_algorithm, evidence_hash, evidence_uri, timestamp, verified, tx_hash, block_number, log_index, created_block_number)
+      VALUES ($1,'','','','','','',0,TRUE,$2,$3,$4,$3)
       ON CONFLICT (migration_id) DO UPDATE SET
         verified=TRUE,
         tx_hash=EXCLUDED.tx_hash, block_number=EXCLUDED.block_number, log_index=EXCLUDED.log_index
@@ -200,8 +200,8 @@ const EVENTS = [
     event:
       "event AuditPosted(bytes32 indexed auditId, address indexed orgDid, address indexed auditorDid, uint8 result, uint256 assetsReviewed, uint256 assetsMigrated, bytes32 reportHash, string reportURI, uint256 timestamp)",
     upsert: `
-      INSERT INTO audits (audit_id, org_did, auditor_did, result, assets_reviewed, assets_migrated, report_hash, report_uri, timestamp, tx_hash, block_number, log_index)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      INSERT INTO audits (audit_id, org_did, auditor_did, result, assets_reviewed, assets_migrated, report_hash, report_uri, timestamp, tx_hash, block_number, log_index, created_block_number)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$11)
       ON CONFLICT (audit_id) DO UPDATE SET
         org_did=COALESCE(NULLIF(audits.org_did,''), EXCLUDED.org_did),
         auditor_did=EXCLUDED.auditor_did, result=EXCLUDED.result,
@@ -314,6 +314,9 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
     `SELECT block_number, block_hash FROM processed_blocks ORDER BY block_number DESC LIMIT $1`,
     [REORG_CHECK_DEPTH],
   );
+  let forkBlock: bigint | null = null;
+  let forkStoredHash = "";
+  let forkCanonicalHash = "";
   for (const row of res.rows) {
     const storedNumber = BigInt(row.block_number);
     let canonical;
@@ -323,47 +326,62 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
       continue; // transient RPC error — retry on next poll
     }
     if (canonical.hash.toLowerCase() !== String(row.block_hash).toLowerCase()) {
-      // Fork detected at this block: purge everything at/after it.
-      console.warn(
-        `Indexer: reorg detected at block ${storedNumber} (stored ${row.block_hash}, canonical ${canonical.hash}) — rewinding ${spec.key}`,
-      );
-      // B-5 remediation: pool.query("BEGIN") does NOT pin a connection — each
-      // statement may land on a different pooled connection and autocommit,
-      // leaving a partially-purged read model. Pin one client for the whole
-      // transaction instead.
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        await client.query("DELETE FROM assets WHERE block_number >= $1", [storedNumber]);
-        await client.query("DELETE FROM attestations WHERE block_number >= $1", [storedNumber]);
-        await client.query("DELETE FROM migrations WHERE block_number >= $1", [storedNumber]);
-        await client.query("DELETE FROM audits WHERE block_number >= $1", [storedNumber]);
-        await client.query("DELETE FROM processed_blocks WHERE block_number >= $1", [storedNumber]);
-        // B-6 remediation: the purge above wipes every spec's data, so every
-        // spec cursor must rewind to the fork point — not just the caller's.
-        // Otherwise the other streams resume past the fork and permanently
-        // miss the re-executed events.
-        for (const s of EVENTS as unknown as EventSpec[]) {
-          await client.query(
-            `INSERT INTO indexer_state (key, block, block_hash, updated_at) VALUES ($1, $2, '', now())
-             ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '', updated_at = now()`,
-            [s.key, storedNumber.toString()],
-          );
-        }
-        await client.query("COMMIT");
-      } catch (err) {
-        await client.query("ROLLBACK").catch(() => {});
-        throw err;
-      } finally {
-        client.release();
+      // A reorg changes every block from the fork point through the tip.
+      // Keep checking the window so the purge starts at the EARLIEST mismatch,
+      // not merely the first mismatch encountered from the tip.
+      if (forkBlock === null || storedNumber < forkBlock) {
+        forkBlock = storedNumber;
+        forkStoredHash = String(row.block_hash);
+        forkCanonicalHash = canonical.hash;
       }
-      for (const s of EVENTS as unknown as EventSpec[]) {
-        await setCursor(s.key, storedNumber);
-      }
-      return storedNumber;
     }
   }
-  return null;
+  if (forkBlock === null) return null;
+  console.warn(
+    `Indexer: reorg detected at block ${forkBlock} (stored ${forkStoredHash}, canonical ${forkCanonicalHash}) — rewinding ${spec.key}`,
+  );
+  // B-5 remediation: pool.query("BEGIN") does NOT pin a connection — each
+  // statement may land on a different pooled connection and autocommit,
+  // leaving a partially-purged read model. Pin one client for the whole
+  // transaction instead.
+  let rewindTo = forkBlock;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (const table of ["assets", "attestations", "migrations", "audits"]) {
+      const purged = await client.query(
+        `DELETE FROM ${table} WHERE block_number >= $1 RETURNING created_block_number`,
+        [forkBlock],
+      );
+      for (const purgedRow of purged.rows) {
+        const created = BigInt(purgedRow.created_block_number ?? 0);
+        if (created > 0n && created < rewindTo) rewindTo = created;
+      }
+    }
+    await client.query("DELETE FROM processed_blocks WHERE block_number >= $1", [forkBlock]);
+    // B-6 remediation: the purge above wipes every spec's data, so every
+    // spec cursor must rewind to the fork point — not just the caller's.
+    // Otherwise the other streams resume past the fork and permanently
+    // miss the re-executed events.
+    for (const s of EVENTS as unknown as EventSpec[]) {
+      await client.query(
+        `INSERT INTO indexer_state (key, block, block_hash, updated_at) VALUES ($1, $2, '', now())
+         ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '', updated_at = now()`,
+        [s.key, rewindTo.toString()],
+      );
+    }
+    await client.query("COMMIT");
+    console.warn(`Indexer: reorg purge complete — rewound all streams to block ${rewindTo}`);
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  for (const s of EVENTS as unknown as EventSpec[]) {
+    await setCursor(s.key, rewindTo);
+  }
+  return rewindTo;
 }
 
 // ------------------------------------------------------------------

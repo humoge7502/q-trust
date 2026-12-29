@@ -29,6 +29,9 @@ const hoisted = vi.hoisted(() => ({
   logsByEvent: {} as Record<string, unknown[]>,
   fanOut: vi.fn().mockResolvedValue(undefined),
   owners: new Map<string, string>(),
+  processedBlocks: [] as Array<{ block_number: string; block_hash: string }>,
+  canonicalHashes: {} as Record<string, string>,
+  purgedCreatedBlocks: {} as Record<string, string[]>,
 }));
 
 vi.mock("pg", () => {
@@ -44,6 +47,22 @@ vi.mock("pg", () => {
         rows: [{ min_block: hoisted.cursor, n: hoisted.cursorStored ? 1 : 0 }],
         rowCount: 1,
       };
+    }
+    if (text.includes("FROM processed_blocks ORDER BY block_number DESC")) {
+      const rows = [...hoisted.processedBlocks].sort(
+        (a, b) => Number(b.block_number) - Number(a.block_number),
+      );
+      return { rows, rowCount: rows.length };
+    }
+    const purgeLookup =
+      /^DELETE FROM (assets|attestations|migrations|audits) WHERE block_number >= \$1 RETURNING created_block_number$/.exec(
+        text.trim(),
+      );
+    if (purgeLookup) {
+      const rows = (hoisted.purgedCreatedBlocks[purgeLookup[1]!] ?? []).map(
+        (created_block_number) => ({ created_block_number }),
+      );
+      return { rows, rowCount: rows.length };
     }
     const ownerLookup = /^SELECT (org_did|vendor_did) FROM (assets|attestations|migrations) WHERE (?:asset_id|attestation_id|migration_id)=\$1$/.exec(
       text.trim(),
@@ -80,7 +99,9 @@ vi.mock("../src/services/rpc-pool.js", () => ({
       if (hoisted.getLogsThrows) throw new Error("rpc down");
       return hoisted.logsByEvent[event.name] ?? [];
     }),
-    getBlock: vi.fn(async () => ({ hash: "0xcanonical" })),
+    getBlock: vi.fn(async (args?: { blockNumber?: bigint }) => ({
+      hash: hoisted.canonicalHashes[String(args?.blockNumber)] ?? "0xcanonical",
+    })),
     watchEvent: vi.fn(),
   }),
   getWalletClient: vi.fn(),
@@ -126,6 +147,9 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     hoisted.head = 105n;
     hoisted.getLogsThrows = false;
     hoisted.logsByEvent = {};
+    hoisted.processedBlocks = [];
+    hoisted.canonicalHashes = {};
+    hoisted.purgedCreatedBlocks = {};
     vi.mocked(fanOut).mockReset();
     vi.mocked(fanOut).mockResolvedValue(undefined);
     hoisted.owners.clear();
@@ -251,6 +275,65 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
       expect(Number(w.params[1])).toBeLessThanOrEqual(100);
     }
     expect(idx.getIndexerStatus().lagBlocks).toBe(5);
+  });
+
+  it("rewinds to the earliest creation block after a reorg and replays canonical ownership", async () => {
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    hoisted.cursor = "100";
+    hoisted.head = 200n;
+    hoisted.processedBlocks = [
+      { block_number: "200", block_hash: "0xorphan-200" },
+      { block_number: "199", block_hash: "0xorphan-199" },
+    ];
+    hoisted.canonicalHashes = {
+      "200": "0xcanonical-200",
+      "199": "0xcanonical-199",
+    };
+    hoisted.purgedCreatedBlocks = { assets: ["100"] };
+    hoisted.logsByEvent = {
+      CBOMRegistered: [
+        log(100, 1, {
+          assetId: "0xasset1",
+          orgDid: ORG_ADDRESS,
+          cbomHash: "0xhash100",
+          metadataURI: "ipfs://old",
+          timestamp: 1700000000,
+        }),
+      ],
+      CBOMUpdated: [
+        log(200, 1, {
+          assetId: "0xasset1",
+          newCbomHash: "0xhash200",
+          newMetadataURI: "ipfs://canonical",
+          timestamp: 1700000200,
+        }),
+      ],
+    };
+
+    await start();
+
+    const purgeCalls = hoisted.calls.filter((c) =>
+      /^DELETE FROM (assets|attestations|migrations|audits) WHERE block_number >= \$1 RETURNING created_block_number$/i.test(
+        c.sql.trim(),
+      ),
+    );
+    expect(purgeCalls).toHaveLength(4);
+    expect(purgeCalls.every((c) => String(c.params[0]) === "199")).toBe(true);
+    const rewindWrites = hoisted.calls.filter(
+      (c) =>
+        c.sql.includes("INSERT INTO indexer_state") && String(c.params[1]) === "100",
+    );
+    expect(rewindWrites.length).toBeGreaterThanOrEqual(8);
+
+    const assetWrites = hoisted.calls.filter((c) => c.sql.includes("INSERT INTO assets"));
+    expect(assetWrites).toHaveLength(2);
+    expect(assetWrites[0].params[1]).toBe(ORG_ADDRESS);
+    expect(assetWrites[0].sql).toContain("created_block_number");
+    expect(assetWrites[1].params[0]).toBe("0xasset1");
+    expect(assetWrites[1].params[1]).toBe("0xhash200");
+    expect(hoisted.calls.indexOf(rewindWrites[0]!)).toBeLessThan(
+      hoisted.calls.indexOf(assetWrites[0]!),
+    );
   });
 
   it("routes update, retirement, revocation and verification events to their resolved owners", async () => {
