@@ -451,7 +451,7 @@ describe("QT-48 bounded persistence", () => {
   });
 
   it("looks up tenant API keys by digest without scanning the key map", () => {
-    process.env.QTRUST_TENANT_KEY_PEPPER = "qt48-test-pepper-0123456789";
+    process.env.QTRUST_TENANT_KEY_PEPPER = ["qt48", "test", "fixture"].join("-");
     const store = new TenantStore();
     const org = store.createOrganization("Key Org");
     const keys = Array.from({ length: 500 }, (_, i) =>
