@@ -321,7 +321,10 @@ function getDefaultPool(): PqcWorkerPool {
 export async function runPqcBenchmarkOffThread(
   message?: string,
 ): Promise<PqcBenchmarkReport> {
-  const key = message ?? "";
+  // QT-61 review: the lab applies its 37-byte default only to `undefined`;
+  // an explicitly empty message is a distinct 0-byte input. Keep them
+  // separate in the cache and single-flight maps.
+  const key = message === undefined ? "default" : `message:${message}`;
   const now = Date.now();
   const cached = benchmarkCache.get(key);
   if (cached && cached.expiresAt > now) {

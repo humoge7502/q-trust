@@ -339,11 +339,23 @@ export async function onboardEnterpriseCustomer(params: {
   // Defense in depth: self-serve onboarding always starts on Free. Paid tiers
   // can only be activated by a verified billing webhook.
   const tier: PlanTier = "free";
+  // QT-61 review: hash before mutating the store. Password hashing yields to
+  // the event loop; creating the organization first left an ownerless org and
+  // subscription behind when a concurrent registration for the same email
+  // won, surfacing as HTTP 500. Re-check the normalized email after the await
+  // and then create org + owner with no further await, so the losing request
+  // gets a 409 and leaves no organization behind.
+  const passwordHash = await hashPasswordAsync(params.password);
+  if (tenantStore.getUserByEmail(params.ownerEmail)) {
+    throw Object.assign(new Error("An account with this email already exists"), {
+      statusCode: 409,
+    });
+  }
   const org = tenantStore.createOrganization(params.organizationName, tier);
   const user = tenantStore.createUser({
     email: params.ownerEmail,
     fullName: params.ownerName,
-    passwordHash: await hashPasswordAsync(params.password),
+    passwordHash,
   });
   tenantStore.addMembership(org.id, user.id, "owner");
 

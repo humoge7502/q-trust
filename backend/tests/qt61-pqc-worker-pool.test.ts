@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -202,6 +203,49 @@ describe("QT-61 PQC worker offload", () => {
     const second = await runPqcBenchmarkOffThread("qt61-cache-key");
     expect(first.results.length).toBeGreaterThan(0);
     expect(second.generated_at).toBe(first.generated_at);
+  });
+
+  it("keeps omitted and empty benchmark messages distinct when omitted is cached first", async () => {
+    const defaultMessage = "Q-Trust PQC attestation commitment v1";
+    const defaultSha = createHash("sha256").update(defaultMessage).digest("hex");
+
+    const omitted = await runPqcBenchmarkOffThread();
+    const empty = await runPqcBenchmarkOffThread("");
+
+    // undefined keeps the lab's 37-byte default; "" is a real 0-byte input.
+    expect(omitted.message_bytes).toBe(37);
+    expect(omitted.message_sha256).toBe(`0x${defaultSha}`);
+    expect(empty.message_bytes).toBe(0);
+    expect(empty.message_sha256).not.toBe(omitted.message_sha256);
+
+    // A repeat of the omitted call hits its own cache entry, not the empty one.
+    const omittedAgain = await runPqcBenchmarkOffThread();
+    expect(omittedAgain.generated_at).toBe(omitted.generated_at);
+    expect(omittedAgain.message_bytes).toBe(37);
+  });
+
+  it("keeps omitted and empty benchmark messages distinct when empty is cached first", async () => {
+    const defaultMessage = "Q-Trust PQC attestation commitment v1";
+    const defaultSha = createHash("sha256").update(defaultMessage).digest("hex");
+
+    const empty = await runPqcBenchmarkOffThread("");
+    const omitted = await runPqcBenchmarkOffThread();
+
+    expect(empty.message_bytes).toBe(0);
+    expect(omitted.message_bytes).toBe(37);
+    expect(omitted.message_sha256).toBe(`0x${defaultSha}`);
+    expect(omitted.message_sha256).not.toBe(empty.message_sha256);
+  });
+
+  it("does not share single-flight work between concurrent omitted and empty benchmarks", async () => {
+    const [omitted, empty] = await Promise.all([
+      runPqcBenchmarkOffThread(),
+      runPqcBenchmarkOffThread(""),
+    ]);
+
+    expect(omitted.message_bytes).toBe(37);
+    expect(empty.message_bytes).toBe(0);
+    expect(omitted.message_sha256).not.toBe(empty.message_sha256);
   });
 
   it("runs concurrent representative PQC verifications and a benchmark", async () => {
