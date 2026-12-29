@@ -113,6 +113,7 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
       check_chain?: boolean;
       trust_anchor_did?: unknown;
       trust_anchor_dids?: unknown;
+      allow_any_issuer?: unknown;
     };
     if (!body?.bundle || typeof body.bundle !== "object") {
       return reply.status(400).send({
@@ -140,8 +141,15 @@ export async function registerCertifyRoutes(app: FastifyInstance): Promise<void>
         code: "invalid_trust_anchor",
       });
     }
+    if (body.allow_any_issuer !== undefined && typeof body.allow_any_issuer !== "boolean") {
+      return reply.status(400).send({
+        error: "allow_any_issuer must be a boolean",
+        code: "invalid_trust_anchor",
+      });
+    }
     const result = await verifyCertificationBundle(body.bundle, {
       check_chain: body.check_chain === true,
+      ...(body.allow_any_issuer === true ? { allow_any_issuer: true } : {}),
       ...(typeof body.trust_anchor_did === "string"
         ? { trust_anchor_did: body.trust_anchor_did }
         : {}),
