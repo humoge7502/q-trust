@@ -1,5 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { tenantStore, type RefreshTokenRecord } from "./tenant-store.js";
+import {
+  tenantStore,
+  type RefreshTokenRecord,
+  type TenantStore,
+} from "./tenant-store.js";
 
 /**
  * CTO-J — durable refresh-token service.
@@ -65,49 +69,96 @@ export type RefreshRotationResult =
   | {
       ok: false;
       reason: "invalid" | "expired" | "revoked" | "reuse_detected";
+      /** QT-108 coordination: family to durably revoke once #360 lands. */
+      familyId?: string;
     };
 
 /**
  * Consume a refresh token and issue its successor in the same family.
  * Reuse of an already-rotated token revokes the family and fails closed.
  */
-export function rotateRefreshToken(rawToken: string): RefreshRotationResult {
+export function rotateRefreshToken(
+  rawToken: string,
+  store: TenantStore = tenantStore,
+): RefreshRotationResult {
   if (typeof rawToken !== "string" || rawToken.length === 0) {
     return { ok: false, reason: "invalid" };
   }
-  const existing: RefreshTokenRecord | null = tenantStore.getRefreshTokenByHash(
+  const existing: RefreshTokenRecord | null = store.getRefreshTokenByHash(
     hashRefreshToken(rawToken),
   );
   if (!existing) return { ok: false, reason: "invalid" };
 
   if (existing.replacedBy) {
     // A rotated token being presented again means it leaked: burn the family.
-    tenantStore.revokeRefreshTokenFamily(existing.familyId);
+    store.revokeRefreshTokenFamily(existing.familyId);
     return { ok: false, reason: "reuse_detected" };
   }
   if (existing.revokedAt) {
     return { ok: false, reason: "revoked" };
   }
   if (new Date(existing.expiresAt).getTime() <= Date.now()) {
-    tenantStore.revokeRefreshToken(existing.id);
+    store.revokeRefreshToken(existing.id);
     return { ok: false, reason: "expired" };
   }
 
   const nextRaw = newRawToken();
   const expiresAt = new Date(Date.now() + refreshTokenTtlMs()).toISOString();
-  const next = tenantStore.createRefreshToken({
+  const next = store.createRefreshToken({
     userId: existing.userId,
     orgId: existing.orgId,
     tokenHash: hashRefreshToken(nextRaw),
     familyId: existing.familyId,
     expiresAt,
   });
-  tenantStore.markRefreshTokenRotated(existing.id, next.id);
+  store.markRefreshTokenRotated(existing.id, next.id);
 
   return {
     ok: true,
     userId: existing.userId,
     orgId: existing.orgId,
+    refresh: {
+      refreshToken: nextRaw,
+      refreshTokenExpiresAt: next.expiresAt,
+      familyId: next.familyId,
+    },
+  };
+}
+
+/**
+ * QT-86: when durable persistence is enabled, rotate against the authoritative
+ * PostgreSQL state instead of the replica-local cache. This makes password
+ * reset revocation visible to a stale second replica.
+ */
+export async function rotateRefreshTokenAuthoritative(
+  rawToken: string,
+  store: TenantStore = tenantStore,
+): Promise<RefreshRotationResult> {
+  if (!store.persistenceEnabled()) {
+    return rotateRefreshToken(rawToken, store);
+  }
+  if (typeof rawToken !== "string" || rawToken.length === 0) {
+    return { ok: false, reason: "invalid" };
+  }
+  const nextRaw = newRawToken();
+  const expiresAt = new Date(Date.now() + refreshTokenTtlMs()).toISOString();
+  const rotated = await store.rotateRefreshTokenAuthoritatively({
+    tokenHash: hashRefreshToken(rawToken),
+    nextTokenHash: hashRefreshToken(nextRaw),
+    nextExpiresAt: expiresAt,
+  });
+  if (!rotated.ok) {
+    return {
+      ok: false,
+      reason: rotated.reason,
+      ...(rotated.familyId ? { familyId: rotated.familyId } : {}),
+    };
+  }
+  const next = rotated.record;
+  return {
+    ok: true,
+    userId: next.userId,
+    orgId: next.orgId,
     refresh: {
       refreshToken: nextRaw,
       refreshTokenExpiresAt: next.expiresAt,

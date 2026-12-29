@@ -1,9 +1,13 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool as pgPool } from "./indexer.js";
-import type { EnterpriseRole } from "./enterprise-auth.js";
+import {
+  credentialVersionForPasswordHash,
+  type EnterpriseRole,
+} from "./enterprise-auth.js";
 import {
   hydrateNormalizedState,
+  readNormalizedAuthUser,
   syncNormalizedState,
 } from "./tenant-normalized-store.js";
 
@@ -191,6 +195,62 @@ export class TenantPersistenceConflictError extends Error {
   }
 }
 
+/**
+ * Raised when an auth/lifecycle mutation cannot prove it is acting on the
+ * durable tenant state (missing snapshot row/schema or an ambiguous read).
+ * Callers must fail closed rather than authorize from a stale process copy.
+ */
+export class TenantAuthorityUnavailableError extends Error {
+  readonly code = "TENANT_AUTHORITY_UNAVAILABLE";
+  constructor(message = "Durable enterprise account state is unavailable") {
+    super(message);
+    this.name = "TenantAuthorityUnavailableError";
+  }
+}
+
+type AuthoritativeDecision<T> =
+  | { changed: false; result: T }
+  | { changed: true; state: TenantStoreSnapshot; result: T };
+
+export type PasswordResetAuthorityResult =
+  | {
+      ok: true;
+      user: UserRecord;
+      membership: MembershipRecord | null;
+      refreshTokensRevoked: number;
+    }
+  | { ok: false; code: "invalid_token" };
+
+export type InvitationAcceptanceAuthorityResult =
+  | {
+      status: "accepted";
+      user: UserRecord;
+      membership: MembershipRecord;
+      organization: OrganizationRecord;
+    }
+  | { status: "membership_exists"; membershipId: string }
+  | { status: "invitation_already_used" }
+  | { status: "invitation_invalid" }
+  | { status: "password_required" };
+
+export type RefreshRotationAuthorityResult =
+  | { ok: true; record: RefreshTokenRecord }
+  | {
+      ok: false;
+      reason: "invalid" | "expired" | "revoked" | "reuse_detected";
+      familyId?: string;
+    };
+
+function withDerivedCredentialVersions(state: TenantStoreSnapshot): TenantStoreSnapshot {
+  return {
+    ...state,
+    users: (state.users ?? []).map((user) => ({
+      ...user,
+      credentialVersion: credentialVersionForPasswordHash(user.passwordHash),
+    })),
+  };
+}
+
 /** Fixed bigint key for the snapshot advisory lock ("QTRUSTTS" in ASCII-ish form). */
 const TENANT_SNAPSHOT_LOCK_KEY = "72727074737473";
 
@@ -371,7 +431,13 @@ export class TenantStore {
     this.reset();
     if (!state || state.version !== 1) return;
     for (const o of state.orgs ?? []) this.orgs.set(o.id, o);
-    for (const u of state.users ?? []) {
+    for (const rawUser of state.users ?? []) {
+      // QT-86: the canonical password hash owns the credential version. Never
+      // trust a credential version copied from an older snapshot/process.
+      const u: UserRecord = {
+        ...rawUser,
+        credentialVersion: credentialVersionForPasswordHash(rawUser.passwordHash),
+      };
       this.users.set(u.id, u);
       this.usersByEmail.set(u.email.trim().toLowerCase(), u.id);
     }
@@ -453,16 +519,10 @@ export class TenantStore {
     }
     if (normalized) {
       if (snapshotState) {
-        if (snapshotState.users?.length) {
-          const snapshotVersions = new Map(
-            snapshotState.users.map((user) => [user.id, user.credentialVersion]),
-          );
-          normalized.users = normalized.users.map((user) => {
-            if (user.credentialVersion) return user;
-            const credentialVersion = snapshotVersions.get(user.id);
-            return credentialVersion ? { ...user, credentialVersion } : user;
-          });
-        }
+        // QT-86: normalized users are authoritative for credential versions;
+        // they are derived from password_hash during import. Only fields not
+        // yet normalized (security events, and single-use invitation ids) are
+        // read from the durable snapshot row.
         normalized.securityEvents = [...(snapshotState.securityEvents ?? [])];
         if (!normalized.refreshTokens?.length && snapshotState.refreshTokens?.length) {
           normalized.refreshTokens = [...snapshotState.refreshTokens];
@@ -633,7 +693,7 @@ export class TenantStore {
       email: normalized,
       fullName: params.fullName.trim(),
       passwordHash: params.passwordHash,
-      credentialVersion: randomUUID(),
+      credentialVersion: credentialVersionForPasswordHash(params.passwordHash),
       createdAt: new Date().toISOString(),
     };
     this.users.set(user.id, user);
@@ -1234,8 +1294,444 @@ export class TenantStore {
     const user = this.users.get(userId);
     if (!user) return false;
     user.passwordHash = passwordHash;
-    user.credentialVersion = randomUUID();
+    user.credentialVersion = credentialVersionForPasswordHash(passwordHash);
     return true;
+  }
+
+  // ---- QT-86: authoritative lifecycle mutations across replicas ----
+
+  /**
+   * Serialize an auth mutation against the durable singleton snapshot row.
+   * The row lock/advisory lock matches flush(), so a concurrent replica cannot
+   * interleave its own snapshot write. Both the snapshot and normalized tables
+   * commit together, and only then is the local replica cache replaced.
+   */
+  private async withAuthoritativeStateTx<T>(
+    decide: (state: TenantStoreSnapshot, now: string) => AuthoritativeDecision<T>,
+  ): Promise<T> {
+    if (this.flushInFlight) {
+      try {
+        await this.flushInFlight;
+      } catch {
+        // Re-read the durable authority below; a conflicting local flush is
+        // discarded rather than overwriting newer cross-replica state.
+      }
+    }
+    const pool = this.persistencePool();
+    if (!pool) {
+      throw new TenantAuthorityUnavailableError("Tenant persistence is not configured");
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+        TENANT_SNAPSHOT_LOCK_KEY,
+      ]);
+      const existing = await client.query(
+        "SELECT state, version FROM tenant_state_snapshots WHERE scope = 'singleton' FOR UPDATE",
+      );
+      if (!existing.rowCount) {
+        throw new TenantAuthorityUnavailableError("Tenant snapshot row is missing");
+      }
+      const rawState = existing.rows[0].state as TenantStoreSnapshot;
+      if (!rawState || rawState.version !== 1) {
+        throw new TenantAuthorityUnavailableError("Tenant snapshot state is ambiguous");
+      }
+      const version = Number(existing.rows[0].version ?? 0);
+      if (!Number.isFinite(version)) {
+        throw new TenantAuthorityUnavailableError("Tenant snapshot version is invalid");
+      }
+      const current = withDerivedCredentialVersions(rawState);
+      const outcome = decide(current, new Date().toISOString());
+      if (!outcome.changed) {
+        await client.query("COMMIT");
+        return outcome.result;
+      }
+      const next = withDerivedCredentialVersions(outcome.state);
+      const json = JSON.stringify(next);
+      const updated = await client.query(
+        "UPDATE tenant_state_snapshots SET state = $1::jsonb, version = version + 1, updated_at = now() " +
+          "WHERE scope = 'singleton' RETURNING version",
+        [json],
+      );
+      await syncNormalizedState(
+        client as unknown as TenantPersistenceClient,
+        next,
+      );
+      await client.query("COMMIT");
+      this.importState(next);
+      this.persistedVersion = Number(updated.rows[0]?.version ?? version + 1);
+      // codeql[js/insufficient-password-hash]
+      this.lastPersistedHash = createHash("sha256").update(json).digest("hex");
+      return outcome.result;
+    } catch (err) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // surface the original failure
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async readAuthoritativeSnapshotState(
+    pool: TenantPersistencePool,
+  ): Promise<TenantStoreSnapshot | null> {
+    const res = await pool.query(
+      "SELECT state FROM tenant_state_snapshots WHERE scope = 'singleton'",
+    );
+    if (!res.rowCount) return null;
+    const rawState = res.rows[0].state as TenantStoreSnapshot;
+    if (!rawState || rawState.version !== 1) {
+      throw new TenantAuthorityUnavailableError("Tenant snapshot state is ambiguous");
+    }
+    return withDerivedCredentialVersions(rawState);
+  }
+
+  /**
+   * Read the durable user/membership authority used by JWT gates and login.
+   * Normalized tables win whenever they exist; the durable snapshot row is used
+   * only for legacy deployments without normalized tables. Without persistence
+   * (local dev/tests) the in-process store remains the authority.
+   */
+  async getAuthoritativeAuthUserById(
+    userId: string,
+    orgId?: string,
+  ): Promise<{ user: UserRecord; membership: MembershipRecord | null } | null> {
+    const pool = this.persistencePool();
+    if (!pool) {
+      const user = this.getUserById(userId);
+      if (!user) return null;
+      const membership = orgId ? this.getMembershipForUser(userId, orgId) : null;
+      return {
+        user: { ...user, credentialVersion: credentialVersionForPasswordHash(user.passwordHash) },
+        membership,
+      };
+    }
+    const normalized = await readNormalizedAuthUser(pool, { userId, orgId });
+    if (normalized !== null) {
+      if (!normalized.user) return null;
+      const membership = orgId
+        ? normalized.memberships.find((m) => m.orgId === orgId) ?? null
+        : normalized.memberships[0] ?? null;
+      return { user: normalized.user, membership };
+    }
+    const state = await this.readAuthoritativeSnapshotState(pool);
+    if (!state) return null;
+    const user = state.users.find((u) => u.id === userId);
+    if (!user) return null;
+    const membership = orgId
+      ? state.memberships.find((m) => m.userId === userId && m.orgId === orgId) ?? null
+      : state.memberships.find((m) => m.userId === userId) ?? null;
+    return { user, membership };
+  }
+
+  async getAuthoritativeAuthUserByEmail(
+    email: string,
+  ): Promise<{ user: UserRecord; memberships: MembershipRecord[] } | null> {
+    const normalizedEmail = email.trim().toLowerCase();
+    const pool = this.persistencePool();
+    if (!pool) {
+      const user = this.getUserByEmail(normalizedEmail);
+      if (!user) return null;
+      return {
+        user: { ...user, credentialVersion: credentialVersionForPasswordHash(user.passwordHash) },
+        memberships: this.listMembershipsForUser(user.id),
+      };
+    }
+    const normalized = await readNormalizedAuthUser(pool, { email: normalizedEmail });
+    if (normalized !== null) {
+      if (!normalized.user) return null;
+      return { user: normalized.user, memberships: normalized.memberships };
+    }
+    const state = await this.readAuthoritativeSnapshotState(pool);
+    if (!state) return null;
+    const user = state.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+    if (!user) return null;
+    return {
+      user,
+      memberships: state.memberships.filter((m) => m.userId === user.id),
+    };
+  }
+
+  /**
+   * Atomically validate a recovery token's credential version and replace the
+   * password, rotating the version and revoking all refresh tokens in the same
+   * transaction. Two replicas replaying the same reset token therefore produce
+   * exactly one success.
+   */
+  async resetPasswordAuthoritatively(params: {
+    userId: string;
+    email: string;
+    credentialVersion: string;
+    passwordHash: string;
+  }): Promise<PasswordResetAuthorityResult> {
+    const normalizedEmail = params.email.trim().toLowerCase();
+    if (!this.persistenceEnabled()) {
+      const user = this.users.get(params.userId);
+      if (
+        !user ||
+        user.email.toLowerCase() !== normalizedEmail ||
+        credentialVersionForPasswordHash(user.passwordHash) !== params.credentialVersion
+      ) {
+        return { ok: false, code: "invalid_token" };
+      }
+      user.passwordHash = params.passwordHash;
+      user.credentialVersion = credentialVersionForPasswordHash(params.passwordHash);
+      const refreshTokensRevoked = this.revokeAllRefreshTokensForUser(user.id);
+      return {
+        ok: true,
+        user: { ...user },
+        membership: this.getMembershipForUser(user.id),
+        refreshTokensRevoked,
+      };
+    }
+    return this.withAuthoritativeStateTx<PasswordResetAuthorityResult>((state, now) => {
+      const existing = state.users.find((u) => u.id === params.userId);
+      if (
+        !existing ||
+        existing.email.toLowerCase() !== normalizedEmail ||
+        credentialVersionForPasswordHash(existing.passwordHash) !== params.credentialVersion
+      ) {
+        return { changed: false, result: { ok: false, code: "invalid_token" } };
+      }
+      const nextUser: UserRecord = {
+        ...existing,
+        passwordHash: params.passwordHash,
+        credentialVersion: credentialVersionForPasswordHash(params.passwordHash),
+      };
+      let refreshTokensRevoked = 0;
+      const refreshTokens = (state.refreshTokens ?? []).map((token) => {
+        if (token.userId === existing.id && !token.revokedAt) {
+          refreshTokensRevoked += 1;
+          return { ...token, revokedAt: now };
+        }
+        return token;
+      });
+      const membership = state.memberships.find((m) => m.userId === existing.id) ?? null;
+      return {
+        changed: true,
+        state: {
+          ...state,
+          users: state.users.map((u) => (u.id === existing.id ? nextUser : u)),
+          refreshTokens,
+        },
+        result: {
+          ok: true,
+          user: nextUser,
+          membership,
+          refreshTokensRevoked,
+        },
+      };
+    });
+  }
+
+  /**
+   * Atomically consume an invitation, create the user/membership when needed,
+   * and persist the consumed invitation id in the same locked transaction.
+   * Keeping the user merge inside the lock closes both the same-token replay
+   * race and the two-invitations-one-email duplicate user race across replicas.
+   */
+  async acceptInvitationAuthoritatively(params: {
+    jti: string;
+    orgId: string;
+    email: string;
+    fullName: string;
+    role: EnterpriseRole;
+    passwordHash?: string;
+  }): Promise<InvitationAcceptanceAuthorityResult> {
+    const normalizedEmail = params.email.trim().toLowerCase();
+    if (!this.persistenceEnabled()) {
+      if (this.isInvitationConsumed(params.jti)) {
+        return { status: "invitation_already_used" };
+      }
+      const org = this.orgs.get(params.orgId);
+      if (!org) return { status: "invitation_invalid" };
+      let user = this.getUserByEmail(normalizedEmail);
+      if (user) {
+        const existing = this.getMembershipForUser(user.id, params.orgId);
+        if (existing) {
+          this.consumeInvitation(params.jti);
+          return { status: "membership_exists", membershipId: existing.id };
+        }
+      } else if (!params.passwordHash) {
+        return { status: "password_required" };
+      }
+      this.consumeInvitation(params.jti);
+      if (!user) {
+        user = this.createUser({
+          email: normalizedEmail,
+          fullName: params.fullName,
+          passwordHash: params.passwordHash!,
+        });
+      }
+      const membership = this.addMembership(params.orgId, user.id, params.role);
+      return {
+        status: "accepted",
+        user: { ...user },
+        membership: { ...membership },
+        organization: { ...org },
+      };
+    }
+    return this.withAuthoritativeStateTx<InvitationAcceptanceAuthorityResult>((state, now) => {
+      const consumed = [...(state.consumedInvitationIds ?? [])];
+      if (consumed.includes(params.jti)) {
+        return { changed: false, result: { status: "invitation_already_used" } };
+      }
+      const org = state.orgs.find((o) => o.id === params.orgId);
+      if (!org) return { changed: false, result: { status: "invitation_invalid" } };
+      const existingUser = state.users.find(
+        (u) => u.email.toLowerCase() === normalizedEmail,
+      );
+      if (existingUser) {
+        const existingMembership = state.memberships.find(
+          (m) => m.userId === existingUser.id && m.orgId === params.orgId,
+        );
+        if (existingMembership) {
+          const nextConsumed = [...consumed];
+          if (!nextConsumed.includes(params.jti)) {
+            if (nextConsumed.length >= 10_000) nextConsumed.shift();
+            nextConsumed.push(params.jti);
+          }
+          return {
+            changed: true,
+            state: { ...state, consumedInvitationIds: nextConsumed },
+            result: {
+              status: "membership_exists",
+              membershipId: existingMembership.id,
+            },
+          };
+        }
+      } else if (!params.passwordHash) {
+        return { changed: false, result: { status: "password_required" } };
+      }
+      const user: UserRecord =
+        existingUser ?? {
+          id: randomUUID(),
+          email: normalizedEmail,
+          fullName: params.fullName.trim(),
+          passwordHash: params.passwordHash!,
+          credentialVersion: credentialVersionForPasswordHash(params.passwordHash!),
+          createdAt: now,
+        };
+      const membership: MembershipRecord = {
+        id: randomUUID(),
+        orgId: params.orgId,
+        userId: user.id,
+        role: params.role,
+        createdAt: now,
+      };
+      const nextConsumed = [...consumed];
+      if (!nextConsumed.includes(params.jti)) {
+        if (nextConsumed.length >= 10_000) nextConsumed.shift();
+        nextConsumed.push(params.jti);
+      }
+      return {
+        changed: true,
+        state: {
+          ...state,
+          users: existingUser ? state.users : [...state.users, user],
+          memberships: [...state.memberships, membership],
+          consumedInvitationIds: nextConsumed,
+        },
+        result: {
+          status: "accepted",
+          user,
+          membership,
+          organization: org,
+        },
+      };
+    });
+  }
+
+  /**
+   * Atomically rotate a refresh token against the durable state. A replica
+   * that still has a pre-reset token in memory sees revoked_at from the
+   * committed snapshot/normalized row and refuses it.
+   */
+  async rotateRefreshTokenAuthoritatively(params: {
+    tokenHash: string;
+    nextTokenHash: string;
+    nextExpiresAt: string;
+  }): Promise<RefreshRotationAuthorityResult> {
+    return this.withAuthoritativeStateTx<RefreshRotationAuthorityResult>((state, now) => {
+      const tokens = state.refreshTokens ?? [];
+      const existing = tokens.find((t) => t.tokenHash === params.tokenHash);
+      if (!existing) return { changed: false, result: { ok: false, reason: "invalid" } };
+      if (existing.replacedBy) {
+        let changed = false;
+        const revoked = tokens.map((token) => {
+          if (token.familyId === existing.familyId && !token.revokedAt) {
+            changed = true;
+            return { ...token, revokedAt: now };
+          }
+          return token;
+        });
+        return changed
+          ? {
+              changed: true,
+              state: { ...state, refreshTokens: revoked },
+              result: {
+                ok: false,
+                reason: "reuse_detected",
+                familyId: existing.familyId,
+              },
+            }
+          : {
+              changed: false,
+              result: {
+                ok: false,
+                reason: "reuse_detected",
+                familyId: existing.familyId,
+              },
+            };
+      }
+      if (existing.revokedAt) {
+        return {
+          changed: false,
+          result: { ok: false, reason: "revoked", familyId: existing.familyId },
+        };
+      }
+      if (new Date(existing.expiresAt).getTime() <= Date.now()) {
+        return {
+          changed: true,
+          state: {
+            ...state,
+            refreshTokens: tokens.map((token) =>
+              token.id === existing.id ? { ...token, revokedAt: now } : token,
+            ),
+          },
+          result: { ok: false, reason: "expired", familyId: existing.familyId },
+        };
+      }
+      if (!state.users.some((u) => u.id === existing.userId)) {
+        return { changed: false, result: { ok: false, reason: "invalid" } };
+      }
+      const next: RefreshTokenRecord = {
+        id: randomUUID(),
+        userId: existing.userId,
+        orgId: existing.orgId,
+        tokenHash: params.nextTokenHash,
+        familyId: existing.familyId,
+        expiresAt: params.nextExpiresAt,
+        revokedAt: null,
+        replacedBy: null,
+        createdAt: now,
+      };
+      const nextTokens = tokens.map((token) =>
+        token.id === existing.id
+          ? { ...token, revokedAt: now, replacedBy: next.id }
+          : token,
+      );
+      nextTokens.push(next);
+      return {
+        changed: true,
+        state: { ...state, refreshTokens: nextTokens },
+        result: { ok: true, record: next },
+      };
+    });
   }
 
   // ---- Security Monitoring Events ----

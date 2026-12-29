@@ -9,7 +9,7 @@ import {
 } from '../services/operator-sessions.js';
 import { verifyAccessTokenShared } from '../services/enterprise-auth.js';
 import { tenantStore } from '../services/tenant-store.js';
-import { revalidatedEnterpriseUser } from './rbac.js';
+import { revalidatedEnterpriseUserAuthoritative } from './rbac.js';
 import {
   operatorOnlyViolation,
   orgScopeViolation,
@@ -565,7 +565,12 @@ export async function requireApiKeyOrEnterprise(
       // QT-52: this is the second JWT entry point. Without the same
       // revalidation applied by requireEnterpriseAuth, a removed member's
       // still-valid token would keep authenticating through the mixed gate.
-      const user = revalidatedEnterpriseUser(claims);
+      let user;
+      try {
+        user = await revalidatedEnterpriseUserAuthoritative(claims);
+      } catch {
+        user = null;
+      }
       if (!user) {
         return reply.code(401).send({
           error: 'Membership is no longer active for this organisation',

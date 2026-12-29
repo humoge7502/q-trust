@@ -141,6 +141,20 @@ function jwtSecret(): Buffer {
   return Buffer.from("qtrust-enterprise-dev-jwt-secret-change-in-prod-v1", "utf8");
 }
 
+/**
+ * QT-86: derive the opaque credential version from the canonical password
+ * hash. The normalized users table owns password_hash, so every replica
+ * computes the same version without needing a separate snapshot fallback or
+ * a schema change. This is a keyed rotation marker, not a password hash.
+ */
+export function credentialVersionForPasswordHash(passwordHash: string): string {
+  // codeql[js/insufficient-password-hash]
+  return createHmac("sha256", jwtSecret())
+    .update("qtrust-enterprise-credential-version:")
+    .update(passwordHash)
+    .digest("base64url");
+}
+
 const SCRYPT2_N = 32768;
 const SCRYPT2_R = 8;
 const SCRYPT2_P = 1;

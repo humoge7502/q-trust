@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
+  credentialVersionForPasswordHash,
   hashPasswordAsync,
   RECOVERY_TOKEN_TTL_SECONDS,
   revokeAccessTokenShared,
@@ -24,7 +25,7 @@ import {
 import {
   issueRefreshToken,
   revokeRefreshToken,
-  rotateRefreshToken,
+  rotateRefreshTokenAuthoritative,
 } from "../services/refresh-tokens.js";
 import {
   requireEnterpriseAuth,
@@ -168,7 +169,18 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         return reply.code(429).send({ error: "Too many failed login attempts. Try again later." });
       }
       try {
-        const user = tenantStore.getUserByEmail(body.email);
+        let authUser: Awaited<
+          ReturnType<typeof tenantStore.getAuthoritativeAuthUserByEmail>
+        > | null;
+        try {
+          authUser = await tenantStore.getAuthoritativeAuthUserByEmail(body.email);
+        } catch {
+          return reply.code(503).send({
+            error: "Enterprise account state is temporarily unavailable",
+            code: "enterprise_authority_unavailable",
+          });
+        }
+        const user = authUser?.user ?? null;
         // QT-87: unknown accounts verify against a dummy hash with the same
         // scrypt work, and hashing is async so attempts do not block the loop.
         const passwordOk = await verifyPasswordOrDummy(body.password, user?.passwordHash);
@@ -178,7 +190,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           return reply.code(401).send({ error: "Invalid email or password" });
         }
         recordLoginSuccess(body.email);
-        const memberships = tenantStore.listMembershipsForUser(user.id);
+        const memberships = authUser?.memberships ?? [];
         if (memberships.length === 0) {
           trackAnalytics(request.log, "login_failed", { reason: "no_membership" });
           return reply.code(403).send({ error: "User has no active organization membership" });
@@ -251,7 +263,15 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     },
     async (request, reply) => {
       const body = request.body as { refreshToken: string };
-      const rotated = rotateRefreshToken(body.refreshToken);
+      let rotated;
+      try {
+        rotated = await rotateRefreshTokenAuthoritative(body.refreshToken);
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
+        });
+      }
       if (!rotated.ok) {
         return reply.code(401).send({
           error: "Invalid, expired, or revoked refresh token",
@@ -413,73 +433,72 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           code: "invitation_invalid",
         });
       }
-      const org = tenantStore.getOrganization(invitation.orgId);
-      if (!org) {
-        return reply.code(400).send({
-          error: "Invalid or expired invitation token",
-          code: "invitation_invalid",
+      let authUser: Awaited<
+        ReturnType<typeof tenantStore.getAuthoritativeAuthUserByEmail>
+      > | null;
+      try {
+        authUser = await tenantStore.getAuthoritativeAuthUserByEmail(invitation.email);
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
         });
       }
-      if (tenantStore.isInvitationConsumed(invitation.jti)) {
-        return reply.code(409).send({
-          error: "This invitation has already been accepted or used",
-          code: "invitation_already_used",
-        });
-      }
-      let user = tenantStore.getUserByEmail(invitation.email);
-      if (user) {
-        const existing = tenantStore.getMembershipForUser(user.id, invitation.orgId);
-        if (existing) {
-          tenantStore.consumeInvitation(invitation.jti);
-          return reply.code(409).send({
-            error: "This user is already a member of the organization",
-            code: "membership_exists",
-            membershipId: existing.id,
-          });
-        }
-      } else if (!body.password) {
+      const existingUser = authUser?.user ?? null;
+      if (!existingUser && !body.password) {
         return reply.code(400).send({
           error: "A password is required to accept an invitation for a new account",
           code: "password_required",
         });
       }
       let passwordHash: string | undefined;
-      if (!user) {
+      if (!existingUser) {
         passwordHash = await hashPasswordAsync(body.password!);
       }
-      if (tenantStore.isInvitationConsumed(invitation.jti)) {
+      let accepted: Awaited<
+        ReturnType<typeof tenantStore.acceptInvitationAuthoritatively>
+      >;
+      try {
+        accepted = await tenantStore.acceptInvitationAuthoritatively({
+          jti: invitation.jti,
+          orgId: invitation.orgId,
+          email: invitation.email,
+          fullName: invitation.fullName,
+          role: invitation.role,
+          passwordHash,
+        });
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
+        });
+      }
+      if (accepted.status === "invitation_already_used") {
         return reply.code(409).send({
           error: "This invitation has already been accepted or used",
           code: "invitation_already_used",
         });
       }
-      if (!user) {
-        user = tenantStore.getUserByEmail(invitation.email);
-        if (user) {
-          const existing = tenantStore.getMembershipForUser(user.id, invitation.orgId);
-          if (existing) {
-            tenantStore.consumeInvitation(invitation.jti);
-            return reply.code(409).send({
-              error: "This user is already a member of the organization",
-              code: "membership_exists",
-              membershipId: existing.id,
-            });
-          }
-        }
-      }
-      tenantStore.consumeInvitation(invitation.jti);
-      if (!user) {
-        user = tenantStore.createUser({
-          email: invitation.email,
-          fullName: invitation.fullName,
-          passwordHash: passwordHash!,
+      if (accepted.status === "membership_exists") {
+        return reply.code(409).send({
+          error: "This user is already a member of the organization",
+          code: "membership_exists",
+          membershipId: accepted.membershipId,
         });
       }
-      const membership = tenantStore.addMembership(
-        invitation.orgId,
-        user.id,
-        invitation.role,
-      );
+      if (accepted.status === "invitation_invalid") {
+        return reply.code(400).send({
+          error: "Invalid or expired invitation token",
+          code: "invitation_invalid",
+        });
+      }
+      if (accepted.status === "password_required") {
+        return reply.code(400).send({
+          error: "A password is required to accept an invitation for a new account",
+          code: "password_required",
+        });
+      }
+      const { user, membership, organization: org } = accepted;
       tenantStore.appendAuditLog({
         orgId: invitation.orgId,
         actorUserId: user.id,
@@ -511,13 +530,22 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     },
     async (request, reply) => {
       const body = request.body as { email: string };
-      const user = tenantStore.getUserByEmail(body.email);
+      let user = null;
+      try {
+        user = (await tenantStore.getAuthoritativeAuthUserByEmail(body.email))?.user ?? null;
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
+        });
+      }
       let issued: { token: string; expiresAt: string } | null = null;
       if (user) {
         issued = signRecoveryToken({
           userId: user.id,
           email: user.email,
-          version: user.credentialVersion ?? "initial",
+          version:
+            user.credentialVersion ?? credentialVersionForPasswordHash(user.passwordHash),
         });
         await deliverEmailToken({
           to: user.email,
@@ -552,38 +580,45 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     async (request, reply) => {
       const body = request.body as { token: string; password: string };
       const payload = verifyRecoveryToken(body.token);
-      const user = payload ? tenantStore.getUserById(payload.sub) : null;
-      if (
-        !payload ||
-        !user ||
-        user.email.toLowerCase() !== payload.email.toLowerCase() ||
-        payload.pv !== (user.credentialVersion ?? "initial")
-      ) {
+      if (!payload) {
         return reply.code(400).send({
           error: "Invalid, expired, or already-used password reset token",
           code: "password_reset_invalid",
         });
       }
-      const updated = tenantStore.updateUserPassword(
-        user.id,
-        await hashPasswordAsync(body.password),
-      );
-      if (!updated) {
+      const passwordHash = await hashPasswordAsync(body.password);
+      let reset: Awaited<
+        ReturnType<typeof tenantStore.resetPasswordAuthoritatively>
+      >;
+      try {
+        reset = await tenantStore.resetPasswordAuthoritatively({
+          userId: payload.sub,
+          email: payload.email,
+          credentialVersion: payload.pv,
+          passwordHash,
+        });
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
+        });
+      }
+      if (!reset.ok) {
         return reply.code(400).send({
           error: "Invalid, expired, or already-used password reset token",
           code: "password_reset_invalid",
         });
       }
-      const refreshTokensRevoked = tenantStore.revokeAllRefreshTokensForUser(user.id);
-      const membership = tenantStore.getMembershipForUser(user.id);
+      const refreshTokensRevoked = reset.refreshTokensRevoked;
+      const membership = reset.membership;
       if (membership) {
         tenantStore.appendAuditLog({
           orgId: membership.orgId,
-          actorUserId: user.id,
-          actorEmail: user.email,
+          actorUserId: reset.user.id,
+          actorEmail: reset.user.email,
           action: "auth.password_reset",
           resourceType: "user",
-          resourceId: user.id,
+          resourceId: reset.user.id,
         });
       }
       return reply.code(200).send({ reset: true, refreshTokensRevoked });
