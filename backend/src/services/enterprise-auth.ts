@@ -348,7 +348,10 @@ export function signAccessToken(params: {
 }
 
 /** Verify HS256 JWT signature, issuer, and expiry. */
-export function verifyAccessToken(token: string): AccessTokenClaims | null {
+function verifyAccessTokenClaims(
+  token: string,
+  ignoreFamilyRevocation: boolean,
+): AccessTokenClaims | null {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [headerB64, payloadB64, sigB64] = parts;
@@ -377,12 +380,30 @@ export function verifyAccessToken(token: string): AccessTokenClaims | null {
       ) {
         return null;
       }
-      if (tenantStore.isRefreshTokenFamilyRevoked(claims.familyId)) return null;
+      if (!ignoreFamilyRevocation && tenantStore.isRefreshTokenFamilyRevoked(claims.familyId)) {
+        return null;
+      }
     }
     return claims;
   } catch {
     return null;
   }
+}
+
+export function verifyAccessToken(token: string): AccessTokenClaims | null {
+  return verifyAccessTokenClaims(token, false);
+}
+
+/**
+ * QT-52/QT-108: verify signature/expiry/claims while leaving family-revocation
+ * classification to the caller. Used only to distinguish a removed membership
+ * (`membership_revoked`) from an ordinary revoked/logged-out family; it must
+ * never be used as an authorization success path.
+ */
+export function verifyAccessTokenIgnoringFamilyRevocation(
+  token: string,
+): AccessTokenClaims | null {
+  return verifyAccessTokenClaims(token, true);
 }
 
 // ---- CTO-J: stateless email-verification tokens ----
