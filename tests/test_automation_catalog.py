@@ -9,25 +9,68 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts.check_automation_catalog import expected_shim, validate
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _is_wsl_bash(candidate: Path) -> bool:
+    """Reject the WSL launcher, which lives under the Windows directory."""
+    windows_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    if not windows_root:
+        return False
+    try:
+        candidate.resolve(strict=False).relative_to(
+            Path(windows_root).resolve(strict=False)
+        )
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _windows_git_bash_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(variable)
+        if base:
+            git = Path(base) / "Git"
+            candidates.extend(
+                [git / "bin" / "bash.exe", git / "usr" / "bin" / "bash.exe"]
+            )
+    local_app_data = os.environ.get("LocalAppData")
+    if local_app_data:
+        git = Path(local_app_data) / "Programs" / "Git"
+        candidates.extend(
+            [git / "bin" / "bash.exe", git / "usr" / "bin" / "bash.exe"]
+        )
+    return candidates
+
+
+def _path_posix_bash() -> Path | None:
+    """Find a non-WSL bash on PATH, including portable Git Bash installs."""
+    for raw_entry in os.environ.get("PATH", "").split(os.pathsep):
+        directory = raw_entry.strip('"')
+        if not directory:
+            continue
+        for name in ("bash.exe", "bash"):
+            candidate = Path(directory) / name
+            if candidate.is_file() and not _is_wsl_bash(candidate):
+                return candidate
+    return None
+
+
 def _posix_bash() -> str | None:
     """Return a POSIX-capable bash; prefer Git Bash over WSL on Windows."""
     if os.name != "nt":
         return shutil.which("bash")
-    program_files = os.environ.get("ProgramFiles", "")
-    candidates = [
-        Path(program_files) / "Git" / "bin" / "bash.exe",
-        Path(program_files) / "Git" / "usr" / "bin" / "bash.exe",
-        Path(os.environ.get("ProgramFiles(x86)", "")) / "Git" / "bin" / "bash.exe",
-    ]
-    for candidate in candidates:
+    for candidate in _windows_git_bash_candidates():
         if candidate.is_file():
             return str(candidate)
+    path_bash = _path_posix_bash()
+    if path_bash is not None:
+        return str(path_bash)
     return None
 
 
@@ -208,6 +251,56 @@ class ActualEntryPointTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.compare([BASH, (ROOT / "ops/scripts" / name).as_posix(), "--help"],
                              [BASH, (ROOT / "scripts" / name).as_posix(), "--help"])
+
+
+class PosixBashDetectionTests(unittest.TestCase):
+    def test_path_prefers_portable_git_bash_over_wsl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            windows = root / "Windows"
+            system32 = windows / "System32"
+            portable = root / "PortableGit" / "bin"
+            system32.mkdir(parents=True)
+            portable.mkdir(parents=True)
+            wsl_bash = system32 / "bash.exe"
+            portable_bash = portable / "bash.exe"
+            wsl_bash.write_text("")
+            portable_bash.write_text("")
+            env = {
+                "SystemRoot": str(windows),
+                "WINDIR": str(windows),
+                "PATH": os.pathsep.join([str(system32), str(portable)]),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                self.assertEqual(_path_posix_bash(), portable_bash)
+
+    def test_path_ignores_wsl_only_installation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            windows = Path(tmp) / "Windows"
+            system32 = windows / "System32"
+            system32.mkdir(parents=True)
+            (system32 / "bash.exe").write_text("")
+            env = {
+                "SystemRoot": str(windows),
+                "WINDIR": str(windows),
+                "PATH": str(system32),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                self.assertIsNone(_path_posix_bash())
+
+    def test_per_user_git_installation_is_a_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local_app_data = Path(tmp) / "LocalAppData"
+            bash = local_app_data / "Programs" / "Git" / "bin" / "bash.exe"
+            bash.parent.mkdir(parents=True)
+            bash.write_text("")
+            env = {
+                "LocalAppData": str(local_app_data),
+                "ProgramFiles": "",
+                "ProgramFiles(x86)": "",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                self.assertIn(bash, _windows_git_bash_candidates())
 
 
 if __name__ == "__main__":
