@@ -12,7 +12,7 @@ info:
       EIP-712 gasless relay (no wallet needed).
     - **Migrations**: record and track post-quantum migration progress.
     - **Trust Evaluation**: policy-based PQC readiness scoring.
-    - **Credentials**: W3C VC v2.0 issuance and fail-closed cryptographic verification (Ed25519Signature2020), byte-compatible with the Python SDK.
+    - **Credentials**: W3C VC v1.1-context issuance and fail-closed cryptographic verification (QTrustEd25519Signature canonical-JSON proof; legacy Ed25519Signature2020 accepted with the v2 context), byte-compatible with the Python SDK.
     - **Revocation / Policy / Schema / Trust-Anchor**: on-chain contract queries.
     - **Webhooks**: Redis-backed event subscriptions.
     - **Legacy**: pre-v1 alias routes (deprecated, sunset 2026-12-31).
@@ -771,10 +771,11 @@ paths:
     post:
       operationId: issueCredential
       tags: [credentials]
-      summary: Issue a signed verifiable credential (Ed25519Signature2020)
+      summary: Issue a signed verifiable credential (QTrustEd25519Signature)
       description: |
-        API-key gated. Issues a W3C Verifiable Credential v2.0 signed with
-        Ed25519Signature2020 under the backend's configured issuer key
+        API-key gated. Issues a W3C Verifiable Credential with the VC v1.1
+        context and a QTrustEd25519Signature canonical-JSON proof under the
+        backend's configured issuer key
         (`QTRUST_VC_ISSUER_KEY`; a deterministic dev key is generated when
         unset). The issuer is a self-contained `did:key` so the credential can
         be verified offline by `POST /v1/credentials/verify` or the Python
@@ -2080,16 +2081,31 @@ components:
 
     StatsResponse:
       type: object
-      required: [totalScans, totalFindings, riskLevels, complianceScores, scanHistory, timestamp]
+      required: [totalScans, totalFindings, retainedScans, retainedFindings, scope, retention, historyPersistent, scanHistory, timestamp]
       properties:
-        totalScans: { type: integer }
-        totalFindings: { type: integer }
-        riskLevels:
+        totalScans:
+          type: integer
+          description: Compatibility alias for retainedScans; deployment-wide scans in the retained window.
+        totalFindings:
+          type: integer
+          description: Compatibility alias for retainedFindings; findings in retained scans.
+        retainedScans:
+          type: integer
+          description: Deployment-wide scans in the bounded retained history window.
+        retainedFindings:
+          type: integer
+          description: Findings in the bounded retained history window.
+        scope:
+          type: string
+          enum: [deployment]
+        retention:
           type: object
-          additionalProperties: { type: integer }
-        complianceScores:
-          type: object
-          additionalProperties: { type: integer }
+          required: [maxEntries, rollingWindow, oldestEntryAt]
+          properties:
+            maxEntries: { type: integer }
+            rollingWindow: { type: boolean }
+            oldestEntryAt: { type: string, format: date-time, nullable: true }
+        historyPersistent: { type: boolean }
         scanHistory:
           type: array
           items:
@@ -2455,7 +2471,7 @@ components:
       properties:
         credential:
           type: object
-          description: The full signed W3C Verifiable Credential (Ed25519Signature2020 proof attached)
+          description: The full signed W3C Verifiable Credential (QTrustEd25519Signature proof attached)
         credential_id:
           type: string
           description: URN:uuid credential identifier
@@ -2473,7 +2489,7 @@ components:
           format: date-time
         proof_type:
           type: string
-          description: e.g. Ed25519Signature2020
+          description: QTrustEd25519Signature
         note:
           type: string
 
@@ -2786,7 +2802,7 @@ components:
           properties:
             type:
               type: string
-              example: Ed25519Signature2020
+              example: QTrustEd25519Signature
             created:
               type: string
               format: date-time

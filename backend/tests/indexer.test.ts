@@ -1,4 +1,11 @@
-﻿import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { decodeEventLog, encodeAbiParameters, encodeEventTopics, type Abi } from "viem";
+import { AssetRegistryAbi } from "../src/lib/abis.js";
+import { fanOut } from "../src/services/webhook.js";
+
+const ORG_ADDRESS = "0x1111111111111111111111111111111111111111";
+const VENDOR_ADDRESS = "0x2222222222222222222222222222222222222222";
+const ORG_TWO_ADDRESS = "0x3333333333333333333333333333333333333333";
 
 /**
  * QT-07/QT-08 poll-loop contract:
@@ -20,6 +27,8 @@ const hoisted = vi.hoisted(() => ({
   head: 105n,
   getLogsThrows: false,
   logsByEvent: {} as Record<string, unknown[]>,
+  fanOut: vi.fn().mockResolvedValue(undefined),
+  owners: new Map<string, string>(),
 }));
 
 vi.mock("pg", () => {
@@ -35,6 +44,15 @@ vi.mock("pg", () => {
         rows: [{ min_block: hoisted.cursor, n: hoisted.cursorStored ? 1 : 0 }],
         rowCount: 1,
       };
+    }
+    const ownerLookup = /^SELECT (org_did|vendor_did) FROM (assets|attestations|migrations) WHERE (?:asset_id|attestation_id|migration_id)=\$1$/.exec(
+      text.trim(),
+    );
+    if (ownerLookup) {
+      const column = ownerLookup[1]!;
+      const table = ownerLookup[2]!;
+      const owner = hoisted.owners.get(`${table}:${String(recordedParams[0])}`);
+      return { rows: owner ? [{ [column]: owner }] : [], rowCount: owner ? 1 : 0 };
     }
     if (
       text.includes("INSERT INTO attestations") &&
@@ -69,7 +87,7 @@ vi.mock("../src/services/rpc-pool.js", () => ({
 }));
 
 vi.mock("../src/services/webhook.js", () => ({
-  fanOut: vi.fn().mockResolvedValue(undefined),
+  fanOut: hoisted.fanOut,
 }));
 
 vi.mock("../src/lib/abis.js", async (importOriginal) => {
@@ -108,6 +126,9 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     hoisted.head = 105n;
     hoisted.getLogsThrows = false;
     hoisted.logsByEvent = {};
+    vi.mocked(fanOut).mockReset();
+    vi.mocked(fanOut).mockResolvedValue(undefined);
+    hoisted.owners.clear();
   });
 
   afterEach(async () => {
@@ -121,9 +142,23 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
   });
 
   async function start() {
+    // Prime the mocked webhook module before concurrent dynamic imports
+    // race on its first evaluation after vi.resetModules().
+    await import("../src/services/webhook.js");
     indexer = await import("../src/services/indexer.js");
     await indexer.startIndexer();
     return indexer;
+  }
+
+  async function flushFanOut() {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  async function waitForFanOut(expected: number) {
+    for (let i = 0; i < 100; i++) {
+      if (hoisted.fanOut.mock.calls.length >= expected) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
   }
 
   function attestationBlocks(): string[] {
@@ -218,6 +253,150 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     expect(idx.getIndexerStatus().lagBlocks).toBe(5);
   });
 
+  it("routes update, retirement, revocation and verification events to their resolved owners", async () => {
+    hoisted.owners.set("assets:0xasset1", ORG_ADDRESS);
+    hoisted.owners.set("attestations:0xatt1", VENDOR_ADDRESS);
+    hoisted.owners.set("migrations:0xmig1", ORG_TWO_ADDRESS);
+    hoisted.logsByEvent = {
+      CBOMUpdated: [
+        log(100, 0, {
+          assetId: "0xasset1",
+          newCbomHash: "0xhash2",
+          newMetadataURI: "ipfs://updated",
+          timestamp: 1700000001,
+        }),
+      ],
+      CBOMRetired: [log(100, 1, { assetId: "0xasset1", timestamp: 1700000002 })],
+      AttestationRevoked: [log(100, 2, { attestationId: "0xatt1", timestamp: 1700000004 })],
+      MigrationVerified: [
+        log(100, 3, { migrationId: "0xmig1", verifiedBy: "0xverifier", timestamp: 1700000006 }),
+      ],
+    };
+
+    const idx = await start();
+    idx.stopIndexer();
+    await waitForFanOut(4);
+
+    const routed = hoisted.fanOut.mock.calls.map(([orgDid, type, payload]) => ({
+      orgDid,
+      type,
+      payload,
+    })) as Array<{ orgDid: string; type: string; payload: Record<string, unknown> }>;
+    expect(routed.map((call) => call.type).sort()).toEqual(
+      [
+        "assets.retired",
+        "assets.updated",
+        "attestations.revoked",
+        "migrations.verified",
+      ].sort(),
+    );
+    expect(routed.find((call) => call.type === "assets.updated")?.orgDid).toBe(ORG_ADDRESS);
+    expect(routed.find((call) => call.type === "assets.retired")?.orgDid).toBe(ORG_ADDRESS);
+    expect(routed.find((call) => call.type === "attestations.revoked")?.orgDid).toBe(VENDOR_ADDRESS);
+    expect(routed.find((call) => call.type === "migrations.verified")?.orgDid).toBe(ORG_TWO_ADDRESS);
+    expect(routed.find((call) => call.type === "assets.updated")?.payload).toMatchObject({
+      event: "assets.updated",
+      args: { assetId: "0xasset1" },
+    });
+    expect(
+      hoisted.calls.some(
+        (call) =>
+          call.sql === "SELECT org_did FROM assets WHERE asset_id=$1" &&
+          call.params[0] === "0xasset1",
+      ),
+    ).toBe(true);
+    expect(
+      hoisted.calls.some(
+        (call) =>
+          call.sql === "SELECT vendor_did FROM attestations WHERE attestation_id=$1" &&
+          call.params[0] === "0xatt1",
+      ),
+    ).toBe(true);
+    expect(
+      hoisted.calls.some(
+        (call) =>
+          call.sql === "SELECT org_did FROM migrations WHERE migration_id=$1" &&
+          call.params[0] === "0xmig1",
+      ),
+    ).toBe(true);
+  });
+
+  it("resolves the owner for direct and id-only event types", async () => {
+    hoisted.owners.set("assets:0xasset1", ORG_ADDRESS);
+    hoisted.owners.set("attestations:0xatt1", VENDOR_ADDRESS);
+    hoisted.owners.set("migrations:0xmig1", ORG_TWO_ADDRESS);
+    const idx = await import("../src/services/indexer.js");
+
+    expect(await idx.resolveEventOwner("assets", { orgDid: ORG_ADDRESS })).toBe(ORG_ADDRESS);
+    expect(await idx.resolveEventOwner("assets.updated", { assetId: "0xasset1" })).toBe(ORG_ADDRESS);
+    expect(await idx.resolveEventOwner("assets.retired", { assetId: "0xasset1" })).toBe(ORG_ADDRESS);
+    expect(await idx.resolveEventOwner("attestations", { vendorDid: VENDOR_ADDRESS })).toBe(
+      VENDOR_ADDRESS,
+    );
+    expect(await idx.resolveEventOwner("attestations.revoked", { attestationId: "0xatt1" })).toBe(
+      VENDOR_ADDRESS,
+    );
+    expect(await idx.resolveEventOwner("migrations", { orgDid: ORG_TWO_ADDRESS })).toBe(
+      ORG_TWO_ADDRESS,
+    );
+    expect(await idx.resolveEventOwner("migrations.verified", { migrationId: "0xmig1" })).toBe(
+      ORG_TWO_ADDRESS,
+    );
+    expect(await idx.resolveEventOwner("assets.updated", { assetId: "0xmissing" })).toBeNull();
+    expect(await idx.resolveEventOwner("attestations.revoked", { attestationId: "0xmissing" })).toBeNull();
+    expect(await idx.resolveEventOwner("migrations.verified", { migrationId: "0xmissing" })).toBeNull();
+    expect(await idx.resolveEventOwner("assets", {})).toBeNull();
+  });
+
+  it("never broadcasts when event ownership cannot be resolved", async () => {
+    hoisted.logsByEvent = {
+      CBOMUpdated: [
+        log(100, 0, {
+          assetId: "0xorphan-asset",
+          newCbomHash: "0xhash",
+          newMetadataURI: "",
+          timestamp: 1700000000,
+        }),
+      ],
+      CBOMRetired: [log(100, 1, { assetId: "0xorphan-asset", timestamp: 1700000001 })],
+      AttestationRevoked: [
+        log(100, 2, { attestationId: "0xorphan-att", timestamp: 1700000002 }),
+      ],
+      MigrationVerified: [
+        log(100, 3, { migrationId: "0xorphan-mig", verifiedBy: "0xv", timestamp: 1700000003 }),
+      ],
+    };
+
+    const idx = await start();
+    idx.stopIndexer();
+    await flushFanOut();
+
+    expect(hoisted.fanOut).not.toHaveBeenCalled();
+    // Unresolved webhook ownership must not stall indexing.
+    expect(idx.getIndexerStatus().lagBlocks).toBe(0);
+  });
+
+  it("does not fan out an owner that cannot be narrowed to an organisation address", async () => {
+    hoisted.owners.set("assets:0xasset-did", "did:qtrust:org-1");
+    hoisted.logsByEvent = {
+      CBOMUpdated: [
+        log(100, 0, {
+          assetId: "0xasset-did",
+          newCbomHash: "0xhash",
+          newMetadataURI: "",
+          timestamp: 1700000000,
+        }),
+      ],
+    };
+
+    const idx = await start();
+    idx.stopIndexer();
+    await flushFanOut();
+
+    expect(hoisted.fanOut).not.toHaveBeenCalled();
+    expect(idx.getIndexerStatus().lagBlocks).toBe(0);
+  });
+
   it("does not index when another replica holds the leader lock", async () => {
     hoisted.lockGranted = false;
     const idx = await start();
@@ -256,5 +435,80 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
       ["5", 0],
       ["5", 1],
     ]);
+  });
+
+  it("dispatches real decoded logs with BigInt arguments as exact decimal strings", async () => {
+    const timestamp = (1n << 256n) - 1n;
+    const assetId = (`0x${"aa".repeat(32)}`) as `0x${string}`;
+    const orgDid = (`0x${"bb".repeat(20)}`) as `0x${string}`;
+    const topics = encodeEventTopics({
+      abi: AssetRegistryAbi as Abi,
+      eventName: "CBOMRegistered",
+      args: { assetId, orgDid },
+    });
+    const data = encodeAbiParameters(
+      [
+        { name: "cbomHash", type: "bytes32" },
+        { name: "metadataURI", type: "string" },
+        { name: "timestamp", type: "uint256" },
+      ],
+      [`0x${"cc".repeat(32)}`, "ipfs://cbom", timestamp],
+    );
+    const decoded = decodeEventLog({
+      abi: AssetRegistryAbi as Abi,
+      eventName: "CBOMRegistered",
+      topics,
+      data,
+    });
+    expect(typeof (decoded.args as { timestamp: unknown }).timestamp).toBe("bigint");
+
+    hoisted.logsByEvent = {
+      CBOMRegistered: [
+        {
+          blockNumber: 100n,
+          logIndex: 7,
+          transactionHash: `0x${"dd".repeat(32)}`,
+          blockHash: `0x${"ee".repeat(32)}`,
+          args: decoded.args,
+        },
+      ],
+    };
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    await start();
+
+    await vi.waitFor(() => expect(fanOut).toHaveBeenCalledTimes(1));
+    const [org, event, payload] = vi.mocked(fanOut).mock.calls[0]!;
+    expect((org as string).toLowerCase()).toBe(orgDid.toLowerCase());
+    expect(event).toBe("assets");
+    expect(payload.eventId).toBe(`0x${"dd".repeat(32)}:7`);
+    expect((payload.args as Record<string, unknown>).timestamp).toBe(timestamp.toString(10));
+    expect(() => JSON.stringify(payload)).not.toThrow();
+  });
+
+  it("logs webhook dispatch failures with the event identity", async () => {
+    vi.mocked(fanOut).mockRejectedValue(new Error("delivery exploded"));
+    hoisted.logsByEvent = {
+      CBOMRegistered: [
+        log(100, 7, {
+          assetId: "0xasset1",
+          orgDid: "0xorg1",
+          cbomHash: "0xhash",
+          metadataURI: "",
+          timestamp: 1700000000,
+        }),
+      ],
+    };
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await start();
+      await vi.waitFor(() => {
+        const messages = spy.mock.calls.map((args) => args.map(String).join(" "));
+        expect(messages.some((m) => m.includes("Indexer webhook dispatch failed"))).toBe(true);
+        expect(messages.some((m) => m.includes("assets") && m.includes("0xtx100-7"))).toBe(true);
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

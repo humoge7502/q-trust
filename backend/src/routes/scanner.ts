@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { Type } from "@sinclair/typebox";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { PACKAGE_VERSION } from "../config.js";
-import { isUnboundOperatorKey, requireApiKey } from "../middleware/auth.js";
+import { isUnboundOperatorKey, requireApiKey, requireOperatorKey } from "../middleware/auth.js";
 import {
   anchorConfigured,
   readLatestAnchor,
@@ -14,6 +14,7 @@ import {
 } from "../services/evidence-anchor.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import { PythonSaturatedError, withPythonSlot } from "../services/python-limiter.js";
+import { subprocessEnv } from "../services/subprocess-env.js";
 import { RepoScanError, scanGithubRepo } from "../services/repo-scan.js";
 import { MAX_SNIPPET_BYTES, scanCodeSnippet } from "../services/snippet-scan.js";
 import {
@@ -88,6 +89,10 @@ async function runInspector(args: string[]): Promise<InspectorResult> {
     const { stdout } = await execFileAsync(pythonBin, [script, ...args], {
       timeout: 60_000,
       maxBuffer: 16 * 1024 * 1024,
+      // QT-82: don't inherit backend secrets; SIGKILL guarantees a timed-out
+      // executor cannot linger past the callback/slot release.
+      killSignal: "SIGKILL",
+      env: subprocessEnv({ forward: ["QTRUST_INSPECTOR_PATH"] }),
     });
     return JSON.parse(stdout);
   });
@@ -194,7 +199,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/source", {
-    preHandler: [requireApiKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -233,7 +238,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/manifests", {
-    preHandler: [requireApiKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -272,7 +277,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/full", {
-    preHandler: [requireApiKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanFullRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -456,21 +461,37 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/compliance/evaluate", {
+    preHandler: [requireApiKey, enforceUsageQuota("reports")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
-    schema: { body: ComplianceEvaluateSchema, response: { 200: ComplianceEvaluateResponseSchema } },
-  }, async (request) => {
+    schema: {
+      body: ComplianceEvaluateSchema,
+      response: {
+        200: ComplianceEvaluateResponseSchema,
+        400: Type.Object({ error: Type.String(), code: Type.String() }),
+      },
+    },
+  }, async (request, reply) => {
     const { findings, framework } = request.body as { findings: InspectorFinding[]; framework: string };
-    const evaluator = framework.toUpperCase() === "CNSA" ? evaluateCNSACompliance : evaluateNISTCompliance;
+    const normalizedFramework = framework.toUpperCase();
+    if (normalizedFramework !== "NIST" && normalizedFramework !== "CNSA") {
+      return reply.code(400).send({
+        error: "framework must be NIST or CNSA",
+        code: "invalid_framework",
+      });
+    }
+    const evaluator =
+      normalizedFramework === "CNSA" ? evaluateCNSACompliance : evaluateNISTCompliance;
     const results = findings.map((f) => ({
       ...f,
       compliance: evaluator(f),
     }));
     const compliant = results.filter((r) => r.compliance.compliant).length;
     const nonCompliant = results.length - compliant;
-    return { framework, results, compliant, nonCompliant, total: results.length };
+    return { framework: normalizedFramework, results, compliant, nonCompliant, total: results.length };
   });
 
   app.post("/v1/compliance/full-report", {
+    preHandler: [requireApiKey, enforceUsageQuota("reports")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: RiskScoreSchema },
   }, async (request) => {
@@ -708,19 +729,25 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     const medium = scored.filter((f) => f.riskLevel === "MEDIUM");
     const safe = scored.filter((f) => f.riskLevel === "NONE" || f.riskLevel === "LOW");
 
+    // QT-109: an empty phase has no work to plan, so it must contribute zero
+    // days and zero cost. Previously Math.max(1, ...) gave every empty phase
+    // at least one day, so even an already-safe inventory produced cost.
+    const phaseDays = (count: number, daysPerFinding: number): number =>
+      count === 0 ? 0 : Math.max(1, count * daysPerFinding);
+
     const phases = [
       {
         phase: 1,
         title: "Critical: Replace Broken Cryptography",
         findings: broken,
-        estimatedDays: Math.max(1, broken.length * 3),
+        estimatedDays: phaseDays(broken.length, 3),
         priority: "CRITICAL",
       },
       {
         phase: 2,
         title: "High: Strengthen Weakened Algorithms",
         findings: weakened,
-        estimatedDays: Math.max(1, weakened.length * 2),
+        estimatedDays: phaseDays(weakened.length, 2),
         priority: "HIGH",
       },
       {
@@ -730,14 +757,14 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
         phase: 3,
         title: "Medium: Review Weakened Cryptography",
         findings: medium,
-        estimatedDays: Math.max(1, medium.length * 1),
+        estimatedDays: phaseDays(medium.length, 1),
         priority: "MEDIUM",
       },
       {
         phase: 4,
         title: "Standard: Validate Safe Algorithms",
         findings: safe,
-        estimatedDays: Math.max(1, safe.length * 0.5),
+        estimatedDays: phaseDays(safe.length, 0.5),
         priority: "LOW",
       },
     ];
@@ -758,13 +785,23 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   app.get("/v1/stats", {
     // Audit M-7: only keyed target hashes are stored, never the absolute
     // resolved filesystem paths of scanned directories.
-    preHandler: requireApiKey,
+    //
+    // QT-104: scan history is deployment-wide (it carries no org ownership),
+    // so an org-bound tenant key must not read it. requireApiKey resolves the
+    // credential, then requireOperatorKey refuses tenant credentials with 403.
+    preHandler: [requireApiKey, requireOperatorKey],
   }, async (request, reply) => {
     let totals: { totalScans: number; totalFindings: number };
+    let retention: {
+      maxEntries: number;
+      rollingWindow: boolean;
+      oldestEntryAt: string | null;
+    };
     let scanHistory: ScanHistoryEntry[];
     try {
-      [totals, scanHistory] = await Promise.all([
+      [totals, retention, scanHistory] = await Promise.all([
         scanHistoryStore.stats(),
+        scanHistoryStore.retention(),
         scanHistoryStore.list(500),
       ]);
     } catch (err) {
@@ -776,9 +813,22 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     // (all-zero / 100) — scan history stores only per-scan finding counts,
     // so honest per-severity or per-framework aggregates cannot be derived
     // here. Removed rather than reported as real metrics.
+    //
+    // QT-104: rows older than `retention.maxEntries` are pruned, so these
+    // counters describe the RETAINED window, not lifetime totals. They are
+    // named and labelled accordingly; `retention` states the bound and the
+    // oldest retained timestamp.
     return {
+      // QT-104 compatibility: totalScans/totalFindings were part of the public
+      // stats contract (the production canary depends on totalScans). Keep
+      // them as aliases for the retained-window counters; retention and the
+      // retained* names make their bounded meaning explicit.
       totalScans: totals.totalScans,
       totalFindings: totals.totalFindings,
+      retainedScans: totals.totalScans,
+      retainedFindings: totals.totalFindings,
+      scope: "deployment",
+      retention,
       historyPersistent: scanHistoryStore.mode === "postgres",
       scanHistory,
       timestamp: new Date().toISOString(),

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
@@ -6,9 +7,15 @@ import {
   signAccessToken,
   signEmailVerificationToken,
   verifyEmailVerificationToken,
-  verifyPassword,
+  verifyPasswordOrDummy,
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
+import {
+  beginLoginAttempt,
+  finishLoginAttempt,
+  recordLoginFailure,
+  recordLoginSuccess,
+} from "../services/login-throttle.js";
 import {
   issueRefreshToken,
   revokeRefreshToken,
@@ -29,6 +36,7 @@ import {
 } from "../services/migration-simulator.js";
 import { kmsManager } from "../services/kms-provider.js";
 import { trackAnalytics } from "../services/analytics.js";
+import { PACKAGE_VERSION } from "../config.js";
 
 /**
  * Stages 4 & 5 — Enterprise Multi-Tenant API Routes.
@@ -112,42 +120,57 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     },
     async (request, reply) => {
       const body = request.body as { email: string; password: string };
-      const user = tenantStore.getUserByEmail(body.email);
-      if (!user || !verifyPassword(body.password, user.passwordHash)) {
-        trackAnalytics(request.log, "login_failed", { reason: "invalid_credentials" });
-        return reply.code(401).send({ error: "Invalid email or password" });
+      const admission = beginLoginAttempt(body.email);
+      if (!admission.admitted) {
+        trackAnalytics(request.log, "login_failed", { reason: "throttled" });
+        reply.header("Retry-After", String(admission.retryAfterSeconds));
+        return reply.code(429).send({ error: "Too many failed login attempts. Try again later." });
       }
-      const membership = tenantStore.getMembershipForUser(user.id);
-      if (!membership) {
-        trackAnalytics(request.log, "login_failed", { reason: "no_membership" });
-        return reply.code(403).send({ error: "User has no active organization membership" });
+      try {
+        const user = tenantStore.getUserByEmail(body.email);
+        // QT-87: unknown accounts verify against a dummy hash with the same
+        // scrypt work, and hashing is async so attempts do not block the loop.
+        const passwordOk = await verifyPasswordOrDummy(body.password, user?.passwordHash);
+        if (!user || !passwordOk) {
+          recordLoginFailure(body.email);
+          trackAnalytics(request.log, "login_failed", { reason: "invalid_credentials" });
+          return reply.code(401).send({ error: "Invalid email or password" });
+        }
+        recordLoginSuccess(body.email);
+        const membership = tenantStore.getMembershipForUser(user.id);
+        if (!membership) {
+          trackAnalytics(request.log, "login_failed", { reason: "no_membership" });
+          return reply.code(403).send({ error: "User has no active organization membership" });
+        }
+        trackAnalytics(request.log, "login_succeeded", { role: membership.role });
+        const org = tenantStore.getOrganization(membership.orgId);
+        const auth = signAccessToken({
+          userId: user.id,
+          email: user.email,
+          orgId: membership.orgId,
+          role: membership.role,
+        });
+        const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
+        tenantStore.appendAuditLog({
+          orgId: membership.orgId,
+          actorUserId: user.id,
+          actorEmail: user.email,
+          action: "auth.login",
+          resourceType: "user",
+          resourceId: user.id,
+        });
+        return reply.code(200).send({
+          accessToken: auth.token,
+          expiresAt: auth.expiresAt,
+          refreshToken: refresh.refreshToken,
+          refreshTokenExpiresAt: refresh.refreshTokenExpiresAt,
+          emailVerified: user.emailVerified === true,
+          user: { id: user.id, email: user.email, fullName: user.fullName, role: membership.role },
+          organization: org,
+        });
+      } finally {
+        finishLoginAttempt(body.email, admission.token);
       }
-      trackAnalytics(request.log, "login_succeeded", { role: membership.role });
-      const org = tenantStore.getOrganization(membership.orgId);
-      const auth = signAccessToken({
-        userId: user.id,
-        email: user.email,
-        orgId: membership.orgId,
-        role: membership.role,
-      });
-      const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
-      tenantStore.appendAuditLog({
-        orgId: membership.orgId,
-        actorUserId: user.id,
-        actorEmail: user.email,
-        action: "auth.login",
-        resourceType: "user",
-        resourceId: user.id,
-      });
-      return reply.code(200).send({
-        accessToken: auth.token,
-        expiresAt: auth.expiresAt,
-        refreshToken: refresh.refreshToken,
-        refreshTokenExpiresAt: refresh.refreshTokenExpiresAt,
-        emailVerified: user.emailVerified === true,
-        user: { id: user.id, email: user.email, fullName: user.fullName, role: membership.role },
-        organization: org,
-      });
     },
   );
 
@@ -416,6 +439,22 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           passwordHash: hashPassword(body.password),
         });
       }
+      // QT-49: addMembership *overwrites* the role of an existing membership
+      // rather than creating a second one, so re-POSTing an existing member's
+      // email was a silent role change. That let an admin holding
+      // members:manage demote an owner — including the last one — without
+      // passing either guard that PATCH and DELETE enforce
+      // ("last_owner_protected"). Role changes must go through PATCH, which
+      // checks the owner-cap and last-owner invariants; this route only
+      // creates. Without this check the last-owner invariant is unenforceable.
+      const existingMembership = tenantStore.getMembershipForUser(user.id, claims.orgId);
+      if (existingMembership) {
+        return reply.code(409).send({
+          error: "This user is already a member of the organization",
+          code: "membership_exists",
+          membershipId: existingMembership.id,
+        });
+      }
       const membership = tenantStore.addMembership(claims.orgId, user.id, body.role);
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
@@ -652,7 +691,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
             ]),
           ),
           crqcHorizonYears: Type.Optional(Type.Number({ minimum: 1, maximum: 30 })),
-        }),
+        }, { additionalProperties: false }),
       },
     },
     async (request, reply) => {
@@ -672,9 +711,19 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         environment?: "production" | "staging" | "development";
         crqcHorizonYears?: number;
       };
+      // QT-51: the tenant is taken from the authenticated claims and nowhere
+      // else. Spreading `body` here previously ran AFTER `orgId`, so a client
+      // that put `orgId` in the request body replaced its own tenant id and
+      // created the project inside another organisation. Fields are therefore
+      // listed explicitly: a request-body key can never reach createProject
+      // unless it is named below.
       const project = tenantStore.createProject({
         orgId: claims.orgId,
-        ...body,
+        name: body.name,
+        description: body.description,
+        repositoryRef: body.repositoryRef,
+        environment: body.environment,
+        crqcHorizonYears: body.crqcHorizonYears,
         createdBy: claims.sub,
       });
       tenantStore.appendAuditLog({
@@ -747,7 +796,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         body: Type.Object({
           name: Type.String({ minLength: 1, maxLength: 140 }),
           algorithm: Type.String({ minLength: 1, maxLength: 80 }),
-          keySize: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+          keySize: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 65536 }), Type.Null()])),
           criticality: Type.Optional(
             Type.Union([
               Type.Literal("Critical"),
@@ -819,13 +868,46 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     },
   );
 
+  const allowedAssetPatchFields = new Set([
+    "name",
+    "algorithm",
+    "keySize",
+    "location",
+    "internetFacing",
+    "dataShelfLifeYears",
+    "migrationStatus",
+    "criticality",
+    "notes",
+  ]);
+
   server.patch(
     "/v1/enterprise/projects/:projectId/assets/:assetId",
     {
+      // QT-88: reject unknown fields before AJV can strip them. This keeps the
+      // schema strict without depending on the global removeAdditional option
+      // being changed by the separate QT-51 project-creation PR.
+      preValidation: async (request, reply) => {
+        const body = request.body;
+        if (body && typeof body === "object" && !Array.isArray(body)) {
+          const unknown = Object.keys(body).filter((key) => !allowedAssetPatchFields.has(key));
+          if (unknown.length > 0) {
+            return reply.code(400).send({
+              statusCode: 400,
+              error: "Bad Request",
+              message: `Unknown field(s): ${unknown.sort().join(", ")}`,
+            });
+          }
+        }
+      },
       preHandler: requirePermission("assets:write"),
       schema: {
         body: Type.Object({
+          name: Type.Optional(Type.String({ minLength: 1, maxLength: 140 })),
           algorithm: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+          keySize: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 65536 }), Type.Null()])),
+          location: Type.Optional(Type.String({ maxLength: 240 })),
+          internetFacing: Type.Optional(Type.Boolean()),
+          dataShelfLifeYears: Type.Optional(Type.Number({ minimum: 0, maximum: 50 })),
           migrationStatus: Type.Optional(
             Type.Union([
               Type.Literal("discovered"),
@@ -844,7 +926,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
             ]),
           ),
           notes: Type.Optional(Type.String({ maxLength: 500 })),
-        }),
+        }, { additionalProperties: false }),
       },
     },
     async (request, reply) => {
@@ -906,7 +988,9 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const cbom = {
         bomFormat: "CycloneDX",
         specVersion: "1.6",
-        serialNumber: `urn:uuid:${project.id}`,
+        // A CycloneDX serialNumber must be unique per BOM document. Deriving it
+        // from project.id made every export of a project share one identifier.
+        serialNumber: `urn:uuid:${randomUUID()}`,
         version: 1,
         metadata: {
           timestamp: now,
@@ -915,7 +999,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
               {
                 type: "application",
                 name: "Q-Trust Enterprise CBOM Exporter",
-                version: "2.2.0",
+                version: PACKAGE_VERSION,
               },
             ],
           },

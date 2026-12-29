@@ -155,7 +155,7 @@ A single policy module (`lib/api-route-policy.ts`) classifies every endpoint:
 |---|---|---|---|
 | `public-read` | `GET /v1/assets/:id`, `/v1/orgs/:did/*`, `/v1/relay/nonce/:did` | Yes (when configured) | None |
 | `public-compute` | `POST /v1/risk/score`, `/v1/compliance/evaluate`, `/v1/evidence/verify` | Yes (when configured) | None (stateless, no writes) |
-| `operator` | `POST /v1/scan/full`, `/v1/plans`, `/v1/evidence/create`, `/v1/relay/attestation`, `/v1/gpu/*`, `/v1/webhooks/*` | **Never** | Caller's own credential — `x-qtrust-session` (preferred) or `x-qtrust-api-key` fallback; otherwise `403 operator_key_required` |
+| `operator` | `POST /v1/scan/full`, `/v1/scan/source`, `/v1/scan/manifests`, `GET /v1/stats`, `GET /metrics`, `/v1/plans`, `/v1/evidence/create`, `/v1/relay/attestation`, `/v1/gpu/*`, `/v1/webhooks/*` | **Never** | Caller's own credential — `x-qtrust-session` (preferred) or `x-qtrust-api-key` fallback; otherwise `403 operator_key_required`. Tenant-scoped keys cannot use host-directory scans or host operational data. |
 
 (2026-11-07) The operator credential is normally a short-lived session token:
 `lib/operator-session.ts` exchanges the raw key exactly once at `POST /v1/auth/session`
