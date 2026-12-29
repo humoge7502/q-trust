@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Q-Trust API
-  version: "2.2.0"
+  version: 2.2.0
   description: |
     Q-Trust is a post-quantum trust evaluation and attestation platform built on
     Base (Sepolia / Mainnet). The API provides:
@@ -22,16 +22,13 @@ info:
     webhook management, and metrics.
     **Gasless relay routes** (`/v1/relay/*`) let vendors sign EIP-712 typed data off-chain;
     the relayer submits the transaction so vendors never need gas tokens.
-
   contact:
     name: Q-Trust Team
   license:
     name: Proprietary
-
 servers:
   - url: http://localhost:3001
     description: Local development server
-
 tags:
   - name: health
     description: Server health and chain status
@@ -73,13 +70,50 @@ tags:
     description: Redis-backed event webhook subscriptions
   - name: legacy
     description: Pre-v1 alias routes (deprecated)
-
 paths:
-  # ── Health ──────────────────────────────────────────────────────────
+  /assets/{id}:
+    get:
+      operationId: getAssetLegacy
+      tags:
+        - legacy
+      summary: Get asset by ID (legacy)
+      deprecated: true
+      description: |
+        **Deprecated** — use `GET /v1/assets/{id}` instead.
+        Sunset date: 2026-12-31.
+      parameters:
+        - $ref: "#/components/parameters/AssetId"
+      responses:
+        "200":
+          description: Asset found
+          headers:
+            Deprecation:
+              schema:
+                type: string
+                example: "true"
+            Sunset:
+              schema:
+                type: string
+                example: 2026-12-31
+            Link:
+              schema:
+                type: string
+                example: </v1/assets/{id}>; rel="successor-version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssetInfo"
+        "404":
+          description: Asset not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /health:
     get:
       operationId: getHealth
-      tags: [health]
+      tags:
+        - health
       summary: Server health check
       description: Returns server status, current chain ID, and relayer address.
       security: []
@@ -90,12 +124,263 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
-
-  # ── Assets (read) ──────────────────────────────────────────────────
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags:
+        - health
+      summary: Prometheus metrics
+      description: API-key protected in production; open in development.
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Prometheus text exposition
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: Invalid or missing API key
+  /migration/progress/{org}:
+    get:
+      operationId: getMigrationProgressLegacy
+      tags:
+        - legacy
+      summary: Get migration progress for an org (legacy)
+      deprecated: true
+      description: |
+        **Deprecated** — use `GET /v1/orgs/{did}/migrations` instead.
+        Sunset date: 2026-12-31.
+      parameters:
+        - name: org
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Organisation address
+      responses:
+        "200":
+          description: Migration progress
+          headers:
+            Deprecation:
+              schema:
+                type: string
+                example: "true"
+            Sunset:
+              schema:
+                type: string
+                example: 2026-12-31
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MigrationProgress"
+  /ready:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_ready
+  /v1/advise:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - assets
+              properties:
+                assets:
+                  minItems: 1
+                  maxItems: 100
+                  type: array
+                  items:
+                    additionalProperties: true
+                    type: object
+                    properties: {}
+                deps:
+                  additionalProperties: true
+                  type: object
+                  properties:
+                    edges:
+                      maxItems: 1000
+                      type: array
+                      items:
+                        maxItems: 2
+                        type: array
+                        items:
+                          type: number
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_advise
+  /v1/ai/codebert/classify:
+    post:
+      summary: Classify source code for cryptographic usage via CodeBERTa v4
+      tags:
+        - ai-migration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - code
+              properties:
+                code:
+                  minLength: 1
+                  maxLength: 65536
+                  type: string
+                filename:
+                  minLength: 1
+                  maxLength: 260
+                  type: string
+                language:
+                  minLength: 1
+                  maxLength: 40
+                  type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_ai_codebert_classify
+  /v1/ai/dependencies/analyze:
+    post:
+      summary: Analyze dependency manifests for cryptographic blast radius and transitive risk
+      tags:
+        - ai-migration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - files
+              properties:
+                projectName:
+                  minLength: 1
+                  maxLength: 120
+                  type: string
+                files:
+                  minItems: 1
+                  maxItems: 25
+                  type: array
+                  items:
+                    additionalProperties: false
+                    type: object
+                    required:
+                      - filename
+                      - content
+                    properties:
+                      filename:
+                        minLength: 1
+                        maxLength: 260
+                        type: string
+                      content:
+                        minLength: 1
+                        maxLength: 1048576
+                        type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_ai_dependencies_analyze
+  /v1/ai/migrate/assist:
+    post:
+      summary: Generate language-specific before/after PQC code migration patches and unified diffs
+      tags:
+        - ai-migration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - code
+                - language
+              properties:
+                code:
+                  minLength: 1
+                  maxLength: 32768
+                  type: string
+                language:
+                  minLength: 1
+                  maxLength: 40
+                  type: string
+                targetStandard:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - FIPS-203
+                    - type: string
+                      enum:
+                        - FIPS-204
+                    - type: string
+                      enum:
+                        - CNSA-2.0
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_ai_migrate_assist
+  /v1/ai/recommendations:
+    post:
+      summary: Generate prioritized NIST FIPS 203/204/205 migration recommendations
+      tags:
+        - ai-migration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - assets
+              properties:
+                assets:
+                  minItems: 1
+                  maxItems: 500
+                  type: array
+                  items:
+                    additionalProperties: false
+                    type: object
+                    required:
+                      - name
+                      - algorithm
+                    properties:
+                      name:
+                        minLength: 1
+                        maxLength: 200
+                        type: string
+                      algorithm:
+                        minLength: 1
+                        maxLength: 128
+                        type: string
+                      ecosystem:
+                        maxLength: 40
+                        type: string
+                      keySize:
+                        minimum: 1
+                        maximum: 65536
+                        type: integer
+                        nullable: true
+                      direct:
+                        type: boolean
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_ai_recommendations
   /v1/assets/{id}:
     get:
       operationId: getAsset
-      tags: [assets]
+      tags:
+        - assets
       summary: Get asset by ID
       description: Fetch a CBOM registration by its on-chain asset ID.
       parameters:
@@ -113,11 +398,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
   /v1/assets/{id}/verify:
     get:
       operationId: verifyAsset
-      tags: [assets]
+      tags:
+        - assets
       summary: Verify asset on-chain
       description: Returns on-chain verification result including existence, active status, and chain details.
       parameters:
@@ -135,711 +420,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Orgs ───────────────────────────────────────────────────────────
-  /v1/orgs/{did}/summary:
-    get:
-      operationId: getOrgSummary
-      tags: [orgs]
-      summary: Organisation summary
-      description: Indexer-backed summary including asset count, migration counts, and latest audit.
-      parameters:
-        - $ref: "#/components/parameters/OrgDid"
-      responses:
-        "200":
-          description: Organisation summary
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrgSummary"
-        "400":
-          description: Invalid DID
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/orgs/{did}/assets:
-    get:
-      operationId: getOrgAssets
-      tags: [orgs]
-      summary: List assets for an organisation (paginated)
-      parameters:
-        - $ref: "#/components/parameters/OrgDid"
-        - $ref: "#/components/parameters/Offset"
-        - $ref: "#/components/parameters/Limit"
-      responses:
-        "200":
-          description: Paginated asset list
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - type: object
-                    properties:
-                      org:
-                        type: string
-                        description: Organisation DID
-                  - $ref: "#/components/schemas/Page"
-
-  /v1/orgs/{did}/migrations:
-    get:
-      operationId: getOrgMigrations
-      tags: [orgs]
-      summary: List migrations for an organisation (paginated)
-      description: Returns migration progress, paginated migration list, and latest audit.
-      parameters:
-        - $ref: "#/components/parameters/OrgDid"
-        - $ref: "#/components/parameters/Offset"
-        - $ref: "#/components/parameters/Limit"
-      responses:
-        "200":
-          description: Paginated migration list with progress
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  org:
-                    type: string
-                  progress:
-                    $ref: "#/components/schemas/MigrationProgress"
-                  migrations:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/MigrationInfo"
-                  latest_audit:
-                    $ref: "#/components/schemas/LatestAuditInfo"
-
-  /v1/orgs/{did}/audit:
-    get:
-      operationId: getOrgAudit
-      tags: [orgs]
-      summary: Latest audit for an organisation
-      parameters:
-        - $ref: "#/components/parameters/OrgDid"
-      responses:
-        "200":
-          description: Latest audit info
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/LatestAuditInfo"
-
-  # ── Migrations (single) ────────────────────────────────────────────
-  /v1/migrations/{id}:
-    get:
-      operationId: getMigration
-      tags: [orgs]
-      summary: Get a single migration by ID
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-          description: 0x-prefixed migration ID
-      responses:
-        "200":
-          description: Migration found
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MigrationInfo"
-        "404":
-          description: Migration not found
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Vendors ────────────────────────────────────────────────────────
-  /v1/vendors/{did}/attestations:
-    get:
-      operationId: getVendorAttestations
-      tags: [vendors]
-      summary: List attestations for a vendor (paginated)
-      parameters:
-        - name: did
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Vendor DID (0x-prefixed address)
-        - $ref: "#/components/parameters/Offset"
-        - $ref: "#/components/parameters/Limit"
-      responses:
-        "200":
-          description: Paginated attestation list
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - type: object
-                    properties:
-                      vendor:
-                        type: string
-                  - $ref: "#/components/schemas/Page"
-
-  # ── Products ───────────────────────────────────────────────────────
-  /v1/products/{id}/support:
-    get:
-      operationId: checkProductSupport
-      tags: [products]
-      summary: Check algorithm support for a product
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Product ID
-        - name: version
-          in: query
-          required: true
-          schema:
-            type: string
-          description: Product version
-        - name: algorithm
-          in: query
-          required: true
-          schema:
-            type: string
-          description: Algorithm to check
-      responses:
-        "200":
-          description: Support check result
-          content:
-            application/json:
-              schema:
-                type: object
-        "400":
-          description: Missing required query params
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Plans ──────────────────────────────────────────────────────────
-  /v1/plans:
-    post:
-      operationId: createPlan
-      tags: [plans]
-      security:
-        - ApiKeyAuth: []
-      summary: Create an AI migration plan
-      description: |
-        Proxied to the planner microservice. Requires a non-empty `cbom.assets` array.
-        Returns 503 if the planner service is not running.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreatePlanRequest"
-      responses:
-        "200":
-          description: Migration plan created
-          content:
-            application/json:
-              schema:
-                type: object
-        "400":
-          description: Invalid request body
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "503":
-          description: Planner service unavailable
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/plans/{did}:
-    get:
-      operationId: getPlan
-      tags: [plans]
-      security:
-        - ApiKeyAuth: []
-      summary: Get migration plan for an organisation
-      description: Proxied to the planner microservice. Returns 503 if unavailable.
-      parameters:
-        - name: did
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Organisation DID
-        - name: deadline
-          in: query
-          required: false
-          schema:
-            type: string
-          description: Optional deadline filter (ISO 8601)
-      responses:
-        "200":
-          description: Migration plan
-          content:
-            application/json:
-              schema:
-                type: object
-        "503":
-          description: Planner service unavailable
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Write (admin, API-key gated) ───────────────────────────────────
-  /v1/write/assets:
-    post:
-      operationId: writeRegisterCBOM
-      tags: [write]
-      summary: Register a CBOM (admin)
-      description: Admin-only. Registers a CBOM hash on-chain via the relayer.
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RegisterCBOMRequest"
-      responses:
-        "200":
-          description: CBOM registered
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TxResult"
-        "400":
-          description: Invalid cbomHash
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: Invalid or missing API key
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "422":
-          description: Registration failed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/write/attestations:
-    post:
-      operationId: writeAttestProduct
-      tags: [write]
-      summary: Attest a product (admin)
-      description: Admin-only. Records a product attestation on-chain via the relayer.
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/AttestProductRequest"
-      responses:
-        "200":
-          description: Attestation recorded
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TxResult"
-        "400":
-          description: Missing required fields
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: Invalid or missing API key
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "422":
-          description: Attestation failed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/write/migrations:
-    post:
-      operationId: writeRecordMigration
-      tags: [write]
-      summary: Record a migration (admin)
-      description: Admin-only. Records a post-quantum migration on-chain via the relayer.
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RecordMigrationRequest"
-      responses:
-        "200":
-          description: Migration recorded
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TxResult"
-        "400":
-          description: Missing required fields
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: Invalid or missing API key
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "422":
-          description: Migration failed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Relay (EIP-712 gasless) ────────────────────────────────────────
-  /v1/relay/attestation:
-    post:
-      operationId: relayAttestation
-      tags: [relay]
-      security:
-        - ApiKeyAuth: []
-      summary: Relay a gasless EIP-712 attestation
-      description: |
-        Verifies the vendor's EIP-712 signature, recovers the signer, checks
-        the nonce, and submits the attestation via the relayer. The vendor
-        never needs gas tokens.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SignedAttestationPayload"
-      responses:
-        "200":
-          description: Attestation relayed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RelayResult"
-        "400":
-          description: Signature or nonce error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "422":
-          description: Relay failed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/relay/cbom:
-    post:
-      operationId: relayCBOMRegistration
-      tags: [relay]
-      security:
-        - ApiKeyAuth: []
-      summary: Relay a gasless EIP-712 CBOM registration
-      description: |
-        Verifies the org's EIP-712 signature for CBOM registration and
-        submits via the relayer.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SignedCBOMRegistrationPayload"
-      responses:
-        "200":
-          description: CBOM registration relayed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RelayCBOMResult"
-        "400":
-          description: Signature or nonce error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "422":
-          description: Relay failed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/relay/migration:
-    post:
-      operationId: relayMigration
-      tags: [relay]
-      security:
-        - ApiKeyAuth: []
-      summary: Relay a gasless EIP-712 migration recording
-      description: |
-        Verifies the org's EIP-712 signature for migration recording and
-        submits via the relayer.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SignedMigrationPayload"
-      responses:
-        "200":
-          description: Migration relayed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RelayMigrationResult"
-        "400":
-          description: Signature or nonce error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "422":
-          description: Relay failed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/relay/audit:
-    post:
-      operationId: relayAudit
-      tags: [relay]
-      security:
-        - ApiKeyAuth: []
-      summary: Relay a gasless EIP-712 audit attestation
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SignedAuditPayload"
-      responses:
-        "200":
-          description: Audit relayed
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        "400":
-          description: Signature, nonce, or payload validation error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401": { description: Invalid or missing API key }
-        "422": { description: Relay failed }
-
-  /v1/relay/audit-nonce/{did}:
-    get:
-      operationId: getAuditNonce
-      tags: [relay]
-      security: []
-      summary: Get auditor EIP-712 nonce
-      parameters:
-        - name: did
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: "^0x[0-9a-fA-F]{40}$"
-      responses:
-        "200":
-          description: Auditor nonce
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/NonceResponse"
-        "400":
-          description: Invalid address
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/relay/nonce/{did}:
-    get:
-      operationId: getVendorNonce
-      tags: [relay]
-      security: []
-      summary: Get vendor EIP-712 nonce
-      description: Returns the current on-chain nonce for a vendor address (used for EIP-712 signing).
-      parameters:
-        - name: did
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Vendor DID (0x-prefixed address)
-      responses:
-        "200":
-          description: Vendor nonce
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/NonceResponse"
-        "400":
-          description: Invalid address
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/relay/cbom-nonce/{did}:
-    get:
-      operationId: getOrgNonce
-      tags: [relay]
-      security: []
-      summary: Get org EIP-712 nonce for CBOM registration
-      description: Returns the current on-chain nonce for an org address (used for EIP-712 CBOM signing).
-      parameters:
-        - name: did
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Organisation DID (0x-prefixed address)
-      responses:
-        "200":
-          description: Org nonce
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/NonceResponse"
-        "400":
-          description: Invalid address
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Trust Evaluation ───────────────────────────────────────────────
-  /v1/evaluate:
-    post:
-      operationId: evaluateTrust
-      tags: [evaluate]
-      security: []
-      summary: Evaluate PQC readiness against a policy
-      description: |
-        Scores an organisation's post-quantum cryptography readiness by
-        evaluating evidence against policy clauses with weighted satisfaction.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/EvaluateRequest"
-      responses:
-        "200":
-          description: Evaluation result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EvaluationResult"
-        "400":
-          description: Missing required fields
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Credentials ────────────────────────────────────────────────────
-  /v1/credentials/issue:
-    post:
-      operationId: issueCredential
-      tags: [credentials]
-      summary: Issue a signed verifiable credential (QTrustEd25519Signature)
-      description: |
-        API-key gated. Issues a W3C Verifiable Credential with the VC v1.1
-        context and a QTrustEd25519Signature canonical-JSON proof under the
-        backend's configured issuer key
-        (`QTRUST_VC_ISSUER_KEY`; a deterministic dev key is generated when
-        unset). The issuer is a self-contained `did:key` so the credential can
-        be verified offline by `POST /v1/credentials/verify` or the Python
-        SDK (`qtrust.vc.VCVerifier`).
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/IssueCredentialRequest"
-      responses:
-        "200":
-          description: Credential issued
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CredentialIssued"
-        "400":
-          description: Missing required fields
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: Invalid or missing API key
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/credentials/verify:
-    post:
-      operationId: verifyCredential
-      tags: [credentials]
-      security: []
-      summary: Verify a verifiable credential cryptographically (fail-closed)
-      description: |
-        Full cryptographic verification, fail-closed: the credential must be
-        structurally valid, not expired, carry a proof, and the Ed25519
-        signature must verify against the issuer DID's public key (did:key
-        resolved locally, did:web via HTTPS with SSRF guard). Returns a
-        structured result with per-check status. Byte-compatible with the
-        Python SDK (`qtrust.vc.VCVerifier`) in both directions.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/VerifyCredentialRequest"
-      responses:
-        "200":
-          description: Verification result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CredentialVerification"
-
-  # ── Assurance analytics ────────────────────────────────────────────
   /v1/assurance/report:
     post:
       operationId: assuranceReport
-      tags: [assurance]
+      tags:
+        - assurance
       summary: Crypto-agility, CRQC exposure, and sector-pack verdicts
       description: |
         Runs the real Python inspector engines over a caller-supplied CBOM
@@ -881,12 +466,182 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Certification bundles ──────────────────────────────────────────
+  /v1/auth/session:
+    post:
+      summary: Mint a short-lived operator session token
+      tags:
+        - auth
+      description: Exchanges a static API key (x-api-key) for a session token that expires after a sliding-window TTL. The token is accepted anywhere requireApiKey is used, but cannot mint further sessions. Production without Redis refuses issuance (503 session_unavailable); static keys keep working.
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_auth_session
+  /v1/auth/session/revoke:
+    post:
+      summary: Revoke the presented session token
+      tags:
+        - auth
+      description: "Revokes the session token presented in x-api-key (static keys and session tokens are both accepted by requireApiKey). Presenting a static key or an unknown token is a no-op returning { revoked: 0 }."
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_auth_session_revoke
+  /v1/auth/session/revoke-all:
+    post:
+      summary: Revoke every session minted by the presented static key
+      tags:
+        - auth
+      description: Requires a static API key (session tokens cannot mint sessions, and are likewise barred from bulk revocation) and revokes every live session issued under that key's fingerprint.
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_auth_session_revoke_all
+  /v1/billing/checkout:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - targetPlan
+              properties:
+                targetPlan:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - free
+                    - type: string
+                      enum:
+                        - pro
+                    - type: string
+                      enum:
+                        - enterprise
+                billingCycle:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - monthly
+                    - type: string
+                      enum:
+                        - annual
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_billing_checkout
+  /v1/billing/enterprise-report:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_billing_enterprise_report
+  /v1/billing/onboard:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - organizationName
+                - ownerEmail
+                - ownerName
+                - password
+              properties:
+                organizationName:
+                  minLength: 2
+                  maxLength: 120
+                  type: string
+                ownerEmail:
+                  minLength: 5
+                  maxLength: 180
+                  type: string
+                ownerName:
+                  minLength: 2
+                  maxLength: 120
+                  type: string
+                password:
+                  minLength: 8
+                  maxLength: 128
+                  type: string
+                planTier:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - free
+                    - type: string
+                      enum:
+                        - pro
+                    - type: string
+                      enum:
+                        - enterprise
+                initialProjectName:
+                  minLength: 2
+                  maxLength: 120
+                  type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_billing_onboard
+  /v1/billing/plans:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_billing_plans
+  /v1/billing/subscription:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_billing_subscription
+  /v1/billing/webhook:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - type
+              properties:
+                type:
+                  minLength: 1
+                  maxLength: 128
+                  type: string
+                id:
+                  type: string
+                data: {}
+                orgId:
+                  minLength: 1
+                  type: string
+                planTier:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - free
+                    - type: string
+                      enum:
+                        - pro
+                    - type: string
+                      enum:
+                        - enterprise
+                providerCustomerId:
+                  type: string
+                providerSubscriptionId:
+                  type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_billing_webhook
   /v1/certify:
     post:
       operationId: issueCertificationBundle
-      tags: [certification]
+      tags:
+        - certification
       summary: Issue a signed, policy-gated assurance bundle
       description: |
         Snapshot an organisation's on-chain assurance state (assets, migrations,
@@ -931,11 +686,58 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
+  /v1/certify/issuer:
+    get:
+      operationId: getCertificationIssuerIdentity
+      tags:
+        - certification
+      security: []
+      summary: Discover the issuer identity this deployment signs with
+      description: |
+        Public key material only — never the seed. A verifier needs the issuer
+        DID *before* a bundle arrives in order to pin it: an unpinned
+        verification accepts any self-consistent key, so a pin is what turns
+        "signed by someone" into "signed by who I expected". Publish this value,
+        then pass it as `trust_anchor_did` to `/v1/certify/verify`.
+      responses:
+        "200":
+          description: Issuer identity for the configured signing key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertificationIssuerIdentity"
+        "503":
+          description: No usable issuer key is configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/certify/policies:
+    get:
+      operationId: listCertificationPolicies
+      tags:
+        - certification
+      security: []
+      summary: List certification admission policies
+      responses:
+        "200":
+          description: Available policies
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  schema:
+                    type: string
+                  policies:
+                    type: array
+                    items:
+                      type: object
   /v1/certify/verify:
     post:
       operationId: verifyCertificationBundle
-      tags: [certification]
+      tags:
+        - certification
       security: []
       summary: Verify a certification bundle (offline by default)
       description: |
@@ -961,88 +763,1490 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/certify/policies:
-    get:
-      operationId: listCertificationPolicies
-      tags: [certification]
+  /v1/compliance/evaluate:
+    post:
+      operationId: evaluateCompliance
+      tags:
+        - evaluate
+      summary: Evaluate findings against a compliance framework
       security: []
-      summary: List certification admission policies
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ComplianceEvaluateRequest"
       responses:
         "200":
-          description: Available policies
+          description: Compliance evaluation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComplianceEvaluateResponse"
+  /v1/compliance/full-report:
+    post:
+      operationId: fullComplianceReport
+      tags:
+        - evaluate
+      summary: Evaluate findings against all supported frameworks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FindingsRequest"
+      responses:
+        "200":
+          description: Compliance reports
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/credentials/issue:
+    post:
+      operationId: issueCredential
+      tags:
+        - credentials
+      summary: Issue a signed verifiable credential (QTrustEd25519Signature)
+      description: |
+        API-key gated. Issues a W3C Verifiable Credential with the VC v1.1
+        context and a QTrustEd25519Signature canonical-JSON proof under the
+        backend's configured issuer key
+        (`QTRUST_VC_ISSUER_KEY`; a deterministic dev key is generated when
+        unset). The issuer is a self-contained `did:key` so the credential can
+        be verified offline by `POST /v1/credentials/verify` or the Python
+        SDK (`qtrust.vc.VCVerifier`).
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssueCredentialRequest"
+      responses:
+        "200":
+          description: Credential issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialIssued"
+        "400":
+          description: Missing required fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Invalid or missing API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/credentials/verify:
+    post:
+      operationId: verifyCredential
+      tags:
+        - credentials
+      security: []
+      summary: Verify a verifiable credential cryptographically (fail-closed)
+      description: |
+        Full cryptographic verification, fail-closed: the credential must be
+        structurally valid, not expired, carry a proof, and the Ed25519
+        signature must verify against the issuer DID's public key (did:key
+        resolved locally, did:web via HTTPS with SSRF guard). Returns a
+        structured result with per-check status. Byte-compatible with the
+        Python SDK (`qtrust.vc.VCVerifier`) in both directions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyCredentialRequest"
+      responses:
+        "200":
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialVerification"
+  /v1/engine/identify:
+    post:
+      summary: Identify and normalize cryptographic algorithms against NIST/CNSA 2.0 taxonomy
+      tags:
+        - engine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - items
+              properties:
+                items:
+                  minItems: 1
+                  maxItems: 500
+                  type: array
+                  items:
+                    additionalProperties: false
+                    type: object
+                    required:
+                      - algorithm
+                    properties:
+                      algorithm:
+                        minLength: 1
+                        maxLength: 128
+                        type: string
+                      keySize:
+                        minimum: 1
+                        maximum: 65536
+                        type: integer
+                        nullable: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_engine_identify
+  /v1/engine/readiness:
+    post:
+      summary: Compute Post-Quantum Readiness Score, HNDL index, and compliance posture
+      tags:
+        - engine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - assets
+              properties:
+                crqcHorizonYears:
+                  minimum: 1
+                  maximum: 30
+                  type: number
+                defaultDataShelfLifeYears:
+                  minimum: 0
+                  maximum: 50
+                  type: number
+                assets:
+                  minItems: 1
+                  maxItems: 1000
+                  type: array
+                  items:
+                    additionalProperties: false
+                    type: object
+                    required:
+                      - name
+                      - algorithm
+                    properties:
+                      id:
+                        maxLength: 128
+                        type: string
+                      name:
+                        minLength: 1
+                        maxLength: 200
+                        type: string
+                      algorithm:
+                        minLength: 1
+                        maxLength: 128
+                        type: string
+                      keySize:
+                        minimum: 1
+                        maximum: 65536
+                        type: integer
+                        nullable: true
+                      criticality:
+                        maxLength: 32
+                        type: string
+                      direct:
+                        type: boolean
+                      internetFacing:
+                        type: boolean
+                      dataShelfLifeYears:
+                        minimum: 0
+                        maximum: 50
+                        type: number
+                      estimatedMigrationDays:
+                        minimum: 0
+                        maximum: 3650
+                        type: integer
+                      location:
+                        maxLength: 260
+                        type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_engine_readiness
+  /v1/engine/risk-analysis:
+    post:
+      summary: Run Mosca-theorem migration risk analysis and generate Wave 1/2/3 remediation plan
+      tags:
+        - engine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - assets
+              properties:
+                crqcHorizonYears:
+                  minimum: 1
+                  maximum: 30
+                  type: number
+                defaultDataShelfLifeYears:
+                  minimum: 0
+                  maximum: 50
+                  type: number
+                assets:
+                  minItems: 1
+                  maxItems: 1000
+                  type: array
+                  items:
+                    additionalProperties: false
+                    type: object
+                    required:
+                      - name
+                      - algorithm
+                    properties:
+                      id:
+                        maxLength: 128
+                        type: string
+                      name:
+                        minLength: 1
+                        maxLength: 200
+                        type: string
+                      algorithm:
+                        minLength: 1
+                        maxLength: 128
+                        type: string
+                      keySize:
+                        minimum: 1
+                        maximum: 65536
+                        type: integer
+                        nullable: true
+                      criticality:
+                        maxLength: 32
+                        type: string
+                      direct:
+                        type: boolean
+                      internetFacing:
+                        type: boolean
+                      dataShelfLifeYears:
+                        minimum: 0
+                        maximum: 50
+                        type: number
+                      estimatedMigrationDays:
+                        minimum: 0
+                        maximum: 3650
+                        type: integer
+                      location:
+                        maxLength: 260
+                        type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_engine_risk_analysis
+  /v1/enterprise/api-keys:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_api_keys
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+              properties:
+                name:
+                  minLength: 2
+                  maxLength: 80
+                  type: string
+                scopes:
+                  maxItems: 20
+                  type: array
+                  items:
+                    minLength: 2
+                    maxLength: 50
+                    type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_api_keys
+  /v1/enterprise/api-keys/{keyId}:
+    delete:
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: keyId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: delete_v1_enterprise_api_keys_keyId
+  /v1/enterprise/audit-logs:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_audit_logs
+  /v1/enterprise/auth/email/verification-token:
+    post:
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_auth_email_verification_token
+  /v1/enterprise/auth/email/verify:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - token
+              properties:
+                token:
+                  minLength: 10
+                  maxLength: 2048
+                  type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_auth_email_verify
+  /v1/enterprise/auth/login:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - password
+              properties:
+                email:
+                  minLength: 3
+                  maxLength: 180
+                  type: string
+                password:
+                  minLength: 1
+                  maxLength: 128
+                  type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_auth_login
+  /v1/enterprise/auth/logout:
+    post:
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_auth_logout
+  /v1/enterprise/auth/me:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_auth_me
+  /v1/enterprise/auth/refresh:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - refreshToken
+              properties:
+                refreshToken:
+                  minLength: 16
+                  maxLength: 512
+                  type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_auth_refresh
+  /v1/enterprise/auth/register:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - organizationName
+                - email
+                - fullName
+                - password
+              properties:
+                organizationName:
+                  minLength: 2
+                  maxLength: 120
+                  type: string
+                email:
+                  minLength: 5
+                  maxLength: 180
+                  type: string
+                fullName:
+                  minLength: 2
+                  maxLength: 120
+                  type: string
+                password:
+                  minLength: 8
+                  maxLength: 128
+                  type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_auth_register
+  /v1/enterprise/kms/rotate:
+    post:
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_kms_rotate
+  /v1/enterprise/kms/sign:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - payload
+              properties:
+                payload:
+                  minLength: 1
+                  maxLength: 65536
+                  type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_kms_sign
+  /v1/enterprise/kms/status:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_kms_status
+  /v1/enterprise/kms/verify:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - payload
+                - signature
+              properties:
+                payload:
+                  minLength: 1
+                  maxLength: 65536
+                  type: string
+                signature:
+                  type: object
+                  required:
+                    - scheme
+                    - keyId
+                    - payloadSha256
+                    - ed25519SignatureHex
+                    - mlDsa65SignatureHex
+                    - ed25519PublicKeyHex
+                    - mlDsa65PublicKeyHex
+                    - signedAt
+                  properties:
+                    scheme:
+                      type: string
+                      enum:
+                        - Hybrid-Ed25519-MLDSA65
+                    keyId:
+                      type: string
+                    payloadSha256:
+                      type: string
+                    ed25519SignatureHex:
+                      type: string
+                    mlDsa65SignatureHex:
+                      type: string
+                    ed25519PublicKeyHex:
+                      type: string
+                    mlDsa65PublicKeyHex:
+                      type: string
+                    signedAt:
+                      type: string
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_kms_verify
+  /v1/enterprise/org:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_org
+  /v1/enterprise/org/members:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_org_members
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - fullName
+                - password
+                - role
+              properties:
+                email:
+                  minLength: 5
+                  maxLength: 180
+                  type: string
+                fullName:
+                  minLength: 2
+                  maxLength: 120
+                  type: string
+                password:
+                  minLength: 8
+                  maxLength: 128
+                  type: string
+                role:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - owner
+                    - type: string
+                      enum:
+                        - admin
+                    - type: string
+                      enum:
+                        - security_engineer
+                    - type: string
+                      enum:
+                        - analyst
+                    - type: string
+                      enum:
+                        - auditor
+                    - type: string
+                      enum:
+                        - viewer
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_org_members
+  /v1/enterprise/org/members/{membershipId}:
+    delete:
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: membershipId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: delete_v1_enterprise_org_members_membershipId
+    patch:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - role
+              properties:
+                role:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - owner
+                    - type: string
+                      enum:
+                        - admin
+                    - type: string
+                      enum:
+                        - security_engineer
+                    - type: string
+                      enum:
+                        - analyst
+                    - type: string
+                      enum:
+                        - auditor
+                    - type: string
+                      enum:
+                        - viewer
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: membershipId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: patch_v1_enterprise_org_members_membershipId
+  /v1/enterprise/projects:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_projects
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - name
+              properties:
+                name:
+                  minLength: 2
+                  maxLength: 120
+                  type: string
+                description:
+                  maxLength: 500
+                  type: string
+                repositoryRef:
+                  maxLength: 256
+                  type: string
+                environment:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - production
+                    - type: string
+                      enum:
+                        - staging
+                    - type: string
+                      enum:
+                        - development
+                crqcHorizonYears:
+                  minimum: 1
+                  maximum: 30
+                  type: number
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_projects
+  /v1/enterprise/projects/{projectId}:
+    delete:
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: projectId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: delete_v1_enterprise_projects_projectId
+    get:
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: projectId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_projects_projectId
+  /v1/enterprise/projects/{projectId}/assets:
+    get:
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: projectId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_projects_projectId_assets
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+                - algorithm
+              properties:
+                name:
+                  minLength: 1
+                  maxLength: 140
+                  type: string
+                algorithm:
+                  minLength: 1
+                  maxLength: 80
+                  type: string
+                keySize:
+                  minimum: 1
+                  maximum: 65536
+                  type: integer
+                  nullable: true
+                criticality:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - Critical
+                    - type: string
+                      enum:
+                        - High
+                    - type: string
+                      enum:
+                        - Medium
+                    - type: string
+                      enum:
+                        - Low
+                location:
+                  maxLength: 240
+                  type: string
+                internetFacing:
+                  type: boolean
+                dataShelfLifeYears:
+                  minimum: 0
+                  maximum: 50
+                  type: number
+                migrationStatus:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - discovered
+                    - type: string
+                      enum:
+                        - in_progress
+                    - type: string
+                      enum:
+                        - hybrid_deployed
+                    - type: string
+                      enum:
+                        - migrated
+                    - type: string
+                      enum:
+                        - accepted_risk
+                notes:
+                  maxLength: 500
+                  type: string
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: projectId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_projects_projectId_assets
+  /v1/enterprise/projects/{projectId}/assets/{assetId}:
+    delete:
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: projectId
+          required: true
+        - schema:
+            type: string
+          in: path
+          name: assetId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: delete_v1_enterprise_projects_projectId_assets_assetId
+    patch:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              properties:
+                name:
+                  minLength: 1
+                  maxLength: 140
+                  type: string
+                algorithm:
+                  minLength: 1
+                  maxLength: 80
+                  type: string
+                keySize:
+                  minimum: 1
+                  maximum: 65536
+                  type: integer
+                  nullable: true
+                location:
+                  maxLength: 240
+                  type: string
+                internetFacing:
+                  type: boolean
+                dataShelfLifeYears:
+                  minimum: 0
+                  maximum: 50
+                  type: number
+                migrationStatus:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - discovered
+                    - type: string
+                      enum:
+                        - in_progress
+                    - type: string
+                      enum:
+                        - hybrid_deployed
+                    - type: string
+                      enum:
+                        - migrated
+                    - type: string
+                      enum:
+                        - accepted_risk
+                criticality:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - Critical
+                    - type: string
+                      enum:
+                        - High
+                    - type: string
+                      enum:
+                        - Medium
+                    - type: string
+                      enum:
+                        - Low
+                notes:
+                  maxLength: 500
+                  type: string
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: projectId
+          required: true
+        - schema:
+            type: string
+          in: path
+          name: assetId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: patch_v1_enterprise_projects_projectId_assets_assetId
+  /v1/enterprise/projects/{projectId}/cbom:
+    get:
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: projectId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_projects_projectId_cbom
+  /v1/enterprise/projects/{projectId}/scorecard:
+    get:
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: projectId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_projects_projectId_scorecard
+  /v1/enterprise/projects/{projectId}/simulate:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - profileId
+              properties:
+                profileId:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - hybrid_ml_kem_768
+                    - type: string
+                      enum:
+                        - pure_fips_203_204
+                    - type: string
+                      enum:
+                        - cnsa_2_0_high_assurance
+                    - type: string
+                      enum:
+                        - wave1_critical_only
+                crqcHorizonYears:
+                  minimum: 1
+                  maximum: 30
+                  type: number
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: projectId
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_enterprise_projects_projectId_simulate
+  /v1/enterprise/security/monitoring:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_enterprise_security_monitoring
+  /v1/evaluate:
+    post:
+      operationId: evaluateTrust
+      tags:
+        - evaluate
+      security: []
+      summary: Evaluate PQC readiness against a policy
+      description: |
+        Scores an organisation's post-quantum cryptography readiness by
+        evaluating evidence against policy clauses with weighted satisfaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvaluateRequest"
+      responses:
+        "200":
+          description: Evaluation result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvaluationResult"
+        "400":
+          description: Missing required fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/evidence/create:
+    post:
+      operationId: createEvidenceLedger
+      tags:
+        - assets
+      summary: Append a scan result to the evidence ledger
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvidenceCreateRequest"
+      responses:
+        "200":
+          description: Ledger entry created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvidenceCreateResponse"
+        "401":
+          description: Invalid or missing API key
+  /v1/evidence/ledger:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_evidence_ledger
+  /v1/evidence/verify:
+    post:
+      operationId: verifyEvidenceLedger
+      tags:
+        - assets
+      summary: Verify an evidence ledger entry and chain
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvidenceVerifyRequest"
+      responses:
+        "200":
+          description: Ledger verification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvidenceVerifyResponse"
+  /v1/gpu/anomaly/score:
+    post:
+      operationId: scoreAnomaly
+      tags:
+        - gpu
+      summary: Score a CBOM for anomalies
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnomalyRequest"
+      responses:
+        "200":
+          description: Anomaly result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          description: Invalid or missing API key
+        "409":
+          description: Detector model is untrained
+        "502":
+          description: Anomaly scoring failed
+        "503":
+          description: GPU disabled
+  /v1/gpu/quantum/estimate/{bits}:
+    get:
+      operationId: estimateQuantumResources
+      tags:
+        - gpu
+      summary: Estimate quantum resources for RSA factoring
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: bits
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 512
+            maximum: 16384
+      responses:
+        "200":
+          description: Quantum resource estimate
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: Invalid bit size
+        "401":
+          description: Invalid or missing API key
+        "502":
+          description: Quantum estimation failed
+        "503":
+          description: GPU disabled
+  /v1/gpu/rl/plan:
+    post:
+      operationId: createRlPlan
+      tags:
+        - gpu
+      summary: Request an RL migration plan from the planner service
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RlPlanRequest"
+      responses:
+        "200":
+          description: RL migration plan
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          description: Invalid or missing API key
+        "503":
+          description: Planner service unavailable
+  /v1/gpu/side-channel/analyze:
+    post:
+      operationId: analyzeSideChannel
+      tags:
+        - gpu
+      summary: Analyze timing traces for side-channel leakage
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SideChannelRequest"
+      responses:
+        "200":
+          description: Analysis result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: Invalid request
+        "401":
+          description: Invalid or missing API key
+        "403":
+          description: Implementation command is not allowlisted
+        "409":
+          description: Detector model is untrained
+        "502":
+          description: Analysis failed
+        "503":
+          description: GPU disabled or real analysis unconfigured
+  /v1/gpu/status:
+    get:
+      operationId: getGpuStatus
+      tags:
+        - gpu
+      summary: Get GPU availability and loaded models
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: GPU status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          description: Invalid or missing API key
+  /v1/health:
+    get:
+      operationId: getVersionedHealth
+      tags:
+        - health
+      summary: Versioned server health check
+      security: []
+      responses:
+        "200":
+          description: Server and scanner health
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                  - version
+                  - services
+                properties:
+                  status:
+                    type: string
+                  version:
+                    type: string
+                  services:
+                    type: object
+                    additionalProperties:
+                      type: boolean
+  /v1/migrations/{id}:
+    get:
+      operationId: getMigration
+      tags:
+        - orgs
+      summary: Get a single migration by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 0x-prefixed migration ID
+      responses:
+        "200":
+          description: Migration found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MigrationInfo"
+        "404":
+          description: Migration not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/orgs/{did}/assets:
+    get:
+      operationId: getOrgAssets
+      tags:
+        - orgs
+      summary: List assets for an organisation (paginated)
+      parameters:
+        - $ref: "#/components/parameters/OrgDid"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated asset list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      org:
+                        type: string
+                        description: Organisation DID
+                  - $ref: "#/components/schemas/Page"
+  /v1/orgs/{did}/audit:
+    get:
+      operationId: getOrgAudit
+      tags:
+        - orgs
+      summary: Latest audit for an organisation
+      parameters:
+        - $ref: "#/components/parameters/OrgDid"
+      responses:
+        "200":
+          description: Latest audit info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LatestAuditInfo"
+  /v1/orgs/{did}/migrations:
+    get:
+      operationId: getOrgMigrations
+      tags:
+        - orgs
+      summary: List migrations for an organisation (paginated)
+      description: Returns migration progress, paginated migration list, and latest audit.
+      parameters:
+        - $ref: "#/components/parameters/OrgDid"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated migration list with progress
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  schema:
+                  org:
                     type: string
-                  policies:
+                  progress:
+                    $ref: "#/components/schemas/MigrationProgress"
+                  migrations:
                     type: array
                     items:
-                      type: object
-
-  /v1/certify/issuer:
+                      $ref: "#/components/schemas/MigrationInfo"
+                  latest_audit:
+                    $ref: "#/components/schemas/LatestAuditInfo"
+  /v1/orgs/{did}/summary:
     get:
-      operationId: getCertificationIssuerIdentity
-      tags: [certification]
-      security: []
-      summary: Discover the issuer identity this deployment signs with
-      description: |
-        Public key material only — never the seed. A verifier needs the issuer
-        DID *before* a bundle arrives in order to pin it: an unpinned
-        verification accepts any self-consistent key, so a pin is what turns
-        "signed by someone" into "signed by who I expected". Publish this value,
-        then pass it as `trust_anchor_did` to `/v1/certify/verify`.
+      operationId: getOrgSummary
+      tags:
+        - orgs
+      summary: Organisation summary
+      description: Indexer-backed summary including asset count, migration counts, and latest audit.
+      parameters:
+        - $ref: "#/components/parameters/OrgDid"
       responses:
         "200":
-          description: Issuer identity for the configured signing key
+          description: Organisation summary
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CertificationIssuerIdentity"
-        "503":
-          description: No usable issuer key is configured
+                $ref: "#/components/schemas/OrgSummary"
+        "400":
+          description: Invalid DID
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Revocation ─────────────────────────────────────────────────────
-  /v1/revocation/{issuer}:
+  /v1/passport:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - assets
+              properties:
+                project_name:
+                  maxLength: 200
+                  type: string
+                org_did:
+                  maxLength: 512
+                  type: string
+                  nullable: true
+                cbom_hash:
+                  maxLength: 128
+                  type: string
+                assets:
+                  minItems: 1
+                  maxItems: 500
+                  type: array
+                  items:
+                    additionalProperties: true
+                    type: object
+                    properties:
+                      asset_id:
+                        maxLength: 128
+                        type: string
+                      algorithm:
+                        maxLength: 64
+                        type: string
+                      criticality:
+                        maxLength: 64
+                        type: string
+                      pqc_ready:
+                        type: boolean
+                      file:
+                        maxLength: 512
+                        type: string
+                      severity:
+                        maxLength: 64
+                        type: string
+                      verified_migration:
+                        type: boolean
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_passport
+  /v1/passport/{did}:
     get:
-      operationId: getRevocationRoot
-      tags: [revocation]
-      summary: Get revocation root for an issuer
-      description: Reads the current revocation Merkle root from the RevocationAnchor contract.
       parameters:
-        - name: issuer
+        - schema:
+            type: string
+          in: path
+          name: did
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_passport_did
+  /v1/plan/objective:
+    post:
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_plan_objective
+  /v1/planner/health:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_planner_health
+  /v1/plans:
+    post:
+      operationId: createPlan
+      tags:
+        - plans
+      security:
+        - ApiKeyAuth: []
+      summary: Create an AI migration plan
+      description: |
+        Proxied to the planner microservice. Requires a non-empty `cbom.assets` array.
+        Returns 503 if the planner service is not running.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePlanRequest"
+      responses:
+        "200":
+          description: Migration plan created
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Planner service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/plans/{did}:
+    get:
+      operationId: getPlan
+      tags:
+        - plans
+      security:
+        - ApiKeyAuth: []
+      summary: Get migration plan for an organisation
+      description: Proxied to the planner microservice. Returns 503 if unavailable.
+      parameters:
+        - name: did
           in: path
           required: true
           schema:
             type: string
-            pattern: "^0x[0-9a-fA-F]{40}$"
-          description: Issuer address (0x-prefixed, 40 hex chars)
+          description: Organisation DID
+        - name: deadline
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Optional deadline filter (ISO 8601)
       responses:
         "200":
-          description: Revocation root
+          description: Migration plan
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RevocationRoot"
-        "400":
-          description: Invalid issuer address
+                type: object
+        "503":
+          description: Planner service unavailable
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Policies ───────────────────────────────────────────────────────
   /v1/policies/{policyId}/versions/{version}:
     get:
       operationId: getPolicyVersion
-      tags: [policies]
+      tags:
+        - policies
       summary: Get a policy version from the PolicyCommitment contract
       parameters:
         - name: policyId
@@ -1064,12 +2268,1067 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PolicyVersion"
-
-  # ── Schemas ────────────────────────────────────────────────────────
+  /v1/pqc/benchmark:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_pqc_benchmark
+  /v1/pqc/verify:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - algorithm
+              properties:
+                algorithm:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - Ed25519
+                    - type: string
+                      enum:
+                        - ECDSA-P256
+                    - type: string
+                      enum:
+                        - ML-KEM-512
+                    - type: string
+                      enum:
+                        - ML-KEM-768
+                    - type: string
+                      enum:
+                        - ML-KEM-1024
+                    - type: string
+                      enum:
+                        - ML-DSA-44
+                    - type: string
+                      enum:
+                        - ML-DSA-65
+                    - type: string
+                      enum:
+                        - ML-DSA-87
+                    - type: string
+                      enum:
+                        - SLH-DSA-SHA2-128f
+                message:
+                  maxLength: 4096
+                  type: string
+                tamperTest:
+                  type: boolean
+      responses:
+        "200":
+          description: Default Response
+      operationId: post_v1_pqc_verify
+  /v1/products/{id}/support:
+    get:
+      operationId: checkProductSupport
+      tags:
+        - products
+      summary: Check algorithm support for a product
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Product ID
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Product version
+        - name: algorithm
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Algorithm to check
+      responses:
+        "200":
+          description: Support check result
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Missing required query params
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/ready:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_ready
+  /v1/relay/attestation:
+    post:
+      operationId: relayAttestation
+      tags:
+        - relay
+      security:
+        - ApiKeyAuth: []
+      summary: Relay a gasless EIP-712 attestation
+      description: |
+        Verifies the vendor's EIP-712 signature, recovers the signer, checks
+        the nonce, and submits the attestation via the relayer. The vendor
+        never needs gas tokens.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignedAttestationPayload"
+      responses:
+        "200":
+          description: Attestation relayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelayResult"
+        "400":
+          description: Signature or nonce error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Relay failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/relay/audit:
+    post:
+      operationId: relayAudit
+      tags:
+        - relay
+      security:
+        - ApiKeyAuth: []
+      summary: Relay a gasless EIP-712 audit attestation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignedAuditPayload"
+      responses:
+        "200":
+          description: Audit relayed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: Signature, nonce, or payload validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Invalid or missing API key
+        "422":
+          description: Relay failed
+  /v1/relay/audit-nonce/{did}:
+    get:
+      operationId: getAuditNonce
+      tags:
+        - relay
+      security: []
+      summary: Get auditor EIP-712 nonce
+      parameters:
+        - name: did
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^0x[0-9a-fA-F]{40}$
+      responses:
+        "200":
+          description: Auditor nonce
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NonceResponse"
+        "400":
+          description: Invalid address
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/relay/cbom:
+    post:
+      operationId: relayCBOMRegistration
+      tags:
+        - relay
+      security:
+        - ApiKeyAuth: []
+      summary: Relay a gasless EIP-712 CBOM registration
+      description: |
+        Verifies the org's EIP-712 signature for CBOM registration and
+        submits via the relayer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignedCBOMRegistrationPayload"
+      responses:
+        "200":
+          description: CBOM registration relayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelayCBOMResult"
+        "400":
+          description: Signature or nonce error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Relay failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/relay/cbom-nonce/{did}:
+    get:
+      operationId: getOrgNonce
+      tags:
+        - relay
+      security: []
+      summary: Get org EIP-712 nonce for CBOM registration
+      description: Returns the current on-chain nonce for an org address (used for EIP-712 CBOM signing).
+      parameters:
+        - name: did
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Organisation DID (0x-prefixed address)
+      responses:
+        "200":
+          description: Org nonce
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NonceResponse"
+        "400":
+          description: Invalid address
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/relay/migration:
+    post:
+      operationId: relayMigration
+      tags:
+        - relay
+      security:
+        - ApiKeyAuth: []
+      summary: Relay a gasless EIP-712 migration recording
+      description: |
+        Verifies the org's EIP-712 signature for migration recording and
+        submits via the relayer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignedMigrationPayload"
+      responses:
+        "200":
+          description: Migration relayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelayMigrationResult"
+        "400":
+          description: Signature or nonce error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Relay failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/relay/nonce/{did}:
+    get:
+      operationId: getVendorNonce
+      tags:
+        - relay
+      security: []
+      summary: Get vendor EIP-712 nonce
+      description: Returns the current on-chain nonce for a vendor address (used for EIP-712 signing).
+      parameters:
+        - name: did
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Vendor DID (0x-prefixed address)
+      responses:
+        "200":
+          description: Vendor nonce
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NonceResponse"
+        "400":
+          description: Invalid address
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/revocation/{issuer}:
+    get:
+      operationId: getRevocationRoot
+      tags:
+        - revocation
+      summary: Get revocation root for an issuer
+      description: Reads the current revocation Merkle root from the RevocationAnchor contract.
+      parameters:
+        - name: issuer
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^0x[0-9a-fA-F]{40}$
+          description: Issuer address (0x-prefixed, 40 hex chars)
+      responses:
+        "200":
+          description: Revocation root
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevocationRoot"
+        "400":
+          description: Invalid issuer address
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/risk/score:
+    post:
+      operationId: scoreRisk
+      tags:
+        - evaluate
+      summary: Score findings for quantum risk
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FindingsRequest"
+      responses:
+        "200":
+          description: Scored findings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScoredFindingsResponse"
+  /v1/risk/summary:
+    post:
+      operationId: summarizeRisk
+      tags:
+        - evaluate
+      summary: Summarize finding risk levels
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FindingsRequest"
+      responses:
+        "200":
+          description: Risk summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RiskSummary"
+  /v1/roadmap/generate:
+    post:
+      operationId: generateRoadmap
+      tags:
+        - plans
+      summary: Generate a migration roadmap from findings
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoadmapRequest"
+      responses:
+        "200":
+          description: Migration roadmap
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/scan/dependencies:
+    post:
+      summary: Discover cryptographic dependencies and generate a CycloneDX 1.6 CBOM from manifest/lockfile payloads
+      tags:
+        - scanner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+              required:
+                - files
+              properties:
+                projectName:
+                  minLength: 1
+                  maxLength: 120
+                  type: string
+                files:
+                  minItems: 1
+                  maxItems: 25
+                  type: array
+                  items:
+                    additionalProperties: false
+                    type: object
+                    required:
+                      - filename
+                      - content
+                    properties:
+                      filename:
+                        minLength: 1
+                        maxLength: 260
+                        type: string
+                      content:
+                        minLength: 1
+                        maxLength: 1048576
+                        type: string
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - target
+                  - scanType
+                  - cbomDigest
+                  - summary
+                  - dependencies
+                  - cryptoDependencies
+                  - findings
+                  - cbom
+                  - detector
+                  - timestamp
+                properties:
+                  target:
+                    type: string
+                  scanType:
+                    type: string
+                    enum:
+                      - dependencies
+                  cbomDigest:
+                    pattern: ^0x[0-9a-f]{64}$
+                    type: string
+                  summary:
+                    type: object
+                    required:
+                      - filesProcessed
+                      - filesUnsupported
+                      - parseWarnings
+                      - totalDependencies
+                      - directDependencies
+                      - transitiveDependencies
+                      - cryptographicDependencies
+                      - quantumVulnerableCount
+                      - hybridCapableCount
+                      - quantumSafeCount
+                      - symmetricSafeCount
+                      - byEcosystem
+                    properties:
+                      filesProcessed:
+                        type: integer
+                      filesUnsupported:
+                        type: array
+                        items:
+                          type: string
+                      parseWarnings:
+                        type: array
+                        items:
+                          type: string
+                      totalDependencies:
+                        type: integer
+                      directDependencies:
+                        type: integer
+                      transitiveDependencies:
+                        type: integer
+                      cryptographicDependencies:
+                        type: integer
+                      quantumVulnerableCount:
+                        type: integer
+                      hybridCapableCount:
+                        type: integer
+                      quantumSafeCount:
+                        type: integer
+                      symmetricSafeCount:
+                        type: integer
+                      byEcosystem:
+                        type: object
+                        additionalProperties:
+                          type: integer
+                  dependencies:
+                    type: array
+                    items:
+                      additionalProperties: true
+                      type: object
+                      properties: {}
+                  cryptoDependencies:
+                    type: array
+                    items:
+                      additionalProperties: true
+                      type: object
+                      properties: {}
+                  findings:
+                    type: array
+                    items:
+                      additionalProperties: true
+                      type: object
+                      properties: {}
+                  cbom:
+                    additionalProperties: true
+                    type: object
+                    properties: {}
+                  detector:
+                    additionalProperties: false
+                    type: object
+                    required:
+                      - schema_version
+                      - engine_id
+                      - engine_type
+                      - inference
+                      - model
+                    properties:
+                      schema_version:
+                        type: number
+                        enum:
+                          - 1
+                      engine_id:
+                        type: string
+                        enum:
+                          - qtrust-dependency-discovery-v1
+                      engine_type:
+                        type: string
+                        enum:
+                          - manifest_parser
+                      inference:
+                        additionalProperties: false
+                        type: object
+                        required:
+                          - ran
+                          - location
+                          - method
+                        properties:
+                          ran:
+                            type: boolean
+                            enum:
+                              - false
+                          location:
+                            type: string
+                            enum:
+                              - backend
+                          method:
+                            type: string
+                            enum:
+                              - deterministic_manifest_parsing
+                      model:
+                        type: object
+                        nullable: true
+                        enum:
+                          - null
+                  timestamp:
+                    type: string
+        "400":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+        "413":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+      operationId: post_v1_scan_dependencies
+  /v1/scan/dependencies/ecosystems:
+    get:
+      summary: List supported dependency manifest ecosystems and payload limits
+      tags:
+        - scanner
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ecosystems
+                  - limits
+                properties:
+                  ecosystems:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - ecosystem
+                        - files
+                        - transitiveSupport
+                      properties:
+                        ecosystem:
+                          type: string
+                        files:
+                          type: array
+                          items:
+                            type: string
+                        transitiveSupport:
+                          type: boolean
+                  limits:
+                    type: object
+                    required:
+                      - maxFiles
+                      - maxSingleFileBytes
+                      - maxTotalBytes
+                    properties:
+                      maxFiles:
+                        type: integer
+                      maxSingleFileBytes:
+                        type: integer
+                      maxTotalBytes:
+                        type: integer
+      operationId: get_v1_scan_dependencies_ecosystems
+  /v1/scan/full:
+    post:
+      operationId: scanFull
+      tags:
+        - scanner
+      summary: Run a full source and manifest scan
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - target
+              properties:
+                target:
+                  type: string
+                  minLength: 1
+                includeSource:
+                  type: boolean
+                  default: true
+                includeManifests:
+                  type: boolean
+                  default: true
+      responses:
+        "200":
+          description: Full scan result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanResponse"
+        "400":
+          description: Invalid scan request or directory
+        "401":
+          description: Invalid or missing API key
+        "403":
+          description: Directory is outside the configured roots
+        "503":
+          description: Scanner unavailable or production scan roots unconfigured
+  /v1/scan/manifests:
+    post:
+      operationId: scanManifests
+      tags:
+        - scanner
+      summary: Scan package manifests in an allowed directory
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - directory
+              properties:
+                directory:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: Manifest scan result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanResponse"
+        "400":
+          description: Invalid directory
+        "401":
+          description: Invalid or missing API key
+        "403":
+          description: Directory is outside the configured roots
+        "503":
+          description: Scanner unavailable or production scan roots unconfigured
+  /v1/scan/repo:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repo
+              properties:
+                repo:
+                  minLength: 3
+                  maxLength: 201
+                  type: string
+                ref:
+                  minLength: 1
+                  maxLength: 200
+                  type: string
+                scanType:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - source
+                    - type: string
+                      enum:
+                        - manifests
+                    - type: string
+                      enum:
+                        - full
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - repo
+                  - commitSha
+                  - manifest
+                  - findings
+                  - scanType
+                  - timestamp
+                properties:
+                  repo:
+                    type: string
+                  ref:
+                    type: string
+                  commitSha:
+                    pattern: ^[0-9a-f]{40}$
+                    type: string
+                  manifest:
+                    additionalProperties: true
+                    type: object
+                    properties: {}
+                  findings:
+                    type: array
+                    items:
+                      additionalProperties: true
+                      type: object
+                      properties: {}
+                  scanType:
+                    anyOf:
+                      - type: string
+                        enum:
+                          - source
+                      - type: string
+                        enum:
+                          - manifests
+                      - type: string
+                        enum:
+                          - full
+                  filesScanned:
+                    type: integer
+                  detector:
+                    additionalProperties: true
+                    type: object
+                    properties: {}
+                  timestamp:
+                    type: string
+        "400":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+        "404":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+        "413":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+        "422":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+        "502":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+        "503":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+      operationId: post_v1_scan_repo
+  /v1/scan/snippet:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - code
+              properties:
+                code:
+                  minLength: 1
+                  maxLength: 65536
+                  type: string
+                filename:
+                  minLength: 1
+                  maxLength: 120
+                  type: string
+                language:
+                  minLength: 1
+                  maxLength: 40
+                  type: string
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - target
+                  - scanType
+                  - language
+                  - linesScanned
+                  - findings
+                  - detector
+                  - timestamp
+                properties:
+                  target:
+                    type: string
+                  scanType:
+                    type: string
+                    enum:
+                      - snippet
+                  language:
+                    type: string
+                  linesScanned:
+                    type: integer
+                  findings:
+                    type: array
+                    items:
+                      additionalProperties: true
+                      type: object
+                      properties: {}
+                  detector:
+                    additionalProperties: false
+                    type: object
+                    required:
+                      - schema_version
+                      - engine_id
+                      - engine_type
+                      - inference
+                      - model
+                    properties:
+                      schema_version:
+                        type: number
+                        enum:
+                          - 1
+                      engine_id:
+                        type: string
+                        enum:
+                          - qtrust-pattern-ast-v1
+                      engine_type:
+                        type: string
+                        enum:
+                          - pattern
+                      inference:
+                        additionalProperties: false
+                        type: object
+                        required:
+                          - ran
+                          - location
+                          - method
+                        properties:
+                          ran:
+                            type: boolean
+                            enum:
+                              - false
+                          location:
+                            type: string
+                            enum:
+                              - backend
+                          method:
+                            type: string
+                            enum:
+                              - regex_pattern_matching
+                      model:
+                        type: object
+                        nullable: true
+                        enum:
+                          - null
+                  timestamp:
+                    type: string
+        "400":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+        "413":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                properties:
+                  error:
+                    type: string
+      operationId: post_v1_scan_snippet
+  /v1/scan/source:
+    post:
+      operationId: scanSource
+      tags:
+        - scanner
+      summary: Scan source files in an allowed directory
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - directory
+              properties:
+                directory:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: Source scan result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanResponse"
+        "400":
+          description: Invalid directory
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Invalid or missing API key
+        "403":
+          description: Directory is outside the configured roots
+        "503":
+          description: Scanner unavailable or production scan roots unconfigured
   /v1/schemas/{schemaId}:
     get:
       operationId: getSchema
-      tags: [schemas]
+      tags:
+        - schemas
       summary: Get a schema from the SchemaRegistry contract
       parameters:
         - name: schemaId
@@ -1085,12 +3344,28 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SchemaInfo"
-
-  # ── Trust Anchors ──────────────────────────────────────────────────
+  /v1/stats:
+    get:
+      operationId: getStats
+      tags:
+        - health
+      summary: Get scanner statistics
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Scanner statistics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatsResponse"
+        "401":
+          description: Invalid or missing API key
   /v1/trust-anchors/{issuer}:
     get:
       operationId: checkTrustAnchor
-      tags: [trust-anchors]
+      tags:
+        - trust-anchors
       summary: Check issuer accreditation
       description: Queries the TrustAnchorRegistry contract to check if an issuer is accredited.
       parameters:
@@ -1099,7 +3374,7 @@ paths:
           required: true
           schema:
             type: string
-            pattern: "^0x[0-9a-fA-F]{40}$"
+            pattern: ^0x[0-9a-fA-F]{40}$
           description: Issuer address (0x-prefixed, 40 hex chars)
       responses:
         "200":
@@ -1114,12 +3389,56 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
-  # ── Webhooks ───────────────────────────────────────────────────────
+  /v1/trust-ledger:
+    get:
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_trust_ledger
+  /v1/tx/{hash}:
+    get:
+      parameters:
+        - schema:
+            type: string
+          in: path
+          name: hash
+          required: true
+      responses:
+        "200":
+          description: Default Response
+      operationId: get_v1_tx_hash
+  /v1/vendors/{did}/attestations:
+    get:
+      operationId: getVendorAttestations
+      tags:
+        - vendors
+      summary: List attestations for a vendor (paginated)
+      parameters:
+        - name: did
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Vendor DID (0x-prefixed address)
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated attestation list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      vendor:
+                        type: string
+                  - $ref: "#/components/schemas/Page"
   /v1/webhooks/subscribe:
     post:
       operationId: subscribeWebhook
-      tags: [webhooks]
+      tags:
+        - webhooks
       security:
         - ApiKeyAuth: []
       summary: Subscribe to events
@@ -1151,11 +3470,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
+  /v1/webhooks/subscribers:
+    get:
+      operationId: listSubscribers
+      tags:
+        - webhooks
+      summary: List webhook subscribers
+      description: Returns all active webhook subscriptions grouped by event type.
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Subscriber list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookSubscribersResponse"
   /v1/webhooks/unsubscribe:
     post:
       operationId: unsubscribeWebhook
-      tags: [webhooks]
+      tags:
+        - webhooks
       security:
         - ApiKeyAuth: []
       summary: Unsubscribe from events
@@ -1178,54 +3513,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
-  /v1/webhooks/subscribers:
-    get:
-      operationId: listSubscribers
-      tags: [webhooks]
-      summary: List webhook subscribers
-      description: Returns all active webhook subscriptions grouped by event type.
-      security:
-        - ApiKeyAuth: []
-      responses:
-        "200":
-          description: Subscriber list
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WebhookSubscribersResponse"
-
-  # ── Health aliases ─────────────────────────────────────────────────
-  /v1/health:
-    get:
-      operationId: getVersionedHealth
-      tags: [health]
-      summary: Versioned server health check
-      security: []
-      responses:
-        "200":
-          description: Server and scanner health
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [status, version, services]
-                properties:
-                  status:
-                    type: string
-                  version:
-                    type: string
-                  services:
-                    type: object
-                    additionalProperties:
-                      type: boolean
-
-  # ── Scanner and analysis ───────────────────────────────────────────
-  /v1/scan/source:
+  /v1/write/assets:
     post:
-      operationId: scanSource
-      tags: [scanner]
-      summary: Scan source files in an allowed directory
+      operationId: writeRegisterCBOM
+      tags:
+        - write
+      summary: Register a CBOM (admin)
+      description: Admin-only. Registers a CBOM hash on-chain via the relayer.
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -1233,474 +3527,112 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [directory]
-              properties:
-                directory:
-                  type: string
-                  minLength: 1
+              $ref: "#/components/schemas/RegisterCBOMRequest"
       responses:
         "200":
-          description: Source scan result
+          description: CBOM registered
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ScanResponse"
+                $ref: "#/components/schemas/TxResult"
         "400":
-          description: Invalid directory
+          description: Invalid cbomHash
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Invalid or missing API key
-        "403":
-          description: Directory is outside the configured roots
-        "503":
-          description: Scanner unavailable or production scan roots unconfigured
-
-  /v1/scan/manifests:
-    post:
-      operationId: scanManifests
-      tags: [scanner]
-      summary: Scan package manifests in an allowed directory
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [directory]
-              properties:
-                directory:
-                  type: string
-                  minLength: 1
-      responses:
-        "200":
-          description: Manifest scan result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ScanResponse"
-        "400": { description: Invalid directory }
-        "401": { description: Invalid or missing API key }
-        "403": { description: Directory is outside the configured roots }
-        "503": { description: Scanner unavailable or production scan roots unconfigured }
-
-  /v1/scan/full:
-    post:
-      operationId: scanFull
-      tags: [scanner]
-      summary: Run a full source and manifest scan
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [target]
-              properties:
-                target:
-                  type: string
-                  minLength: 1
-                includeSource:
-                  type: boolean
-                  default: true
-                includeManifests:
-                  type: boolean
-                  default: true
-      responses:
-        "200":
-          description: Full scan result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ScanResponse"
-        "400": { description: Invalid scan request or directory }
-        "401": { description: Invalid or missing API key }
-        "403": { description: Directory is outside the configured roots }
-        "503": { description: Scanner unavailable or production scan roots unconfigured }
-
-  /v1/risk/score:
-    post:
-      operationId: scoreRisk
-      tags: [evaluate]
-      summary: Score findings for quantum risk
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/FindingsRequest"
-      responses:
-        "200":
-          description: Scored findings
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ScoredFindingsResponse"
-
-  /v1/risk/summary:
-    post:
-      operationId: summarizeRisk
-      tags: [evaluate]
-      summary: Summarize finding risk levels
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/FindingsRequest"
-      responses:
-        "200":
-          description: Risk summary
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RiskSummary"
-
-  /v1/compliance/evaluate:
-    post:
-      operationId: evaluateCompliance
-      tags: [evaluate]
-      summary: Evaluate findings against a compliance framework
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ComplianceEvaluateRequest"
-      responses:
-        "200":
-          description: Compliance evaluation
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ComplianceEvaluateResponse"
-
-  /v1/compliance/full-report:
-    post:
-      operationId: fullComplianceReport
-      tags: [evaluate]
-      summary: Evaluate findings against all supported frameworks
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/FindingsRequest"
-      responses:
-        "200":
-          description: Compliance reports
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-
-  /v1/evidence/create:
-    post:
-      operationId: createEvidenceLedger
-      tags: [assets]
-      summary: Append a scan result to the evidence ledger
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/EvidenceCreateRequest"
-      responses:
-        "200":
-          description: Ledger entry created
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EvidenceCreateResponse"
-        "401": { description: Invalid or missing API key }
-
-  /v1/evidence/verify:
-    post:
-      operationId: verifyEvidenceLedger
-      tags: [assets]
-      summary: Verify an evidence ledger entry and chain
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/EvidenceVerifyRequest"
-      responses:
-        "200":
-          description: Ledger verification result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EvidenceVerifyResponse"
-
-  /v1/roadmap/generate:
-    post:
-      operationId: generateRoadmap
-      tags: [plans]
-      summary: Generate a migration roadmap from findings
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RoadmapRequest"
-      responses:
-        "200":
-          description: Migration roadmap
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-
-  /v1/stats:
-    get:
-      operationId: getStats
-      tags: [health]
-      summary: Get scanner statistics
-      security:
-        - ApiKeyAuth: []
-      responses:
-        "200":
-          description: Scanner statistics
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/StatsResponse"
-        "401": { description: Invalid or missing API key }
-
-  # ── GPU analytics ──────────────────────────────────────────────────
-  /v1/gpu/status:
-    get:
-      operationId: getGpuStatus
-      tags: [gpu]
-      summary: Get GPU availability and loaded models
-      security:
-        - ApiKeyAuth: []
-      responses:
-        "200":
-          description: GPU status
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        "401": { description: Invalid or missing API key }
-
-  /v1/gpu/side-channel/analyze:
-    post:
-      operationId: analyzeSideChannel
-      tags: [gpu]
-      summary: Analyze timing traces for side-channel leakage
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SideChannelRequest"
-      responses:
-        "200":
-          description: Analysis result
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        "400": { description: Invalid request }
-        "401": { description: Invalid or missing API key }
-        "403": { description: Implementation command is not allowlisted }
-        "409": { description: Detector model is untrained }
-        "502": { description: Analysis failed }
-        "503": { description: GPU disabled or real analysis unconfigured }
-
-  /v1/gpu/anomaly/score:
-    post:
-      operationId: scoreAnomaly
-      tags: [gpu]
-      summary: Score a CBOM for anomalies
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/AnomalyRequest"
-      responses:
-        "200":
-          description: Anomaly result
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        "401": { description: Invalid or missing API key }
-        "409": { description: Detector model is untrained }
-        "502": { description: Anomaly scoring failed }
-        "503": { description: GPU disabled }
-
-  /v1/gpu/quantum/estimate/{bits}:
-    get:
-      operationId: estimateQuantumResources
-      tags: [gpu]
-      summary: Estimate quantum resources for RSA factoring
-      security:
-        - ApiKeyAuth: []
-      parameters:
-        - name: bits
-          in: path
-          required: true
-          schema:
-            type: integer
-            minimum: 512
-            maximum: 16384
-      responses:
-        "200":
-          description: Quantum resource estimate
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        "400": { description: Invalid bit size }
-        "401": { description: Invalid or missing API key }
-        "502": { description: Quantum estimation failed }
-        "503": { description: GPU disabled }
-
-  /v1/gpu/rl/plan:
-    post:
-      operationId: createRlPlan
-      tags: [gpu]
-      summary: Request an RL migration plan from the planner service
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RlPlanRequest"
-      responses:
-        "200":
-          description: RL migration plan
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        "401": { description: Invalid or missing API key }
-        "503": { description: Planner service unavailable }
-
-  /metrics:
-    get:
-      operationId: getMetrics
-      tags: [health]
-      summary: Prometheus metrics
-      description: API-key protected in production; open in development.
-      security:
-        - ApiKeyAuth: []
-      responses:
-        "200":
-          description: Prometheus text exposition
-          content:
-            text/plain:
-              schema:
-                type: string
-        "401": { description: Invalid or missing API key }
-
-  # ── Legacy (deprecated) ────────────────────────────────────────────
-  /assets/{id}:
-    get:
-      operationId: getAssetLegacy
-      tags: [legacy]
-      summary: Get asset by ID (legacy)
-      deprecated: true
-      description: |
-        **Deprecated** — use `GET /v1/assets/{id}` instead.
-        Sunset date: 2026-12-31.
-      parameters:
-        - $ref: "#/components/parameters/AssetId"
-      responses:
-        "200":
-          description: Asset found
-          headers:
-            Deprecation:
-              schema:
-                type: string
-                example: "true"
-            Sunset:
-              schema:
-                type: string
-                example: "2026-12-31"
-            Link:
-              schema:
-                type: string
-                example: '</v1/assets/{id}>; rel="successor-version"'
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AssetInfo"
-        "404":
-          description: Asset not found
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-
-  /migration/progress/{org}:
-    get:
-      operationId: getMigrationProgressLegacy
-      tags: [legacy]
-      summary: Get migration progress for an org (legacy)
-      deprecated: true
-      description: |
-        **Deprecated** — use `GET /v1/orgs/{did}/migrations` instead.
-        Sunset date: 2026-12-31.
-      parameters:
-        - name: org
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Organisation address
-      responses:
-        "200":
-          description: Migration progress
-          headers:
-            Deprecation:
-              schema:
-                type: string
-                example: "true"
-            Sunset:
-              schema:
-                type: string
-                example: "2026-12-31"
+        "422":
+          description: Registration failed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MigrationProgress"
-
-# ══════════════════════════════════════════════════════════════════════
-# Components
-# ══════════════════════════════════════════════════════════════════════
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/write/attestations:
+    post:
+      operationId: writeAttestProduct
+      tags:
+        - write
+      summary: Attest a product (admin)
+      description: Admin-only. Records a product attestation on-chain via the relayer.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttestProductRequest"
+      responses:
+        "200":
+          description: Attestation recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TxResult"
+        "400":
+          description: Missing required fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Invalid or missing API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Attestation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/write/migrations:
+    post:
+      operationId: writeRecordMigration
+      tags:
+        - write
+      summary: Record a migration (admin)
+      description: Admin-only. Records a post-quantum migration on-chain via the relayer.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordMigrationRequest"
+      responses:
+        "200":
+          description: Migration recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TxResult"
+        "400":
+          description: Missing required fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Invalid or missing API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Migration failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   securitySchemes:
     ApiKeyAuth:
@@ -1714,7 +3646,6 @@ components:
         the write routes. An entry written as `key=0xAddress` or `key=did:...`
         is scoped to that one organisation and is refused with 403
         (`org_scope_mismatch` or `operator_only`) outside it.
-
   parameters:
     AssetId:
       name: id
@@ -1722,18 +3653,16 @@ components:
       required: true
       schema:
         type: string
-        pattern: "^0x[0-9a-fA-F]{64}$"
+        pattern: ^0x[0-9a-fA-F]{64}$
       description: 0x-prefixed 32-byte hex asset ID (66 characters)
-
     OrgDid:
       name: did
       in: path
       required: true
       schema:
         type: string
-        pattern: "^0x[0-9a-fA-F]{40}$"
+        pattern: ^0x[0-9a-fA-F]{40}$
       description: Organisation DID (0x-prefixed address, 42 characters)
-
     Offset:
       name: offset
       in: query
@@ -1743,7 +3672,6 @@ components:
         minimum: 0
         default: 0
       description: Pagination offset
-
     Limit:
       name: limit
       in: query
@@ -1754,17 +3682,15 @@ components:
         maximum: 200
         default: 50
       description: Page size (max 200)
-
   schemas:
-    # ── Common ─────────────────────────────────────────────────────
     ErrorResponse:
       type: object
-      required: [error]
+      required:
+        - error
       properties:
         error:
           type: string
           description: Human-readable error message
-
     HealthResponse:
       type: object
       properties:
@@ -1777,8 +3703,6 @@ components:
         relayer:
           type: string
           description: Relayer's Ethereum address
-
-    # ── Assets ─────────────────────────────────────────────────────
     AssetInfo:
       type: object
       properties:
@@ -1802,7 +3726,6 @@ components:
           description: Last update timestamp (unix seconds)
         active:
           type: boolean
-
     AssetVerification:
       type: object
       properties:
@@ -1821,8 +3744,6 @@ components:
         verified_at:
           type: integer
           description: Verification timestamp (unix seconds)
-
-    # ── Orgs ───────────────────────────────────────────────────────
     OrgSummary:
       type: object
       properties:
@@ -1845,8 +3766,9 @@ components:
             - type: "null"
         source:
           type: string
-          enum: [indexer, rpc]
-
+          enum:
+            - indexer
+            - rpc
     LatestAuditInfo:
       type: object
       properties:
@@ -1860,7 +3782,6 @@ components:
           type: integer
         timestamp:
           type: integer
-
     MigrationProgress:
       type: object
       properties:
@@ -1874,7 +3795,6 @@ components:
           type: integer
         fetched_at:
           type: integer
-
     MigrationInfo:
       type: object
       properties:
@@ -1896,7 +3816,6 @@ components:
           type: integer
         verified:
           type: boolean
-
     Page:
       type: object
       properties:
@@ -1909,8 +3828,6 @@ components:
           type: integer
         limit:
           type: integer
-
-    # ── Vendors ────────────────────────────────────────────────────
     VendorAttestationInfo:
       type: object
       properties:
@@ -1932,21 +3849,22 @@ components:
           type: integer
         revoked:
           type: boolean
-
-    # ── Scanner, analysis, and evidence ─────────────────────────────
     FindingsRequest:
       type: object
-      required: [findings]
+      required:
+        - findings
       properties:
         findings:
           type: array
           items:
             type: object
             additionalProperties: true
-
     ScanResponse:
       type: object
-      required: [findings, scanType, timestamp]
+      required:
+        - findings
+        - scanType
+        - timestamp
       properties:
         directory:
           type: string
@@ -1959,37 +3877,56 @@ components:
             additionalProperties: true
         scanType:
           type: string
-          enum: [source, manifests, full]
+          enum:
+            - source
+            - manifests
+            - full
         timestamp:
           type: string
           format: date-time
-
     ScoredFindingsResponse:
       type: object
-      required: [findings]
+      required:
+        - findings
       properties:
         findings:
           type: array
           items:
             type: object
             additionalProperties: true
-
     RiskSummary:
       type: object
-      required: [totalFindings, critical, high, medium, low, none, averageRiskScore, overallRiskLevel]
+      required:
+        - totalFindings
+        - critical
+        - high
+        - medium
+        - low
+        - none
+        - averageRiskScore
+        - overallRiskLevel
       properties:
-        totalFindings: { type: integer }
-        critical: { type: integer }
-        high: { type: integer }
-        medium: { type: integer }
-        low: { type: integer }
-        none: { type: integer }
-        averageRiskScore: { type: integer }
-        overallRiskLevel: { type: string }
-
+        totalFindings:
+          type: integer
+        critical:
+          type: integer
+        high:
+          type: integer
+        medium:
+          type: integer
+        low:
+          type: integer
+        none:
+          type: integer
+        averageRiskScore:
+          type: integer
+        overallRiskLevel:
+          type: string
     ComplianceEvaluateRequest:
       type: object
-      required: [findings, framework]
+      required:
+        - findings
+        - framework
       properties:
         findings:
           type: array
@@ -1999,89 +3936,133 @@ components:
         framework:
           type: string
           minLength: 1
-
     ComplianceEvaluateResponse:
       type: object
-      required: [framework, results, compliant, nonCompliant, total]
+      required:
+        - framework
+        - results
+        - compliant
+        - nonCompliant
+        - total
       properties:
-        framework: { type: string }
+        framework:
+          type: string
         results:
           type: array
           items:
             type: object
             additionalProperties: true
-        compliant: { type: integer }
-        nonCompliant: { type: integer }
-        total: { type: integer }
-
+        compliant:
+          type: integer
+        nonCompliant:
+          type: integer
+        total:
+          type: integer
     EvidenceCreateRequest:
       type: object
-      required: [scanResultHash, scanTarget, findingsCount, riskSummary]
+      required:
+        - scanResultHash
+        - scanTarget
+        - findingsCount
+        - riskSummary
       properties:
-        scanResultHash: { type: string, minLength: 1 }
-        scanTarget: { type: string, minLength: 1 }
-        findingsCount: { type: integer, minimum: 0 }
+        scanResultHash:
+          type: string
+          minLength: 1
+        scanTarget:
+          type: string
+          minLength: 1
+        findingsCount:
+          type: integer
+          minimum: 0
         riskSummary:
           type: object
           additionalProperties: true
-
     EvidenceVerifyRequest:
       type: object
-      required: [ledger]
+      required:
+        - ledger
       properties:
         ledger:
           type: object
-          required: [data, integrityHash]
+          required:
+            - data
+            - integrityHash
           additionalProperties: true
           properties:
             data:
               type: object
               additionalProperties: true
-            integrityHash: { type: string, minLength: 1 }
-
+            integrityHash:
+              type: string
+              minLength: 1
     EvidenceCreateResponse:
       type: object
       properties:
         ledger:
           $ref: "#/components/schemas/LedgerEntry"
-
     EvidenceVerifyResponse:
       type: object
-      required: [valid]
+      required:
+        - valid
       properties:
-        valid: { type: boolean }
-        reason: { type: string }
-        detail: { type: string }
-        expectedHash: { type: string }
-        providedHash: { type: string }
-        chainLength: { type: integer }
-
+        valid:
+          type: boolean
+        reason:
+          type: string
+        detail:
+          type: string
+        expectedHash:
+          type: string
+        providedHash:
+          type: string
+        chainLength:
+          type: integer
     LedgerEntry:
       type: object
-      required: [version, data, integrityHash, previousHash, chainIndex]
+      required:
+        - version
+        - data
+        - integrityHash
+        - previousHash
+        - chainIndex
       properties:
-        version: { type: string }
+        version:
+          type: string
         data:
           type: object
           additionalProperties: true
-        integrityHash: { type: string }
-        previousHash: { type: string }
-        chainIndex: { type: integer }
-
+        integrityHash:
+          type: string
+        previousHash:
+          type: string
+        chainIndex:
+          type: integer
     RoadmapRequest:
       type: object
-      required: [findings]
+      required:
+        - findings
       properties:
         findings:
           type: array
           items:
             type: object
             additionalProperties: true
-        dailyRate: { type: number, minimum: 0 }
-
+        dailyRate:
+          type: number
+          minimum: 0
     StatsResponse:
       type: object
-      required: [totalScans, totalFindings, retainedScans, retainedFindings, scope, retention, historyPersistent, scanHistory, timestamp]
+      required:
+        - totalScans
+        - totalFindings
+        - retainedScans
+        - retainedFindings
+        - scope
+        - retention
+        - historyPersistent
+        - scanHistory
+        - timestamp
       properties:
         totalScans:
           type: integer
@@ -2097,57 +4078,80 @@ components:
           description: Findings in the bounded retained history window.
         scope:
           type: string
-          enum: [deployment]
+          enum:
+            - deployment
         retention:
           type: object
-          required: [maxEntries, rollingWindow, oldestEntryAt]
+          required:
+            - maxEntries
+            - rollingWindow
+            - oldestEntryAt
           properties:
-            maxEntries: { type: integer }
-            rollingWindow: { type: boolean }
-            oldestEntryAt: { type: string, format: date-time, nullable: true }
-        historyPersistent: { type: boolean }
+            maxEntries:
+              type: integer
+            rollingWindow:
+              type: boolean
+            oldestEntryAt:
+              type: string
+              format: date-time
+              nullable: true
+        historyPersistent:
+          type: boolean
         scanHistory:
           type: array
           items:
             type: object
             additionalProperties: true
-        timestamp: { type: string, format: date-time }
-
+        timestamp:
+          type: string
+          format: date-time
     SideChannelRequest:
       type: object
       properties:
-        simulated: { type: boolean, default: true }
-        leakage_prob: { type: number, minimum: 0, maximum: 1, default: 0 }
+        simulated:
+          type: boolean
+          default: true
+        leakage_prob:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0
         implementation_cmd:
           type: array
           maxItems: 8
-          items: { type: string, maxLength: 256 }
-        n_traces: { type: integer, minimum: 100, maximum: 50000, default: 10000 }
-
+          items:
+            type: string
+            maxLength: 256
+        n_traces:
+          type: integer
+          minimum: 100
+          maximum: 50000
+          default: 10000
     AnomalyRequest:
       type: object
-      required: [cbom]
+      required:
+        - cbom
       properties:
         cbom:
           type: object
           additionalProperties: true
-
     RlPlanRequest:
       type: object
-      required: [cbom]
+      required:
+        - cbom
       properties:
         cbom:
           type: object
           additionalProperties: true
-
-    # ── Plans ──────────────────────────────────────────────────────
     CreatePlanRequest:
       type: object
-      required: [cbom]
+      required:
+        - cbom
       properties:
         cbom:
           type: object
-          required: [assets]
+          required:
+            - assets
           properties:
             assets:
               type: array
@@ -2158,24 +4162,25 @@ components:
         deadline:
           type: string
           description: Optional deadline (ISO 8601)
-
-    # ── Write ──────────────────────────────────────────────────────
     RegisterCBOMRequest:
       type: object
-      required: [cbomHash]
+      required:
+        - cbomHash
       properties:
         cbomHash:
           type: string
-          pattern: "^0x[0-9a-fA-F]+$"
+          pattern: ^0x[0-9a-fA-F]+$
           description: 0x-prefixed CBOM hash
         metadataURI:
           type: string
           description: Optional metadata URI
           default: ""
-
     AttestProductRequest:
       type: object
-      required: [productId, version, algorithm]
+      required:
+        - productId
+        - version
+        - algorithm
       properties:
         productId:
           type: string
@@ -2190,10 +4195,13 @@ components:
           type: string
           description: Optional evidence URI
           default: ""
-
     RecordMigrationRequest:
       type: object
-      required: [migrationId, assetId, fromAlgorithm, toAlgorithm]
+      required:
+        - migrationId
+        - assetId
+        - fromAlgorithm
+        - toAlgorithm
       properties:
         migrationId:
           type: string
@@ -2210,7 +4218,6 @@ components:
           type: string
           description: Optional evidence URI
           default: ""
-
     TxResult:
       type: object
       properties:
@@ -2220,30 +4227,52 @@ components:
         relayer:
           type: string
           description: Relayer address that submitted the transaction
-
-    # ── Relay ──────────────────────────────────────────────────────
     SignedAuditPayload:
       type: object
-      required: [orgDid, result, assetsReviewed, assetsMigrated, reportHash, reportURI, nonce, signature]
+      required:
+        - orgDid
+        - result
+        - assetsReviewed
+        - assetsMigrated
+        - reportHash
+        - reportURI
+        - nonce
+        - signature
       properties:
         orgDid:
           type: string
-          pattern: "^0x[0-9a-fA-F]{40}$"
-        result: { type: integer, minimum: 0, maximum: 3 }
-        assetsReviewed: { type: integer, minimum: 0 }
-        assetsMigrated: { type: integer, minimum: 0 }
+          pattern: ^0x[0-9a-fA-F]{40}$
+        result:
+          type: integer
+          minimum: 0
+          maximum: 3
+        assetsReviewed:
+          type: integer
+          minimum: 0
+        assetsMigrated:
+          type: integer
+          minimum: 0
         reportHash:
           type: string
-          pattern: "^0x[0-9a-fA-F]{64}$"
-        reportURI: { type: string, minLength: 1, maxLength: 2048 }
-        nonce: { type: integer, minimum: 0 }
+          pattern: ^0x[0-9a-fA-F]{64}$
+        reportURI:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        nonce:
+          type: integer
+          minimum: 0
         signature:
           type: string
-          pattern: "^0x[0-9a-fA-F]{130}$"
-
+          pattern: ^0x[0-9a-fA-F]{130}$
     SignedAttestationPayload:
       type: object
-      required: [productId, version, algorithm, supported, signature]
+      required:
+        - productId
+        - version
+        - algorithm
+        - supported
+        - signature
       properties:
         productId:
           type: string
@@ -2262,10 +4291,11 @@ components:
         signature:
           type: string
           description: EIP-712 typed-data signature (0x-prefixed hex)
-
     SignedCBOMRegistrationPayload:
       type: object
-      required: [cbomHash, signature]
+      required:
+        - cbomHash
+        - signature
       properties:
         cbomHash:
           type: string
@@ -2279,10 +4309,14 @@ components:
         signature:
           type: string
           description: EIP-712 typed-data signature (0x-prefixed hex)
-
     SignedMigrationPayload:
       type: object
-      required: [migrationId, assetId, fromAlgorithm, toAlgorithm, signature]
+      required:
+        - migrationId
+        - assetId
+        - fromAlgorithm
+        - toAlgorithm
+        - signature
       properties:
         migrationId:
           type: string
@@ -2307,7 +4341,6 @@ components:
         signature:
           type: string
           description: EIP-712 typed-data signature (0x-prefixed hex)
-
     RelayResult:
       type: object
       properties:
@@ -2322,7 +4355,6 @@ components:
           type: string
         chain_id:
           type: integer
-
     RelayCBOMResult:
       type: object
       properties:
@@ -2337,7 +4369,6 @@ components:
           type: string
         chain_id:
           type: integer
-
     RelayMigrationResult:
       type: object
       properties:
@@ -2352,7 +4383,6 @@ components:
           type: string
         chain_id:
           type: integer
-
     NonceResponse:
       type: object
       properties:
@@ -2361,11 +4391,12 @@ components:
         nonce:
           type: string
           description: Current nonce as a string (uint256)
-
-    # ── Trust Evaluation ───────────────────────────────────────────
     EvaluateRequest:
       type: object
-      required: [subject_did, policy_id, policy_version]
+      required:
+        - subject_did
+        - policy_id
+        - policy_version
       properties:
         subject_did:
           type: string
@@ -2389,7 +4420,6 @@ components:
               claims:
                 type: object
                 additionalProperties: true
-
     EvaluationResult:
       type: object
       properties:
@@ -2434,7 +4464,9 @@ components:
             properties:
               status:
                 type: string
-                enum: [satisfied, insufficient_evidence]
+                enum:
+                  - satisfied
+                  - insufficient_evidence
               evidence:
                 type: string
               explanation:
@@ -2445,11 +4477,10 @@ components:
         valid_until:
           type: string
           format: date-time
-
-    # ── Credentials ────────────────────────────────────────────────
     IssueCredentialRequest:
       type: object
-      required: [subject_did]
+      required:
+        - subject_did
       properties:
         schema_id:
           type: string
@@ -2465,7 +4496,6 @@ components:
           type: string
           format: date
           description: Optional expiration date
-
     CredentialIssued:
       type: object
       properties:
@@ -2492,10 +4522,10 @@ components:
           description: QTrustEd25519Signature
         note:
           type: string
-
     VerifyCredentialRequest:
       type: object
-      required: [presentation]
+      required:
+        - presentation
       properties:
         presentation:
           type: object
@@ -2503,7 +4533,6 @@ components:
         verifier_did:
           type: string
           description: Optional verifier DID (reserved)
-
     CredentialVerification:
       type: object
       properties:
@@ -2557,11 +4586,10 @@ components:
         error:
           type: string
           description: Present when validation fails
-
-    # ── Assurance ──────────────────────────────────────────────────
     AssuranceReportRequest:
       type: object
-      required: [findings]
+      required:
+        - findings
       properties:
         findings:
           type: array
@@ -2571,7 +4599,11 @@ components:
             description: AssetFinding (asset_type, host, algorithm, key_size, criticality, metadata)
         op:
           type: string
-          enum: [report, agility, crqc, packs]
+          enum:
+            - report
+            - agility
+            - crqc
+            - packs
           default: report
         pack:
           type: string
@@ -2584,7 +4616,6 @@ components:
         crqc:
           type: object
           description: Optional CRQC assumption overrides (trials, seed, median_arrival_year, ...).
-
     AssuranceReport:
       type: object
       properties:
@@ -2594,7 +4625,7 @@ components:
           type: integer
         input_digest:
           type: string
-          example: "sha256:…"
+          example: sha256:…
         agility:
           type: object
           description: EstateAgility (grade, score, factors, weakest assets, levers)
@@ -2610,18 +4641,20 @@ components:
           type: array
           items:
             type: object
-
-    # ── Certification ──────────────────────────────────────────────
     CertificationIssueRequest:
       type: object
-      required: [org]
+      required:
+        - org
       properties:
         org:
           type: string
-          pattern: "^0x[0-9a-fA-F]{40}$"
+          pattern: ^0x[0-9a-fA-F]{40}$
         policy:
           type: string
-          enum: [default, regulated, strict]
+          enum:
+            - default
+            - regulated
+            - strict
           default: default
         validity_days:
           type: integer
@@ -2637,10 +4670,14 @@ components:
           type: boolean
           default: false
           description: Redact sensitive metadata URIs and identifiers into deterministic SHA-256 hashes.
-
     CertificationIssuerIdentity:
       type: object
-      required: [schema, issuer, verification_method, public_key_multibase, key_fingerprint]
+      required:
+        - schema
+        - issuer
+        - verification_method
+        - public_key_multibase
+        - key_fingerprint
       properties:
         schema:
           type: string
@@ -2648,7 +4685,7 @@ components:
         issuer:
           type: string
           description: did:key of the signing key — the value to pass as trust_anchor_did.
-          pattern: "^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{43,44}$"
+          pattern: ^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{43,44}$
         verification_method:
           type: string
           description: The proof's verificationMethod id, for exact comparison.
@@ -2658,7 +4695,7 @@ components:
         key_fingerprint:
           type: string
           description: SHA-256 of the raw 32-byte public key, hex. Short enough to read aloud.
-          pattern: "^[0-9a-f]{64}$"
+          pattern: ^[0-9a-f]{64}$
         key_history:
           type: array
           description: Active, retired, and compromised issuer key windows for overlap pinning.
@@ -2678,11 +4715,14 @@ components:
                 nullable: true
               status:
                 type: string
-                enum: [active, retired, compromised]
-
+                enum:
+                  - active
+                  - retired
+                  - compromised
     CertificationVerifyRequest:
       type: object
-      required: [bundle]
+      required:
+        - bundle
       properties:
         bundle:
           type: object
@@ -2709,10 +4749,23 @@ components:
           description: |
             Pin a list of acceptable issuer DIDs (e.g. during an active key
             rotation overlap window published in `key_history`).
-
     CertificationBundle:
       type: object
-      required: [schema, bundle_id, issued_at, valid_from, valid_until, issuer, subject, verdict, policy, claims, evidence, anchor, digest, proof]
+      required:
+        - schema
+        - bundle_id
+        - issued_at
+        - valid_from
+        - valid_until
+        - issuer
+        - subject
+        - verdict
+        - policy
+        - claims
+        - evidence
+        - anchor
+        - digest
+        - proof
       properties:
         schema:
           type: string
@@ -2740,7 +4793,9 @@ components:
               type: integer
         verdict:
           type: string
-          enum: [CERTIFIED, CONDITIONAL]
+          enum:
+            - CERTIFIED
+            - CONDITIONAL
         policy:
           $ref: "#/components/schemas/CertificationPolicy"
         claims:
@@ -2762,12 +4817,13 @@ components:
           properties:
             hash_algorithm:
               type: string
-              enum: [sha256]
+              enum:
+                - sha256
             leaf_count:
               type: integer
             merkle_root:
               type: string
-              pattern: "^0x[0-9a-f]{64}$"
+              pattern: ^0x[0-9a-f]{64}$
             leaves:
               type: array
               items:
@@ -2796,7 +4852,7 @@ components:
             type: string
         digest:
           type: string
-          example: "sha256:…"
+          example: sha256:…
         proof:
           type: object
           properties:
@@ -2812,7 +4868,6 @@ components:
               type: string
             proofValue:
               type: string
-
     CertificationPolicy:
       type: object
       properties:
@@ -2838,7 +4893,6 @@ components:
           type: integer
         default_validity_days:
           type: integer
-
     CertificationRefusal:
       type: object
       properties:
@@ -2853,7 +4907,6 @@ components:
             type: string
         policy:
           $ref: "#/components/schemas/CertificationPolicy"
-
     CertificationVerification:
       type: object
       properties:
@@ -2899,12 +4952,14 @@ components:
               type: boolean
         chain_anchor:
           type: string
-          enum: [verified, mismatch, unavailable, skipped]
+          enum:
+            - verified
+            - mismatch
+            - unavailable
+            - skipped
         timestamp:
           type: string
           format: date-time
-
-    # ── Revocation ─────────────────────────────────────────────────
     RevocationRoot:
       type: object
       properties:
@@ -2919,8 +4974,6 @@ components:
           type: boolean
         note:
           type: string
-
-    # ── Policies ───────────────────────────────────────────────────
     PolicyVersion:
       type: object
       properties:
@@ -2944,8 +4997,6 @@ components:
           type: boolean
         note:
           type: string
-
-    # ── Schemas ────────────────────────────────────────────────────
     SchemaInfo:
       type: object
       properties:
@@ -2974,8 +5025,6 @@ components:
           description: Whether the schema exists in the registry
         note:
           type: string
-
-    # ── Trust Anchors ──────────────────────────────────────────────
     TrustAnchorResult:
       type: object
       properties:
@@ -2988,11 +5037,11 @@ components:
           type: boolean
         note:
           type: string
-
-    # ── Webhooks ───────────────────────────────────────────────────
     WebhookSubscribeRequest:
       type: object
-      required: [address, url]
+      required:
+        - address
+        - url
       properties:
         address:
           type: string
@@ -3011,7 +5060,6 @@ components:
           description: "Event types to subscribe to (default: [*] for all)"
           default:
             - "*"
-
     WebhookSubscribeResponse:
       type: object
       properties:
@@ -3031,10 +5079,11 @@ components:
             secret:
               type: string
               description: Masked secret
-
     WebhookUnsubscribeRequest:
       type: object
-      required: [address, url]
+      required:
+        - address
+        - url
       properties:
         address:
           type: string
@@ -3046,7 +5095,6 @@ components:
           items:
             type: string
           description: "Event types to unsubscribe from (default: [*])"
-
     WebhookUnsubscribeResponse:
       type: object
       properties:
@@ -3055,7 +5103,6 @@ components:
         removed:
           type: integer
           description: Number of subscriptions removed
-
     WebhookSubscribersResponse:
       type: object
       properties:

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { decodeEventLog, encodeAbiParameters, encodeEventTopics, type Abi } from "viem";
+import { decodeEventLog, encodeAbiParameters, encodeEventTopics } from "viem";
 import { AssetRegistryAbi } from "../src/lib/abis.js";
 import { fanOut } from "../src/services/webhook.js";
 
@@ -441,11 +441,19 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     const timestamp = (1n << 256n) - 1n;
     const assetId = (`0x${"aa".repeat(32)}`) as `0x${string}`;
     const orgDid = (`0x${"bb".repeat(20)}`) as `0x${string}`;
-    const topics = encodeEventTopics({
-      abi: AssetRegistryAbi as Abi,
+    const [signature, ...encodedArgs] = encodeEventTopics({
+      abi: AssetRegistryAbi,
       eventName: "CBOMRegistered",
       args: { assetId, orgDid },
     });
+    const topicArgs: `0x${string}`[] = [];
+    for (const topic of encodedArgs) {
+      if (typeof topic !== "string") {
+        throw new Error("expected CBOMRegistered indexed arguments to be static topics");
+      }
+      topicArgs.push(topic);
+    }
+    const topics: [`0x${string}`, ...`0x${string}`[]] = [signature, ...topicArgs];
     const data = encodeAbiParameters(
       [
         { name: "cbomHash", type: "bytes32" },
@@ -455,12 +463,12 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
       [`0x${"cc".repeat(32)}`, "ipfs://cbom", timestamp],
     );
     const decoded = decodeEventLog({
-      abi: AssetRegistryAbi as Abi,
+      abi: AssetRegistryAbi,
       eventName: "CBOMRegistered",
       topics,
       data,
     });
-    expect(typeof (decoded.args as { timestamp: unknown }).timestamp).toBe("bigint");
+    expect(typeof decoded.args.timestamp).toBe("bigint");
 
     hoisted.logsByEvent = {
       CBOMRegistered: [

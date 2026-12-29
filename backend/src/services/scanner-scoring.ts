@@ -164,6 +164,8 @@ function _classifyNonAlgorithm(finding: InspectorFinding): ScoredFinding | null 
   const up = _normalizeAlg(algorithm);
   const meta = finding.metadata ?? {};
   const assetType = String(finding.asset_type ?? "");
+  const libraryName =
+    typeof meta.library === "string" && meta.library.trim() ? meta.library : algorithm;
 
   if (assetType === "dependency_crypto_library") {
     const score = meta.supports_pqc === true ? 8 : 30;
@@ -181,11 +183,11 @@ function _classifyNonAlgorithm(finding: InspectorFinding): ScoredFinding | null 
   if (isLibrary) {
     if (meta.supports_pqc === true) {
       return _inventory(finding, algorithm, 6,
-        `${meta.library ?? algorithm} ships post-quantum algorithms (ML-KEM / ML-DSA)`, "PQC_READY");
+        `${libraryName} ships post-quantum algorithms (ML-KEM / ML-DSA)`, "PQC_READY");
     }
     if (meta.supports_pqc === false) {
       return _inventory(finding, algorithm, 62,
-        `${meta.library ?? algorithm} is classical-only: no ML-KEM or ML-DSA support`, "WEAKENED");
+        `${libraryName} is classical-only: no ML-KEM or ML-DSA support`, "WEAKENED");
     }
     return _inventory(finding, algorithm, 18,
       `Crypto library inventory — resolve to the algorithms it provides`, "INVENTORY");

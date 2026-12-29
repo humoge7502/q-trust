@@ -204,7 +204,7 @@ export function buildDeliveryBody(event: WebhookEvent): string {
 
 function deliverOnce(url: string, body: string, secret?: string): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
-    (async () => {
+    void (async () => {
       try {
         const parsed = new URL(url);
         // Resolve once; connect to the validated IP directly so the request

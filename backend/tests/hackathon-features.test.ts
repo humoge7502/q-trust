@@ -52,7 +52,7 @@ describe("snippet scanner (POST /v1/scan/snippet)", () => {
     const app = Fastify({ logger: false });
     await registerScannerRoutes(app);
     await app.ready();
-    const forgedPayloads: unknown[] = [
+    const forgedPayloads: Array<Record<string, unknown>> = [
       {
         code: "import hashlib; hashlib.md5(b'x')",
         filename: "a.py",

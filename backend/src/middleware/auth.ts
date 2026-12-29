@@ -690,7 +690,10 @@ export function gracefulShutdown(
     }
   };
 
-  process.on('SIGTERM', handler);
-  process.on('SIGINT', handler);
+  const onSignal = () => {
+    void handler();
+  };
+  process.on('SIGTERM', onSignal);
+  process.on('SIGINT', onSignal);
   return handler;
 }

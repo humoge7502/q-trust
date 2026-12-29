@@ -21,7 +21,7 @@ describe("QT-51 — a project is always created in the caller's own tenant", () 
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildServer({ logger: false });
+    app = await buildServer();
     await app.ready();
   });
 

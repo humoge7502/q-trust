@@ -233,39 +233,46 @@ describe("validity window limits", () => {
 describe("evidence limits", () => {
   it("clamps the requested page size into [1, 500] for every reader", async () => {
     const seen: number[] = [];
-    const record = (limit: number) => {
+    const record = (limit: number | undefined): number => {
+      if (limit === undefined) throw new Error("expected an explicit evidence page size");
       seen.push(limit);
-      return { items: [ASSET], total: 1, offset: 0, limit };
+      return limit;
     };
-    await issueCertification(
-      { org: ORG, now: NOW },
+    const depsWithObservedLimits = () =>
       makeDeps({
-        assets: async (_org, _offset, limit) => record(limit),
-        migrations: async (_org, _offset, limit) => record(limit),
-        attestations: async (_org, _offset, limit) => record(limit),
-      }),
-    );
+        assets: async (_org, _offset, limit) => ({
+          items: [ASSET],
+          total: 1,
+          offset: 0,
+          limit: record(limit),
+        }),
+        migrations: async (_org, _offset, limit) => ({
+          items: [],
+          total: 1,
+          offset: 0,
+          limit: record(limit),
+        }),
+        attestations: async (_org, _offset, limit) => ({
+          items: [],
+          total: 0,
+          offset: 0,
+          limit: record(limit),
+        }),
+      });
+    await issueCertification({ org: ORG, now: NOW }, depsWithObservedLimits());
     expect(seen).toEqual([200, 200, 200]);
 
     seen.length = 0;
     await issueCertification(
       { org: ORG, now: NOW, evidence_limit: 0 },
-      makeDeps({
-        assets: async (_org, _offset, limit) => record(limit),
-        migrations: async (_org, _offset, limit) => record(limit),
-        attestations: async (_org, _offset, limit) => record(limit),
-      }),
+      depsWithObservedLimits(),
     );
     expect(seen).toEqual([1, 1, 1]);
 
     seen.length = 0;
     await issueCertification(
       { org: ORG, now: NOW, evidence_limit: 100_000 },
-      makeDeps({
-        assets: async (_org, _offset, limit) => record(limit),
-        migrations: async (_org, _offset, limit) => record(limit),
-        attestations: async (_org, _offset, limit) => record(limit),
-      }),
+      depsWithObservedLimits(),
     );
     expect(seen).toEqual([500, 500, 500]);
   });

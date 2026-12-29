@@ -315,12 +315,17 @@ describe("certification bundle issuance", () => {
         latest_audit: null,
         source: "indexer",
       }),
-      assets: async (_org, offset, limit) => ({
-        items: many.slice(offset, offset + limit),
-        total: many.length,
-        offset,
-        limit,
-      }),
+      assets: async (_org, offset, limit) => {
+        if (offset === undefined || limit === undefined) {
+          throw new Error("expected explicit pagination parameters");
+        }
+        return {
+          items: many.slice(offset, offset + limit),
+          total: many.length,
+          offset,
+          limit,
+        };
+      },
       migrations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
       attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
       audit: async () => ({ org_address: ORG, exists: false, result: "None", result_code: 0, timestamp: 0 }),

@@ -92,13 +92,20 @@ async function withFailover<T>(run: (url: string) => Promise<T>): Promise<T> {
       updateHealthGauge();
       return result;
     } catch (err) {
-      if (!isTransportFailure(err)) throw err;
+      if (!isTransportFailure(err)) {
+        throw err instanceof Error ? err : new Error(String(err));
+      }
       lastError = err;
       endpoint.downUntil = Date.now() + COOLDOWN_MS;
       updateHealthGauge();
     }
   }
-  throw lastError ?? new Error(`No RPC endpoints available (${describeEndpoints(endpoints.map((e) => e.url))})`);
+  if (lastError instanceof Error) throw lastError;
+  throw new Error(
+    lastError === null || lastError === undefined
+      ? `No RPC endpoints available (${describeEndpoints(endpoints.map((e) => e.url))})`
+      : String(lastError),
+  );
 }
 
 /**

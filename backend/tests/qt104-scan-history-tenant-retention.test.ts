@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import Fastify, { type FastifyInstance } from "fastify";
-import Ajv from "ajv";
+import { Ajv } from "ajv";
 import { parse } from "yaml";
 import { createScanHistoryStore, scanHistoryStore } from "../src/services/scan-history-store.js";
 import { registerScannerRoutes } from "../src/routes/scanner.js";

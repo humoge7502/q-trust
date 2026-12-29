@@ -131,6 +131,10 @@ describe("QT-05 — evidence ledger public projection + cached verification", ()
       async find(chainIndex) {
         return entries.find((e) => e.chainIndex === chainIndex) ?? null;
       },
+      async head() {
+        const last = entries[entries.length - 1];
+        return last ? { chainIndex: last.chainIndex, integrityHash: last.integrityHash } : null;
+      },
     };
     await store.append({ scanTarget: "x" });
     const first = await verifyChainCached(store);
@@ -513,7 +517,7 @@ describe("QT-24 — subscription cap, production secret, upsert dedupe", () => {
       const { registerWebhookRoutes } = await import("../src/routes/webhooks.js");
       const { default: Fastify } = await import("fastify");
       const app = Fastify({ logger: false });
-      await app.register(registerWebhookRoutes, null);
+      await registerWebhookRoutes(app, null);
       const address = `0x${"1".repeat(40)}`;
       const headers = { "x-api-key": "webhook-operator-key" };
       try {

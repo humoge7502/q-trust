@@ -24,7 +24,7 @@ describe("QT-52 — membership is revalidated on every protected request", () =>
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildServer({ logger: false });
+    app = await buildServer();
     await app.ready();
   });
 
@@ -130,7 +130,6 @@ describe("QT-52 — membership is revalidated on every protected request", () =>
     expect(added.statusCode).toBe(201);
 
     const adminToken = await loginAs(adminEmail);
-    const adminUserId = tenantStore.getUserByEmail(adminEmail)!.id;
 
     // As admin, writing a project is allowed.
     const asAdmin = await app.inject({

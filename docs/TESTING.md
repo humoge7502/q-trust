@@ -13,7 +13,7 @@ it cannot prove, and the conventions a new test is expected to follow.
 | Two issuers given identical evidence produce identical bytes | determinism tests (same content ⇒ same `bundle_id`, digest and signature) plus the committed fixture |
 | The Python SDK accepts byte-for-byte what the TypeScript issuer produces | `sdk/tests/test_bundle.py` against `sdk/tests/fixtures/certification_bundle.json`, which CI regenerates and byte-compares |
 | The certification core cannot be quietly weakened | Stryker mutation score with an enforced break threshold (§5) |
-| The documented API surface is the served API surface | `backend/tests/certify-docs.test.ts` boots the plugin and diffs the registered routes against the OpenAPI document |
+| The documented API surface is the served API surface | `backend/tests/openapi-drift.test.ts` boots the whole app and diffs every registered path/operation against generated `backend/openapi.yaml`; `backend/tests/certify-docs.test.ts` additionally checks certification schemas/components |
 | The UI is operable, accessible and within budget | Vitest + Testing Library, axe audits and a Core Web Vitals budget in Playwright (§6) |
 | Registry contracts preserve their invariants under hostile calls | Foundry suites in `contracts/test` (§7) |
 
@@ -32,8 +32,11 @@ Counts re-measured on 2026-10-26 by running each suite locally.
 | `frontend` (browser) | Playwright | 7 specs | 64 (two viewports) | `cd frontend && npm run test:e2e` |
 | `contracts` | Foundry | 18 `.t.sol` | 209 test functions | `cd contracts && forge test` |
 
-Type checking is a separate gate: `cd backend && npm run typecheck`. A test run
-that passes with a type error is not a pass.
+Type checking is a separate gate: `cd backend && npm run typecheck` checks both
+the production `tsconfig.json` and the tests-inclusive `tsconfig.test.json`.
+`npm run lint` enables type-aware TypeScript ESLint rules over `src`
+(high-volume legacy categories are surfaced as warnings; async-safety rules
+remain errors). A test run that passes with a type error is not a pass.
 
 ## 3. Layers, in the order a change should be checked
 

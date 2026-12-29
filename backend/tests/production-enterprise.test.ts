@@ -8,7 +8,7 @@ describe("Production Enterprise Hardening — RBAC, Simulator, CBOM, Tenant Isol
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildServer({ logger: false });
+    app = await buildServer();
     await app.ready();
   });
 

@@ -229,6 +229,12 @@ exports the same day; every fix ships with a regression test.
   when unset.
 - **S-8**: actionlint installed from a checksum-verified pinned release
   (no `curl | bash`); release-drafter pinned by commit SHA.
+- **QT-93**: backend ESLint enables `recommendedTypeChecked` for `src` with
+  type-aware async-safety rules as errors and legacy debt surfaced as
+  warnings; `tsconfig.test.json` includes tests in `npm run typecheck`; and
+  `backend/openapi.yaml` is generated from the live Fastify route table
+  (`npm run openapi:generate`) with a CI drift test in
+  `backend/tests/openapi-drift.test.ts`.
 - **OPS-1**: relayer financial guardrails (`relayer-guard.ts`) — minimum
   balance, rolling-24h gas-spend cap fed by receipt costs, EIP-1559 base-fee
   ceiling; wired into every broadcast path; 12 unit tests. Env:

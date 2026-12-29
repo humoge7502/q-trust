@@ -129,7 +129,7 @@ export function merkleRoot(leafHashes: string[]): string {
 }
 
 /** Digest of everything in the bundle except `digest` and `proof`. */
-export function bundleDigest(bundle: Record<string, unknown>): string {
+export function bundleDigest(bundle: CertificationBundle | Record<string, unknown>): string {
   const body: Record<string, unknown> = { ...bundle };
   delete body.digest;
   delete body.proof;

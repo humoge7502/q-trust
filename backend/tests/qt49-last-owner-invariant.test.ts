@@ -21,7 +21,7 @@ describe("QT-49 — POST /org/members cannot demote the last owner", () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildServer({ logger: false });
+    app = await buildServer();
     await app.ready();
   });
 

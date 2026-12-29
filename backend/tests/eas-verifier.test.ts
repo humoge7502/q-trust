@@ -102,7 +102,9 @@ describe("standalone verifier adversarial matrix (R-9)", () => {
 
   it("attestation data for a different manifest -> INVALID", () => {
     const m = manifest();
-    const other = buildManifest({ ...m, assessment_id: undefined as never, findings_count: 9, created_at: m.created_at });
+    const { assessment_id: _assessmentId, ...manifestInput } = m;
+    void _assessmentId;
+    const other = buildManifest({ ...manifestInput, findings_count: 9, created_at: m.created_at });
     const r = verifyAssessment({ manifest: m, chain: chainView(other), policy });
     expect(r.verdict).toBe("INVALID");
     expect(r.reasons.join(" ")).toContain("does not match");

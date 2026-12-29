@@ -1,24 +1,54 @@
-// ESLint flat config for qtrust-backend (QT-37).
+// ESLint flat config for qtrust-backend (QT-37 / QT-93).
+//
 // Type-aware rules catch bug classes tsc's `strict` does not (floating
-// promises, unsafe any propagation). `npm run lint` runs this; CI runs it in
-// the Backend Build & Test job.
+// promises, unsafe any propagation). They run over src/ using the production
+// tsconfig. Legacy high-volume categories are warnings so the debt stays
+// visible without blocking every unrelated change; async-safety and
+// correctness rules remain errors.
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
+
+const tsconfigRootDir = import.meta.dirname;
+
+const typeCheckedSrc = tseslint.configs.recommendedTypeChecked.map((config) => ({
+  ...config,
+  files: ["src/**/*.ts"],
+}));
+
+const recommendedTests = tseslint.configs.recommended.map((config) => ({
+  ...config,
+  files: ["tests/**/*.ts"],
+}));
 
 export default tseslint.config(
   {
     ignores: ["dist/**", "node_modules/**", "coverage/**", ".coverage*", "scripts/**"],
   },
   js.configs.recommended,
-  ...tseslint.configs.recommended,
+  ...recommendedTests,
+  ...typeCheckedSrc,
   {
     files: ["src/**/*.ts"],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "module",
+      parserOptions: {
+        project: "./tsconfig.json",
+        tsconfigRootDir,
+      },
     },
     rules: {
       "@typescript-eslint/no-explicit-any": "warn",
+      // Existing legacy debt, surfaced as warnings rather than disabled.
+      "@typescript-eslint/no-unnecessary-type-assertion": "warn",
+      "@typescript-eslint/no-unsafe-member-access": "warn",
+      "@typescript-eslint/require-await": "warn",
+      "@typescript-eslint/no-base-to-string": "warn",
+      "@typescript-eslint/no-unsafe-assignment": "warn",
+      "@typescript-eslint/no-redundant-type-constituents": "warn",
+      "@typescript-eslint/no-unsafe-argument": "warn",
+      "@typescript-eslint/no-unsafe-return": "warn",
+      "@typescript-eslint/no-unsafe-call": "warn",
       "@typescript-eslint/no-unused-vars": [
         "error",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrors: "none" },

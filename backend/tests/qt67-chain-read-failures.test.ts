@@ -29,7 +29,7 @@ vi.mock("../src/config.js", async (importOriginal) => {
 
 const Fastify = (await import("fastify")).default;
 const { registerReadRoutes } = await import("../src/routes/read.js");
-const { RevocationAnchorAbi, PolicyCommitmentAbi, SchemaRegistryAbi } =
+const { RevocationAnchorAbi, PolicyCommitmentAbi } =
   await import("../src/lib/abis.js");
 
 const ISSUER = `0x${"aa".repeat(20)}`;

@@ -30,18 +30,22 @@ vi.mock("../src/config.js", async (importOriginal) => {
 
 const { CertificationRefusedError, defaultDeps, issueCertification, verifyCertificationBundle } =
   await import("../src/services/certification.js");
-import type { BundleAnchor, CertificationDeps } from "../src/services/certification.js";
+import type {
+  BundleAnchor,
+  CertificationDeps,
+  CertificationRefusedError as CertificationRefusedErrorType,
+} from "../src/services/certification.js";
 
 const ORG = "0x1111111111111111111111111111111111111111" as Address;
 const NOW = new Date("2026-10-24T12:00:00.000Z");
-const ANCHOR: BundleAnchor = {
+const ANCHOR = {
   chain_id: 84532,
   chain_name: "Base Sepolia",
   block_number: 12_345_678,
   block_hash: `0x${"f".repeat(64)}`,
   block_timestamp: 1_760_001_000,
   anchored: true,
-};
+} satisfies BundleAnchor;
 
 function stubDeps(overrides: Partial<CertificationDeps> = {}): CertificationDeps {
   return {
@@ -280,7 +284,7 @@ describe("live chain readers", () => {
       { ...stubDeps(), revocation: defaultDeps.revocation },
     ).catch((err) => err);
     expect(error).toBeInstanceOf(CertificationRefusedError);
-    expect((error as CertificationRefusedError).reasons.join(" ")).toMatch(
+    expect((error as CertificationRefusedErrorType).reasons.join(" ")).toMatch(
       /requires a published revocation root/,
     );
   });
