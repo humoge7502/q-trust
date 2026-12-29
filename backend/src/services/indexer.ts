@@ -28,7 +28,7 @@ import pg from "pg";
 import { parseAbiItem, type AbiEvent, type Address, type Log } from "viem";
 import { CONTRACTS, INDEXER_FROM_BLOCK, isZeroAddress, PG_URL } from "../config.js";
 import { getPublicClient } from "./rpc-pool.js";
-import { setIndexerLag } from "../plugins/metrics.js";
+import { incrementIndexerDeadLetters, setIndexerLag } from "../plugins/metrics.js";
 import {
   AssetRegistryAbi,
   VendorRegistryAbi,
@@ -37,6 +37,29 @@ import {
 } from "../lib/abis.js";
 import { normalizeWebhookValue } from "./webhook-serialization.js";
 import { subjectAddress } from "./org-binding.js";
+
+function envInteger(name: string, fallback: number, min: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw >= min ? Math.floor(raw) : fallback;
+}
+
+const INDEXER_STATEMENT_TIMEOUT_MS = envInteger(
+  "QTRUST_INDEXER_STATEMENT_TIMEOUT_MS",
+  15_000,
+  1,
+);
+
+function indexerConfirmationDepth(): number {
+  return envInteger("QTRUST_INDEXER_CONFIRMATION_DEPTH", 12, 0);
+}
+
+function indexerFanOutWindow(): number {
+  return envInteger("QTRUST_INDEXER_FANOUT_WINDOW", 12, 0);
+}
+
+function indexerMaxApplyAttempts(): number {
+  return envInteger("QTRUST_INDEXER_MAX_APPLY_ATTEMPTS", 3, 1);
+}
 
 const { Pool } = pg;
 
@@ -59,6 +82,7 @@ export const pool = PG_URL
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
       keepAlive: true,
+      statement_timeout: INDEXER_STATEMENT_TIMEOUT_MS,
     })
   : null;
 
@@ -302,6 +326,79 @@ async function recordProcessedBlock(blockNumber: bigint, blockHash: string): Pro
   );
 }
 
+/** Claim the right to fan out one canonical event; replays return false. */
+async function claimIndexerEvent(spec: EventSpec, log: Log): Promise<boolean> {
+  if (!pool) return false;
+  if (log.blockNumber == null || !log.blockHash || !log.transactionHash) return false;
+  const res = await pool.query(
+    `INSERT INTO indexer_events (spec_key, block_hash, tx_hash, log_index, block_number)
+     VALUES ($1,$2,$3,$4,$5)
+     ON CONFLICT (spec_key, tx_hash, log_index) DO NOTHING
+     RETURNING 1`,
+    [
+      spec.key,
+      String(log.blockHash).toLowerCase(),
+      String(log.transactionHash).toLowerCase(),
+      String(log.logIndex ?? 0),
+      log.blockNumber.toString(),
+    ],
+  );
+  return (res.rowCount ?? res.rows.length) > 0;
+}
+
+/**
+ * QT-84: persist a failed apply attempt. The full normalized log is retained
+ * so a poison event can be investigated and replayed after the failure is
+ * fixed. Once attempts reach the configured threshold the log is marked
+ * dead-lettered and the poll loop may continue without blocking the cursor.
+ */
+async function recordApplyFailure(
+  spec: EventSpec,
+  log: Log,
+  err: unknown,
+): Promise<{ attempts: number; deadLettered: boolean }> {
+  if (!pool) return { attempts: 0, deadLettered: false };
+  const rawArgs = (log as unknown as { args?: unknown }).args;
+  const payload = JSON.stringify({
+    spec: spec.key,
+    blockNumber: log.blockNumber?.toString() ?? null,
+    blockHash: log.blockHash ?? "",
+    transactionHash: log.transactionHash ?? "",
+    logIndex: log.logIndex ?? 0,
+    args: normalizeWebhookValue(rawArgs && typeof rawArgs === "object" ? rawArgs : {}),
+  });
+  const message = err instanceof Error ? err.message : String(err);
+  const res = await pool.query(
+    `INSERT INTO indexer_dead_letters
+       (spec_key, block_hash, tx_hash, log_index, block_number, payload, error, attempts, status, last_seen)
+     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,1,'retrying',now())
+     ON CONFLICT (spec_key, tx_hash, log_index) DO UPDATE SET
+       attempts = indexer_dead_letters.attempts + 1,
+       error = EXCLUDED.error,
+       payload = EXCLUDED.payload,
+       block_number = EXCLUDED.block_number,
+       last_seen = now(),
+       status = CASE WHEN indexer_dead_letters.attempts + 1 >= $8
+                     THEN 'dead_lettered' ELSE 'retrying' END
+     RETURNING attempts, status`,
+    [
+      spec.key,
+      String(log.blockHash ?? "").toLowerCase(),
+      String(log.transactionHash ?? "").toLowerCase(),
+      String(log.logIndex ?? 0),
+      String(log.blockNumber ?? 0),
+      payload,
+      message.slice(0, 2000),
+      indexerMaxApplyAttempts(),
+    ],
+  );
+  const row = res.rows[0] as { attempts?: unknown; status?: unknown } | undefined;
+  return {
+    attempts: row ? Number(row.attempts) : 0,
+    deadLettered: row?.status === "dead_lettered",
+  };
+}
+
 /**
  * Verify the last REORG_CHECK_DEPTH processed blocks against the canonical
  * chain. On a hash mismatch (reorg), delete all indexed rows from the forked
@@ -449,6 +546,7 @@ async function pruneProcessedBlocks(head: bigint): Promise<void> {
   const keepFrom = head > BigInt(REORG_CHECK_DEPTH + 1000) ? head - BigInt(REORG_CHECK_DEPTH + 1000) : 0n;
   if (keepFrom === 0n) return;
   await pool.query("DELETE FROM processed_blocks WHERE block_number < $1", [keepFrom.toString()]);
+  await pool.query("DELETE FROM indexer_events WHERE block_number < $1", [keepFrom.toString()]);
 }
 
 interface SpecLog {
@@ -554,21 +652,25 @@ async function runPollIteration(gen: number): Promise<void> {
   let { cursor } = await getUnifiedCursor();
   lastCursorBlock = cursor;
   const CHUNK = 2000n;
+  const confirmationDepth = BigInt(indexerConfirmationDepth());
+  const safeHead = head >= confirmationDepth ? head - confirmationDepth : -1n;
+  const fanOutWindow = BigInt(indexerFanOutWindow());
+  const liveFanOutFrom =
+    safeHead >= fanOutWindow ? safeHead - fanOutWindow + 1n : 0n;
 
-  while (cursor <= head && gen === indexerGeneration && started) {
-    const chunkEnd = cursor + CHUNK - 1n > head ? head : cursor + CHUNK - 1n;
+  while (cursor <= safeHead && gen === indexerGeneration && started) {
+    const chunkEnd = cursor + CHUNK - 1n > safeHead ? safeHead : cursor + CHUNK - 1n;
     const merged: SpecLog[] = [];
     for (const spec of EVENTS as unknown as EventSpec[]) {
       const logs = await fetchSpecLogs(spec, cursor, chunkEnd);
       for (const log of logs) merged.push({ spec, log });
       if (gen !== indexerGeneration || !started) return;
     }
-    const ordered = sortLogsByChainOrder(merged.map((m) => m.log)).map((log) => {
-      // find() is O(n) per log — fine for chunk sizes, and keeps the sort a
-      // pure, testable function. Duplicate identical logs cannot occur:
-      // each (spec, tx, logIndex) appears once.
-      return merged.find((m) => m.log === log) as SpecLog;
-    });
+    const byLog = new Map<Log, SpecLog>();
+    for (const item of merged) byLog.set(item.log, item);
+    const ordered = sortLogsByChainOrder(merged.map((m) => m.log)).map(
+      (log) => byLog.get(log) as SpecLog,
+    );
 
     let lastGoodBlock: bigint | null = null;
     let failed = false;
@@ -576,44 +678,70 @@ async function runPollIteration(gen: number): Promise<void> {
       if (gen !== indexerGeneration || !started) return;
       try {
         await applyLog(spec, log);
-        if (log.blockNumber && log.blockHash) {
+      } catch (err) {
+        console.error("Indexer applyLog failed for", spec.key, "at block", log.blockNumber, ":", err);
+        let outcome = { attempts: 0, deadLettered: false };
+        try {
+          outcome = await recordApplyFailure(spec, log, err);
+        } catch (deadLetterErr) {
+          console.error("Indexer: failed to persist dead-letter attempt:", deadLetterErr);
+        }
+        if (outcome.deadLettered) {
+          incrementIndexerDeadLetters(spec.key);
+          console.error(
+            `Indexer: dead-lettered poison event ${spec.key} at block ${log.blockNumber?.toString() ?? "?"} (tx ${log.transactionHash ?? "?"}, log ${log.logIndex ?? 0}) after ${outcome.attempts} attempts`,
+          );
+          continue;
+        }
+        failed = true;
+        break;
+      }
+      try {
+        if (log.blockNumber != null && log.blockHash) {
           await recordProcessedBlock(log.blockNumber, log.blockHash);
         }
         lastGoodBlock = log.blockNumber ?? lastGoodBlock;
-        // Webhook fan-out is fire-and-forget: delivery latency must never
-        // stall indexing (QT-09). The stable eventId lets receivers dedupe.
-        if (log.blockNumber) {
-          const logArgs = (log as unknown as { args?: Record<string, unknown> }).args ?? {};
-          const orgDid = await resolveEventOwner(spec.key, logArgs);
-          if (orgDid) {
-            const eventId = `${log.transactionHash}:${log.logIndex ?? 0}`;
-            const payload = {
-              event: spec.key,
-              eventId,
-              blockNumber: Number(log.blockNumber),
-              txHash: log.transactionHash,
-              // QT-54: viem decodes uint256 values as bigint. Normalize them
-              // at the indexing boundary so webhook JSON is lossless and the
-              // stable event id can be computed without throwing.
-              args: normalizeWebhookValue(logArgs) as Record<string, unknown>,
-            };
-            void import("./webhook.js")
-              .then((m) => m.fanOut(orgDid, spec.key, payload))
-              .catch((err: unknown) => {
-                const message = err instanceof Error ? err.message : "unknown error";
-                console.error(
-                  `Indexer webhook dispatch failed for ${spec.key} (${eventId}) at block ${log.blockNumber}: ${message}`,
-                );
+        if (log.blockNumber != null) {
+          const claimed = await claimIndexerEvent(spec, log);
+          if (claimed && log.blockNumber >= liveFanOutFrom) {
+            const logArgs = (log as unknown as { args?: Record<string, unknown> }).args ?? {};
+            const orgDid = await resolveEventOwner(spec.key, logArgs);
+            if (orgDid) {
+              const eventId = `${log.transactionHash}:${log.logIndex ?? 0}`;
+              const payload = {
+                event: spec.key,
+                eventId,
+                blockNumber: Number(log.blockNumber),
+                txHash: log.transactionHash,
+                args: normalizeWebhookValue(logArgs) as Record<string, unknown>,
+              };
+              // Fire-and-forget: delivery latency must never stall indexing
+              // (QT-09). The stable eventId lets receivers dedupe retries.
+              void import("./webhook.js")
+                .then((m) => m.fanOut(orgDid, spec.key, payload))
+                .catch((err: unknown) => {
+                  const message = err instanceof Error ? err.message : "unknown error";
+                  console.error(
+                    `Indexer webhook dispatch failed for ${spec.key} (${eventId}) at block ${log.blockNumber}: ${message}`,
+                  );
+                });
+            } else {
+              console.warn("Indexer: webhook skipped; owner unresolved:", {
+                event: spec.key,
+                block: log.blockNumber.toString(),
               });
-          } else {
-            console.warn("Indexer: webhook skipped; owner unresolved:", {
-              event: spec.key,
-              block: log.blockNumber.toString(),
-            });
+            }
           }
         }
-      } catch (err) {
-        console.error("Indexer applyLog failed for", spec.key, "at block", log.blockNumber, ":", err);
+      } catch (bookkeepingErr) {
+        console.error(
+          "Indexer bookkeeping failed for",
+          spec.key,
+          "at block",
+          log.blockNumber,
+          ":",
+          bookkeepingErr,
+        );
         failed = true;
         break;
       }

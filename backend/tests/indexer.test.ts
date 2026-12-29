@@ -24,9 +24,14 @@ const hoisted = vi.hoisted(() => ({
   cursor: "100",
   cursorStored: true,
   failOnBlock: -1,
+  failOnBlockTimes: 1,
   head: 105n,
   getLogsThrows: false,
   logsByEvent: {} as Record<string, unknown[]>,
+  getLogsCalls: [] as Array<{ eventName: string; fromBlock: string; toBlock: string }>,
+  eventClaims: new Set<string>(),
+  deadLetterAttempts: new Map<string, number>(),
+  poolConfig: null as unknown,
   fanOut: vi.fn().mockResolvedValue(undefined),
   owners: new Map<string, string>(),
 }));
@@ -57,13 +62,32 @@ vi.mock("pg", () => {
     if (
       text.includes("INSERT INTO attestations") &&
       hoisted.failOnBlock >= 0 &&
+      hoisted.failOnBlockTimes > 0 &&
       String(recordedParams[recordedParams.length - 2]) === String(hoisted.failOnBlock)
     ) {
+      hoisted.failOnBlockTimes -= 1;
       throw new Error("pg boom");
+    }
+    if (text.includes("INSERT INTO indexer_events")) {
+      const key = recordedParams.slice(0, 4).join("|");
+      if (hoisted.eventClaims.has(key)) return { rows: [], rowCount: 0 };
+      hoisted.eventClaims.add(key);
+      return { rows: [{ inserted: 1 }], rowCount: 1 };
+    }
+    if (text.includes("INSERT INTO indexer_dead_letters")) {
+      const key = recordedParams.slice(0, 4).join("|");
+      const attempts = (hoisted.deadLetterAttempts.get(key) ?? 0) + 1;
+      hoisted.deadLetterAttempts.set(key, attempts);
+      const maxAttempts = Number(recordedParams[7]);
+      const status = attempts >= maxAttempts ? "dead_lettered" : "retrying";
+      return { rows: [{ attempts, status }], rowCount: 1 };
     }
     return { rows: [], rowCount: 0 };
   });
   class Pool {
+    constructor(config?: unknown) {
+      hoisted.poolConfig = config;
+    }
     connect = vi.fn().mockResolvedValue({ query, release: vi.fn() });
     query = query;
     end = vi.fn().mockResolvedValue(undefined);
@@ -76,8 +100,13 @@ vi.mock("pg", () => {
 vi.mock("../src/services/rpc-pool.js", () => ({
   getPublicClient: () => ({
     getBlockNumber: vi.fn(async () => hoisted.head),
-    getLogs: vi.fn(async ({ event }: { event: { name: string } }) => {
+    getLogs: vi.fn(async ({ event, fromBlock, toBlock }: { event: { name: string }; fromBlock: bigint; toBlock: bigint }) => {
       if (hoisted.getLogsThrows) throw new Error("rpc down");
+      hoisted.getLogsCalls.push({
+        eventName: event.name,
+        fromBlock: fromBlock.toString(),
+        toBlock: toBlock.toString(),
+      });
       return hoisted.logsByEvent[event.name] ?? [];
     }),
     getBlock: vi.fn(async () => ({ hash: "0xcanonical" })),
@@ -118,14 +147,23 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     process.env.QTRUST_AUDIT_REGISTRY_ADDRESS = "0x4444444444444444444444444444444444444444";
     process.env.QTRUST_INDEXER_FROM_BLOCK = "100";
     process.env.QTRUST_INDEXER_POLL_MS = "1000";
+    process.env.QTRUST_INDEXER_CONFIRMATION_DEPTH = "0";
+    process.env.QTRUST_INDEXER_FANOUT_WINDOW = "12";
+    process.env.QTRUST_INDEXER_MAX_APPLY_ATTEMPTS = "3";
+    process.env.QTRUST_INDEXER_STATEMENT_TIMEOUT_MS = "15000";
     hoisted.calls.length = 0;
     hoisted.lockGranted = true;
     hoisted.cursor = "100";
     hoisted.cursorStored = true;
     hoisted.failOnBlock = -1;
+    hoisted.failOnBlockTimes = 1;
     hoisted.head = 105n;
     hoisted.getLogsThrows = false;
     hoisted.logsByEvent = {};
+    hoisted.getLogsCalls.length = 0;
+    hoisted.eventClaims.clear();
+    hoisted.deadLetterAttempts.clear();
+    hoisted.poolConfig = null;
     vi.mocked(fanOut).mockReset();
     vi.mocked(fanOut).mockResolvedValue(undefined);
     hoisted.owners.clear();
@@ -510,5 +548,181 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("dead-letters a malformed poison log and keeps indexing later canonical events", async () => {
+    process.env.QTRUST_INDEXER_MAX_APPLY_ATTEMPTS = "1";
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    const malformed = { ...log(102, 0, {}), args: null };
+    hoisted.logsByEvent = {
+      ProductAttested: [
+        log(100, 0, {
+          attestationId: "0xgood",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000000,
+        }),
+        malformed,
+        log(103, 0, {
+          attestationId: "0xlater",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p2",
+          version: "2",
+          algorithm: "ML-DSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000100,
+        }),
+      ],
+    };
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const idx = await start();
+      expect(attestationBlocks()).toEqual(["100", "103"]);
+      const deadLetters = hoisted.calls.filter((call) =>
+        call.sql.includes("INSERT INTO indexer_dead_letters"),
+      );
+      expect(deadLetters).toHaveLength(1);
+      expect(deadLetters[0]!.params[0]).toBe("attestations");
+      expect(deadLetters[0]!.params[4]).toBe("102");
+      expect(JSON.parse(String(deadLetters[0]!.params[5]))).toMatchObject({
+        spec: "attestations",
+        blockNumber: "102",
+        args: {},
+      });
+      expect(hoisted.deadLetterAttempts.size).toBe(1);
+      const messages = errorSpy.mock.calls.map((args) => args.map(String).join(" "));
+      expect(messages.some((message) => message.includes("dead-lettered poison event"))).toBe(true);
+      const cursorWrites = hoisted.calls.filter((call) =>
+        call.sql.includes("INSERT INTO indexer_state"),
+      );
+      expect(String(cursorWrites[cursorWrites.length - 1]!.params[1])).toBe("106");
+      idx.stopIndexer();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("withholds the newest blocks inside the confirmation depth", async () => {
+    process.env.QTRUST_INDEXER_CONFIRMATION_DEPTH = "3";
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    hoisted.logsByEvent = {
+      ProductAttested: [
+        log(102, 0, {
+          attestationId: "0xconfirmed",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000000,
+        }),
+      ],
+    };
+    const idx = await start();
+    expect(hoisted.getLogsCalls.length).toBeGreaterThan(0);
+    expect(hoisted.getLogsCalls.every((call) => call.toBlock === "102")).toBe(true);
+    expect(attestationBlocks()).toEqual(["102"]);
+    const cursorWrites = hoisted.calls.filter((call) =>
+      call.sql.includes("INSERT INTO indexer_state"),
+    );
+    expect(String(cursorWrites[cursorWrites.length - 1]!.params[1])).toBe("103");
+    expect(idx.getIndexerStatus().lagBlocks).toBe(2);
+    idx.stopIndexer();
+  });
+
+  it("suppresses historical webhook fan-out while still indexing canonical rows", async () => {
+    process.env.QTRUST_INDEXER_FANOUT_WINDOW = "2";
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    hoisted.logsByEvent = {
+      ProductAttested: [
+        log(100, 0, {
+          attestationId: "0xhistorical",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000000,
+        }),
+        log(104, 0, {
+          attestationId: "0xlive",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000100,
+        }),
+      ],
+    };
+    const idx = await start();
+    idx.stopIndexer();
+    await waitForFanOut(1);
+    await flushFanOut();
+    expect(attestationBlocks()).toEqual(["100", "104"]);
+    expect(hoisted.fanOut).toHaveBeenCalledTimes(1);
+    expect(hoisted.fanOut.mock.calls[0]?.[2]).toMatchObject({ blockNumber: 104 });
+    expect(
+      hoisted.calls.filter((call) => call.sql.includes("INSERT INTO indexer_events")),
+    ).toHaveLength(2);
+  });
+
+  it("does not fan out a boundary block twice after a cursor rewind", async () => {
+    process.env.QTRUST_INDEXER_POLL_MS = "250";
+    hoisted.failOnBlock = 102;
+    hoisted.failOnBlockTimes = 1;
+    hoisted.owners.set("attestations:0xboundary", VENDOR_ADDRESS);
+    hoisted.logsByEvent = {
+      ProductAttested: [
+        log(100, 0, {
+          attestationId: "0xboundary",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000000,
+        }),
+        log(103, 0, {
+          attestationId: "0xafter",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000100,
+        }),
+      ],
+      AttestationRevoked: [log(102, 0, { attestationId: "0xboundary", timestamp: 1700000050 })],
+    };
+    const idx = await start();
+    await waitForFanOut(3);
+    idx.stopIndexer();
+    await flushFanOut();
+    expect(hoisted.fanOut).toHaveBeenCalledTimes(3);
+    const ids = hoisted.fanOut.mock.calls.map(
+      ([, , payload]) => (payload as { eventId: string }).eventId,
+    );
+    expect(ids.filter((id) => id.startsWith("0xtx100-0"))).toHaveLength(1);
+    expect(ids).toEqual(
+      expect.arrayContaining(["0xtx100-0:0", "0xtx102-0:0", "0xtx103-0:0"]),
+    );
+  });
+
+  it("configures a bounded PostgreSQL statement timeout for indexer queries", async () => {
+    process.env.QTRUST_INDEXER_STATEMENT_TIMEOUT_MS = "43210";
+    const idx = await start();
+    expect(hoisted.poolConfig).toMatchObject({ statement_timeout: 43210 });
+    idx.stopIndexer();
   });
 });

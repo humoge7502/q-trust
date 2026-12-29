@@ -20,6 +20,13 @@ into Postgres tables with upsert-on-conflict semantics and per-stream cursors
 recent block hashes are re-checked against canonical chain state, and on a
 mismatch rows at/after the fork point are purged and the cursor rewound so
 backfill replays them. Live events wait N confirmations before being applied.
+The confirmation depth and historical fan-out cutoff are configurable
+(`QTRUST_INDEXER_CONFIRMATION_DEPTH` and `QTRUST_INDEXER_FANOUT_WINDOW`).
+Each canonical event claim is durable in `indexer_events`, keyed by the stable
+`(txHash, logIndex)` identity, so boundary rescans do not re-notify. Poison
+events are retried and then retained in `indexer_dead_letters` with their full
+normalized payload instead of freezing the cursor; they emit an error log and
+increment `indexer_dead_letters_total`.
 
 Every read service checks Postgres first and falls back to direct RPC reads
 when the DB is absent/unavailable — the API degrades in capability (no deep
@@ -35,3 +42,5 @@ Consequences:
   defaults (12 blocks) chosen accordingly.
 * Dual read paths mean two code paths to test; fallback behavior is covered by
   service-level tests.
+* Indexer queries run under a configurable PostgreSQL `statement_timeout`, and
+  dead letters remain available for operator investigation or replay.
