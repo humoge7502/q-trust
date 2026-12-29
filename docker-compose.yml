@@ -73,7 +73,7 @@ services:
     restart: "no"
     environment:
       - NODE_ENV=production
-      - QTRUST_MIGRATION_DB_URL=postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
+      - QTRUST_MIGRATION_DB_URL=${QTRUST_MIGRATION_DB_URL:-${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}}
     command: ["node", "dist/db/migrate.js"]
     depends_on:
       postgres:

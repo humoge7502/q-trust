@@ -97,13 +97,31 @@ node backend/dist/db/migrate.js
 runner works without the source tree. Serverless deployments must run the migration command as a
 deploy step before starting the new API revision.
 
+The `migrate` container receives only `QTRUST_MIGRATION_DB_URL`; it does not inherit the API
+runtime's `.env` file. The API container explicitly clears both `POSTGRES_PASSWORD` and
+`QTRUST_MIGRATION_DB_URL`, but with default Compose values both the `api` and `migrate` URLs are
+still derived from `POSTGRES_USER`/`POSTGRES_PASSWORD`, so the API receives the bootstrap
+credential in `QTRUST_PG_URL`. Default Compose values therefore do **not** separate credentials.
+Separation requires explicitly setting `QTRUST_PG_URL` or `QTRUST_COMPOSE_PG_URL` to a separately
+provisioned, least-privilege application role (see the QT-98 role-provisioning rollout) and
+`QTRUST_MIGRATION_DB_URL` to the owner connection. Clearing the two variables does not remove a
+credential already embedded in `QTRUST_PG_URL`. Never give the runtime container the
+bootstrap-admin credential.
+
 ```bash
-# Development/source checkout
+# Development/source checkout from the repository root. The CLI reads
+# QTRUST_MIGRATION_DB_URL (or QTRUST_PG_URL) from the process environment and does
+# not load backend/.env, so export it first. Compose publishes Postgres on host port 5433.
+export QTRUST_MIGRATION_DB_URL='postgres://qtrust:<owner-password>@localhost:5433/qtrust'
 npm --prefix backend run migrate
 
-# Built production artifact / runtime image
+# Built production artifact from the repository root
 npm --prefix backend run migrate:prod
 node backend/dist/db/migrate.js
+
+# Inside the built runtime image (WORKDIR /app)
+npm run migrate:prod
+node dist/db/migrate.js
 ```
 
 `backend` `npm run build` copies `schema.sql` and `migrations/` into `dist/db/`, so the compiled

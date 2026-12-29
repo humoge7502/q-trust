@@ -14,6 +14,14 @@ const LEGACY_MIGRATION_VERSIONS = new Set([
   "003_enterprise_auth",
   "004_enterprise_roles_expansion",
 ]);
+// Tables created lazily by pre-runner services rather than by migrations
+// 000-004. Legacy adoption must tolerate and preserve them without masking
+// any migration-owned object.
+const LEGACY_RUNTIME_OWNED_RELATIONS = new Set([
+  "tenant_state_snapshots",
+  "evidence_chain",
+  "scan_history",
+]);
 
 export interface MigrationQueryResult {
   rows: Array<Record<string, unknown>>;
@@ -82,9 +90,20 @@ function normalizeDefinition(definition: string, schema: string): string {
 async function readSchemaSnapshot(
   client: MigrationClient,
   schema: string,
+  options?: { ignoreLegacyRuntimeOwnedRelations?: boolean },
 ): Promise<SchemaSnapshot> {
+  const ignored = (name: unknown): boolean =>
+    options?.ignoreLegacyRuntimeOwnedRelations === true &&
+    typeof name === "string" &&
+    LEGACY_RUNTIME_OWNED_RELATIONS.has(name);
   const relations = await client.query(
-    "SELECT c.relkind, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
+    "SELECT c.relkind, c.relname, " +
+      "(SELECT owner.relname FROM pg_depend d " +
+      "JOIN pg_class owner ON owner.oid = d.refobjid " +
+      "WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid " +
+      "AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i') " +
+      "LIMIT 1) AS owner_table " +
+      "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
       "WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') " +
       "AND c.relname <> 'schema_migrations' ORDER BY c.relkind, c.relname",
     [schema],
@@ -140,53 +159,63 @@ async function readSchemaSnapshot(
   );
 
   return {
-    relations: relations.rows.map((row) =>
-      JSON.stringify([row.relkind, row.relname]),
-    ),
-    columns: columns.rows.map((row) =>
-      JSON.stringify([
-        row.table_name,
-        row.column_name,
-        row.data_type,
-        row.attnotnull,
-        row.column_default,
-      ]),
-    ),
-    constraints: constraints.rows.map((row) =>
-      JSON.stringify([
-        row.table_name,
-        row.conname,
-        row.contype,
-        row.definition,
-      ]),
-    ),
-    indexes: indexes.rows.map((row) =>
-      JSON.stringify([
-        row.table_name,
-        row.index_name,
-        row.indisunique,
-        row.indisprimary,
-        normalizeDefinition(String(row.definition), schema),
-      ]),
-    ),
-    rls: rls.rows.map((row) =>
-      JSON.stringify([
-        row.table_name,
-        row.relrowsecurity,
-        row.relforcerowsecurity,
-      ]),
-    ),
-    policies: policies.rows.map((row) =>
-      JSON.stringify([
-        row.table_name,
-        row.polname,
-        row.polpermissive,
-        row.polcmd,
-        row.roles,
-        row.qual,
-        row.with_check,
-      ]),
-    ),
+    relations: relations.rows
+      .filter((row) => !ignored(row.relname) && !ignored(row.owner_table))
+      .map((row) => JSON.stringify([row.relkind, row.relname])),
+    columns: columns.rows
+      .filter((row) => !ignored(row.table_name))
+      .map((row) =>
+        JSON.stringify([
+          row.table_name,
+          row.column_name,
+          row.data_type,
+          row.attnotnull,
+          row.column_default,
+        ]),
+      ),
+    constraints: constraints.rows
+      .filter((row) => !ignored(row.table_name))
+      .map((row) =>
+        JSON.stringify([
+          row.table_name,
+          row.conname,
+          row.contype,
+          row.definition,
+        ]),
+      ),
+    indexes: indexes.rows
+      .filter((row) => !ignored(row.table_name))
+      .map((row) =>
+        JSON.stringify([
+          row.table_name,
+          row.index_name,
+          row.indisunique,
+          row.indisprimary,
+          normalizeDefinition(String(row.definition), schema),
+        ]),
+      ),
+    rls: rls.rows
+      .filter((row) => !ignored(row.table_name))
+      .map((row) =>
+        JSON.stringify([
+          row.table_name,
+          row.relrowsecurity,
+          row.relforcerowsecurity,
+        ]),
+      ),
+    policies: policies.rows
+      .filter((row) => !ignored(row.table_name))
+      .map((row) =>
+        JSON.stringify([
+          row.table_name,
+          row.polname,
+          row.polpermissive,
+          row.polcmd,
+          row.roles,
+          row.qual,
+          row.with_check,
+        ]),
+      ),
   };
 }
 
@@ -231,7 +260,9 @@ async function validateLegacySchema(
   originalSearchPath: string,
   legacyFiles: MigrationFile[],
 ): Promise<void> {
-  const targetSnapshot = await readSchemaSnapshot(client, targetSchema);
+  const targetSnapshot = await readSchemaSnapshot(client, targetSchema, {
+    ignoreLegacyRuntimeOwnedRelations: true,
+  });
   const scratchSchema = `qt85_verify_${process.pid}_${Date.now()}_${randomBytes(4).toString("hex")}`;
   const quotedScratch = quoteIdentifier(scratchSchema);
   await client.query(`CREATE SCHEMA ${quotedScratch}`);
