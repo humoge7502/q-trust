@@ -36,6 +36,8 @@ Postgres-gated tests were run against disposable `postgres:16-alpine` containers
 
 | #382 | fix/qt100-atomic-billing-events | `39eb8c5fa02bd6dc1f0b4c09000b8f52304dee0e` | QT-100 focused tests 16 passed / 5 skipped without PG; **PostgreSQL integration 14/14** on disposable Postgres (multi-event rollback/retry, concurrent replicas, DB failure recovery, missing schema fail-closed) | full backend 95 files, 861 passed / 7 skipped; typecheck clean; lint 0 errors / 11 pre-existing warnings; CI no pending/failing checks at scan |
 
+| #377 | fix/qt85-migration-runner | `fb7c4051e01bc567bfe39327ebb3d67bf069821c` | QT-85 unit 2 passed / 5 skipped without PG; **PostgreSQL migration lifecycle 7/7** on disposable Postgres (fresh/pre-existing upgrade, interrupted legacy adoption rollback + restart, missing objects, concurrent runners, partial-schema refusal) | full backend 94 files, 847 passed / 7 skipped; typecheck clean; lint 0 errors / 11 pre-existing warnings; CI no pending/failing checks at scan |
+
 ## Additional prior evidence (handoff)
 
 Earlier fixed commits in the mission trail include #303 `bc6e839`, #321 `3d3077b`, #338 `a4556ee`, #339 `a3c98b9`, #344 `f417ed0`, #349 `981a450`, #367 `3af6837`. These were not rerun in this report checkpoint; see the session progress note for their earlier local results.
