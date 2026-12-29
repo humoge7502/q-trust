@@ -5,7 +5,11 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
  * (webhook signing secrets). AES-256-GCM with a key from
  * QTRUST_WEBHOOK_ENC_KEY (64 hex chars = 32 bytes).
  *
- * Ciphertext format: "enc.v1.<iv-b64url>.<tag-b64url>.<ct-b64url>"
+ * Ciphertext format: "enc.v1.<iv-b64url>.<tag-b64url>.<ct-b64url>" for legacy
+ * records and unscoped callers, or "enc.v2.<iv>.<tag>.<ct>" with AES-GCM AAD
+ * when the caller supplies a storage binding (for example org+URL for a
+ * webhook subscription). v2 ciphertexts cannot be decrypted under a different
+ * binding, preventing ciphertext relocation between records.
  *
  * If QTRUST_WEBHOOK_ENC_KEY is not configured, values pass through
  * unencrypted so existing deployments keep working; a one-time
@@ -14,6 +18,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const KEY_ENV_VAR = "QTRUST_WEBHOOK_ENC_KEY";
 const PREFIX = "enc.v1";
+const PREFIX_V2 = "enc.v2";
 let warnedNoKey = false;
 
 export function getEncryptionKey(): Buffer | null {
@@ -36,7 +41,8 @@ export function encryptionConfigured(): boolean {
 
 export function encryptSecret(
   plaintext: string,
-  onPlaintextFallback?: () => void
+  onPlaintextFallback?: () => void,
+  aad?: string
 ): string {
   if (!plaintext) return "";
   const key = getEncryptionKey();
@@ -60,16 +66,21 @@ export function encryptSecret(
   // Explicit 128-bit auth tag length (semgrep gcm-no-tag-length): the tag is
   // stored alongside the ciphertext, so its length must be fixed and known.
   const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
+  if (aad !== undefined) cipher.setAAD(Buffer.from(aad, "utf8"));
   const ct = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   const enc = (b: Buffer) => b.toString("base64url");
-  return `${PREFIX}.${enc(iv)}.${enc(tag)}.${enc(ct)}`;
+  return `${aad !== undefined ? PREFIX_V2 : PREFIX}.${enc(iv)}.${enc(tag)}.${enc(ct)}`;
 }
 
-export function decryptSecret(stored: string): string {
+export function decryptSecret(stored: string, aad?: string): string {
   if (!stored) return "";
   const parts = stored.split(".");
-  if (parts.length !== 5 || parts[0] !== "enc" || parts[1] !== "v1") {
+  if (
+    parts.length !== 5 ||
+    parts[0] !== "enc" ||
+    (parts[1] !== "v1" && parts[1] !== "v2")
+  ) {
     // Legacy plaintext record (or empty) — return as-is.
     return stored;
   }
@@ -81,6 +92,12 @@ export function decryptSecret(stored: string): string {
   const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64, "base64url"), {
     authTagLength: 16,
   });
+  if (parts[1] === "v2") {
+    if (typeof aad !== "string" || aad.length === 0) {
+      throw new Error("Cannot decrypt webhook secret: AAD context is required for enc.v2");
+    }
+    decipher.setAAD(Buffer.from(aad, "utf8"));
+  }
   decipher.setAuthTag(Buffer.from(tagB64, "base64url"));
   const pt = Buffer.concat([
     decipher.update(Buffer.from(ctB64, "base64url")),

@@ -156,7 +156,11 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       await removeSubscriptionRecords(address, url);
       stored = JSON.stringify({
         url, address,
-        secret: encryptSecret(secret ?? "", () => app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED")),
+        secret: encryptSecret(
+          secret ?? "",
+          () => app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED"),
+          `${address.toLowerCase()}|${url}`,
+        ),
       });
       for (const event of eventList) {
         const key = event === "*" ? "subscribers:*" : `subscribers:${event}`;
@@ -278,7 +282,10 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
           if (eventAddress && typeof parsed.address === "string" && parsed.address.toLowerCase() !== eventAddress) continue;
           seen.add(`${parsed.address ?? ""}|${parsed.url}`);
           let secret: string | undefined;
-          try { secret = parsed.secret ? decryptSecret(parsed.secret) : undefined; } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret — delivering unsigned`); }
+          try {
+            const aad = `${typeof parsed.address === "string" ? parsed.address.toLowerCase() : ""}|${parsed.url}`;
+            secret = parsed.secret ? decryptSecret(parsed.secret, aad) : undefined;
+          } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret — delivering unsigned`); }
           out.push({ url: parsed.url, secret });
         } catch { continue; }
       }
