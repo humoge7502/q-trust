@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
+import type { Address } from "viem";
+import type { CertificationDeps } from "../src/services/certification.js";
 
 const CONTRACT_KEYS = [
   "QTRUST_ASSET_REGISTRY_ADDRESS",
@@ -18,6 +20,7 @@ const ENV_KEYS = [
   "QTRUST_USE_MAINNET",
   "QTRUST_RPC_URLS",
   "QTRUST_BASE_SEPOLIA_RPC",
+  "QTRUST_VC_ISSUER_KEY",
 ] as const;
 const original = new Map<string, string | undefined>(ENV_KEYS.map((key) => [key, process.env[key]]));
 
@@ -25,6 +28,96 @@ function setValidContracts(): void {
   CONTRACT_KEYS.forEach((key, index) => {
     process.env[key] = `0x${String(index + 1).repeat(40)}`;
   });
+}
+
+const ORG = "0x1111111111111111111111111111111111111111" as Address;
+const NOW = new Date("2026-10-24T12:00:00.000Z");
+const ANCHOR_HASH = `0x${"f".repeat(64)}`;
+
+function certificationDeps(): CertificationDeps {
+  const audit = {
+    org_address: ORG,
+    exists: true,
+    result: "Passed",
+    result_code: 1,
+    timestamp: Math.floor(NOW.getTime() / 1000) - 86_400,
+  };
+  return {
+    summary: async () => ({
+      org: ORG,
+      asset_count: 2,
+      migration_counts: { total: 1, verified: 1, unverified: 0 },
+      latest_audit: audit,
+      source: "indexer",
+    }),
+    // One included asset with total 2 signs an explicit truncation disclosure.
+    assets: async () => ({
+      items: [
+        {
+          asset_id: `0x${"a".repeat(64)}`,
+          org_did: ORG,
+          cbom_hash: `0x${"b".repeat(64)}`,
+          metadata_uri: "ipfs://cbom-1",
+          timestamp: 1_760_000_000,
+          last_updated: 1_760_000_000,
+          active: true,
+        },
+      ],
+      total: 2,
+      offset: 0,
+      limit: 1,
+    }),
+    migrations: async () => ({
+      items: [
+        {
+          migration_id: `0x${"c".repeat(64)}`,
+          asset_id: `0x${"a".repeat(64)}`,
+          org_did: ORG,
+          from_algorithm: "RSA-2048",
+          to_algorithm: "ML-KEM-768",
+          evidence_hash: `0x${"d".repeat(64)}`,
+          evidence_uri: "ipfs://evidence-1",
+          timestamp: 1_760_000_500,
+          verified: true,
+        },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 200,
+    }),
+    attestations: async () => ({
+      items: [
+        {
+          attestation_id: `0x${"e".repeat(64)}`,
+          vendor_did: "0x2222222222222222222222222222222222222222",
+          product_id: "load-balancer",
+          version: "4.2.0",
+          algorithm: "ML-KEM-768",
+          supported: true,
+          evidence_uri: "ipfs://vendor-evidence",
+          timestamp: 1_760_000_900,
+          revoked: false,
+        },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 200,
+    }),
+    audit: async () => audit,
+    revocation: async () => ({
+      checked: true,
+      root: `0x${"9".repeat(64)}`,
+      configured: true,
+    }),
+    anchor: async () => ({
+      chain_id: 84532,
+      chain_name: "Base Sepolia",
+      block_number: 12_345_678,
+      block_hash: ANCHOR_HASH,
+      block_timestamp: 1_760_001_000,
+      anchored: true,
+    }),
+  };
 }
 
 describe("QT-74 contract-address and RPC chain validation", () => {
@@ -363,6 +456,113 @@ describe("QT-74 contract-address and RPC chain validation", () => {
       expect(await pool.getPublicClient().getBlockNumber()).toBe(42n);
       expect(recoverChainIdCalls).toEqual([recoverUrl]);
       expect(blockCalls).not.toContain(recoverUrl);
+    } finally {
+      fetchSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("keeps certification trust and coverage checks while refusing a recovered wrong-chain endpoint", async () => {
+    process.env.QTRUST_USE_MAINNET = "false";
+    process.env.QTRUST_RPC_URLS = "https://recover.example";
+    process.env.QTRUST_BASE_SEPOLIA_RPC = "https://recover.example";
+    process.env.QTRUST_VC_ISSUER_KEY = "11".repeat(32);
+    const { CHAIN_ID } = await import("../src/config.js");
+    const pool = await import("../src/services/rpc-pool.js");
+    const certification = await import("../src/services/certification.js");
+    const bundle = await certification.issueCertification(
+      { org: ORG, now: NOW, evidence_limit: 1 },
+      certificationDeps(),
+    );
+    expect(bundle.verdict).toBe("CERTIFIED");
+    expect(bundle.claims.evidence_coverage).toEqual({
+      assets: { included: 1, total: 2, complete: false },
+      migrations: { included: 1, total: 1, complete: true },
+      attestations: { included: 1, total: 1, complete: true },
+    });
+
+    // #344's signed coverage validation still rejects inconsistent metadata
+    // under the trusted-issuer policy.
+    const tampered = JSON.parse(JSON.stringify(bundle)) as typeof bundle;
+    tampered.claims.evidence_coverage!.assets.included = 2;
+    const tamperedResult = await certification.verifyCertificationBundle(tampered, { now: NOW });
+    expect(tamperedResult.issuer_trusted).toBe(true);
+    expect(tamperedResult.trust_scope).toBe("platform");
+    expect(tamperedResult.checked.merkle).toBe(false);
+    expect(tamperedResult.reasons).toContain(
+      "evidence coverage metadata is inconsistent for asset",
+    );
+    expect(tamperedResult.valid).toBe(false);
+
+    let now = 30_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const methods: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const parsed =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as { id?: number; method?: string })
+          : {};
+      methods.push(parsed.method ?? "");
+      if (parsed.method === "eth_chainId") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id ?? 1,
+            result: `0x${(CHAIN_ID + 1).toString(16)}`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected RPC method after wrong-chain revalidation: ${parsed.method ?? "unknown"}`);
+    });
+    try {
+      // First the endpoint is unreachable; certification's chain check must
+      // fail closed through the pool rather than using an unverified client.
+      const initial = await pool.verifyRpcChainIds(
+        () => ({
+          getChainId: async () => {
+            throw new Error("network down");
+          },
+        }),
+        50,
+      );
+      expect(initial[0]).toMatchObject({ ok: false });
+      expect(initial[0]?.mismatched).toBeUndefined();
+      const unavailable = await certification.verifyCertificationBundle(bundle, {
+        now: NOW,
+        check_chain: true,
+      });
+      expect(unavailable.chain_anchor).toBe("unavailable");
+      expect(unavailable.valid).toBe(false);
+      expect(unavailable.issuer_trusted).toBe(true);
+      expect(unavailable.checked.merkle).toBe(true);
+      expect(methods).toEqual([]);
+
+      // After the cooldown it is reachable but reports the wrong chain. The
+      // pool revalidates it, permanently excludes it, and certification never
+      // fetches the anchored block from it. Trust and coverage checks survive.
+      now += 60_001;
+      const wrongChain = await certification.verifyCertificationBundle(bundle, {
+        now: NOW,
+        check_chain: true,
+      });
+      expect(methods).toEqual(["eth_chainId"]);
+      expect(wrongChain.chain_anchor).toBe("unavailable");
+      expect(wrongChain.valid).toBe(false);
+      expect(wrongChain.reasons).toContain("could not fetch the anchored block");
+      expect(wrongChain.issuer_trusted).toBe(true);
+      expect(wrongChain.trust_scope).toBe("platform");
+      expect(wrongChain.checked.merkle).toBe(true);
+      expect(wrongChain.checked.signature).toBe(true);
+
+      // Permanently excluded: no later chain-ID probe or block read.
+      now += 60_001;
+      const stillExcluded = await certification.verifyCertificationBundle(bundle, {
+        now: NOW,
+        check_chain: true,
+      });
+      expect(stillExcluded.chain_anchor).toBe("unavailable");
+      expect(methods).toEqual(["eth_chainId"]);
     } finally {
       fetchSpy.mockRestore();
       nowSpy.mockRestore();
