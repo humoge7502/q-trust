@@ -180,10 +180,19 @@ describe("QT-47 — production onSend hook fails closed for ambiguous mutations"
   });
 
   it("preserves a safe read response when flush fails", async () => {
-    vi.spyOn(tenantStore, "flush").mockRejectedValue(new Error("connection refused"));
+    const flush = vi.spyOn(tenantStore, "flush").mockRejectedValue(new Error("connection refused"));
+    const res = await app.inject({ method: "GET", url: "/v1/health" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().status).toBe("ok");
+    expect(flush).toHaveBeenCalled();
+  });
+
+  it("skips tenant persistence for the liveness /health probe", async () => {
+    const flush = vi.spyOn(tenantStore, "flush").mockRejectedValue(new Error("connection refused"));
     const res = await app.inject({ method: "GET", url: "/health" });
     expect(res.statusCode).toBe(200);
     expect(res.json().status).toBe("ok");
+    expect(flush).not.toHaveBeenCalled();
   });
 
   it("preserves a pre-existing 4xx response when flush fails", async () => {
