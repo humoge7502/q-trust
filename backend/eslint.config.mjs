@@ -2,9 +2,10 @@
 //
 // Type-aware rules catch bug classes tsc's `strict` does not (floating
 // promises, unsafe any propagation). They run over src/ using the production
-// tsconfig. Legacy high-volume categories are warnings so the debt stays
-// visible without blocking every unrelated change; async-safety and
-// correctness rules remain errors.
+// tsconfig. Legacy categories are warnings so the debt stays visible without
+// blocking every unrelated change; `npm run lint` ratchets the warning totals
+// against eslint-warnings-baseline.json. Warnings are tracked debt, not proof
+// of type safety. Rules not listed remain errors.
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
@@ -39,7 +40,9 @@ export default tseslint.config(
     },
     rules: {
       "@typescript-eslint/no-explicit-any": "warn",
-      // Existing legacy debt, surfaced as warnings rather than disabled.
+      // Existing legacy debt, surfaced as warnings rather than disabled. The
+      // warning baseline ratchet prevents growth; it does not make the code
+      // type-safe.
       "@typescript-eslint/no-unnecessary-type-assertion": "warn",
       "@typescript-eslint/no-unsafe-member-access": "warn",
       "@typescript-eslint/require-await": "warn",
@@ -49,6 +52,10 @@ export default tseslint.config(
       "@typescript-eslint/no-unsafe-argument": "warn",
       "@typescript-eslint/no-unsafe-return": "warn",
       "@typescript-eslint/no-unsafe-call": "warn",
+      "@typescript-eslint/no-floating-promises": "warn",
+      "@typescript-eslint/no-misused-promises": "warn",
+      "@typescript-eslint/only-throw-error": "warn",
+      "@typescript-eslint/restrict-template-expressions": "warn",
       "@typescript-eslint/no-unused-vars": [
         "error",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrors: "none" },

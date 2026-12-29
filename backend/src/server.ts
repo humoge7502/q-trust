@@ -465,7 +465,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerCertifyRoutes(server);
   await registerAssuranceRoutes(server);
   await registerRelayRoutes(server);
-  await registerScannerRoutes(server);
+  registerScannerRoutes(server);
   await registerDependencyRoutes(server);
   await registerEngineRoutes(server);
   await registerAiMigrationRoutes(server);

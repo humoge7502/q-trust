@@ -87,10 +87,5 @@ export async function fetchWithRetry(
       await sleep(baseDelayMs * 2 ** (attempt - 1));
     }
   }
-  if (lastError instanceof Error) throw lastError;
-  throw new Error(
-    lastError === null || lastError === undefined
-      ? `Upstream request to ${url} failed`
-      : String(lastError),
-  );
+  throw lastError ?? new Error(`Upstream request to ${url} failed`);
 }

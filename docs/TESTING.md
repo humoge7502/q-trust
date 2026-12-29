@@ -13,7 +13,7 @@ it cannot prove, and the conventions a new test is expected to follow.
 | Two issuers given identical evidence produce identical bytes | determinism tests (same content ⇒ same `bundle_id`, digest and signature) plus the committed fixture |
 | The Python SDK accepts byte-for-byte what the TypeScript issuer produces | `sdk/tests/test_bundle.py` against `sdk/tests/fixtures/certification_bundle.json`, which CI regenerates and byte-compares |
 | The certification core cannot be quietly weakened | Stryker mutation score with an enforced break threshold (§5) |
-| The documented API surface is the served API surface | `backend/tests/openapi-drift.test.ts` boots the whole app and diffs every registered path/operation against generated `backend/openapi.yaml`; `backend/tests/certify-docs.test.ts` additionally checks certification schemas/components |
+| The documented API surface is the served API surface | `backend/tests/openapi-drift.test.ts` exercises the strict drift checker with deterministic fixtures (a missing documented operation, a new undocumented live operation, or an operationId mismatch must fail). `backend/openapi.yaml` stays on the pre-integration baseline until #379/#358/#393 land; see `docs/api.md` for the regeneration follow-up. `backend/tests/certify-docs.test.ts` additionally checks certification schemas/components |
 | The UI is operable, accessible and within budget | Vitest + Testing Library, axe audits and a Core Web Vitals budget in Playwright (§6) |
 | Registry contracts preserve their invariants under hostile calls | Foundry suites in `contracts/test` (§7) |
 
@@ -34,9 +34,12 @@ Counts re-measured on 2026-10-26 by running each suite locally.
 
 Type checking is a separate gate: `cd backend && npm run typecheck` checks both
 the production `tsconfig.json` and the tests-inclusive `tsconfig.test.json`.
-`npm run lint` enables type-aware TypeScript ESLint rules over `src`
-(high-volume legacy categories are surfaced as warnings; async-safety rules
-remain errors). A test run that passes with a type error is not a pass.
+`npm run lint` enables type-aware TypeScript ESLint rules over `src`. Existing
+legacy warnings are tracked in `backend/eslint-warnings-baseline.json` and the
+ratchet fails when any rule or the total grows; ESLint errors are never
+baselined. Warnings are tracked debt, not proof of type safety. After a
+cleanup, lower the baseline with `npm run lint:update-baseline`. A test run
+that passes with a type error is not a pass.
 
 ## 3. Layers, in the order a change should be checked
 
@@ -52,8 +55,10 @@ remain errors). A test run that passes with a type error is not a pass.
    byte-for-byte, so a change that breaks Python clients cannot land silently.
 4. **HTTP integration** — routes are exercised through `fastify.inject`, which
    covers serialisation, status mapping and error shapes without a socket.
-5. **Docs-as-code** — the OpenAPI document is compared with the route table, so
-   a new endpoint without documentation fails the build.
+5. **Docs-as-code** — the strict OpenAPI drift checker is fixture-tested now;
+   after the pending schema integrations land, regenerate `backend/openapi.yaml`
+   and wire `openapi:check` into CI so a new endpoint without documentation
+   fails the build.
 6. **Mutation** — see §5.
 7. **Browser** — see §6.
 

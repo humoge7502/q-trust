@@ -77,3 +77,42 @@ export function mergeOpenApi(existingYaml, liveSpec) {
     removed: removed.sort(),
   };
 }
+
+/**
+ * Strict drift check: every live operation must be documented and every
+ * documented operation must still exist in the live route table. Deliberate
+ * mismatches must fail; callers decide when the integrated schema is ready to
+ * regenerate and gate.
+ */
+export function checkOpenApiDrift(existingYaml, liveSpec) {
+  const { added, removed } = mergeOpenApi(existingYaml, liveSpec);
+  const existing = parse(existingYaml) ?? {};
+  const operationIdChanges = [];
+  for (const [path, operations] of Object.entries(existing.paths ?? {})) {
+    for (const [method, documented] of Object.entries(operations ?? {})) {
+      const live = liveSpec.paths?.[path]?.[method];
+      if (!live || !documented || typeof documented !== "object") continue;
+      if (
+        typeof documented.operationId === "string" &&
+        typeof live.operationId === "string" &&
+        documented.operationId !== live.operationId
+      ) {
+        operationIdChanges.push(
+          `operationId: ${method.toUpperCase()} ${path} ` +
+            `(documented ${documented.operationId}, live ${live.operationId})`,
+        );
+      }
+    }
+  }
+  const unexpected = [
+    ...added.map((operation) => `added: ${operation}`),
+    ...removed.map((operation) => `removed: ${operation}`),
+    ...operationIdChanges.sort(),
+  ];
+  return {
+    ok: unexpected.length === 0,
+    added,
+    removed,
+    unexpected,
+  };
+}

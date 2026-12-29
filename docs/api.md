@@ -14,7 +14,7 @@ Q-Trust exposes a Fastify API (TypeScript) on Base L2 that fronts 11 UUPS contra
 | Docker Compose | `http://127.0.0.1:3001` |
 | Production | `https://api.q-trust.example` (set via `QTRUST_BASE_SEPOLIA_RPC` / reverse proxy; see `.env.example`) |
 
-Servers are declared in `backend/openapi.yaml`:
+Servers are declared in `backend/openapi.yaml:29`:
 
 ```yaml
 servers:
@@ -29,7 +29,7 @@ All paths below are relative to the base URL. Legacy alias routes (`/assets/{id}
 ## Authentication
 
 * **Header:** `X-Api-Key: <key>`
-* **Scheme:** `ApiKeyAuth` (`backend/openapi.yaml`) — `in: header`, `name: X-Api-Key`.
+* **Scheme:** `ApiKeyAuth` (`backend/openapi.yaml:1008`) — `in: header`, `name: X-Api-Key`.
 * **Required for:** `POST /v1/write/*`, `POST /v1/relay/*`, `POST /v1/credentials/issue`, `POST /v1/evidence/create`, `POST /v1/plans`, `POST /v1/webhooks/*`, and all `/v1/gpu/*` routes. See `backend/src/middleware/auth.ts:requireApiKey` — fail-closed in production when `QTRUST_API_KEYS` is unset; dev without keys is unchanged.
 * **Not required for:** `GET /health`, `GET /v1/assets/*`, `GET /v1/orgs/*`, `GET /v1/revocation/*`, `GET /v1/trust-anchors/*`, etc. (read paths).
 * **Relay pre-check:** `/v1/relay/*` pre-validates the signer's on-chain role before broadcasting, so a bad signature never costs relayer gas (audit H-3).
@@ -49,14 +49,14 @@ curl -s http://localhost:3001/v1/relay/cbom \
 
 ## Pagination
 
-List endpoints use offset/limit (`backend/openapi.yaml`):
+List endpoints use offset/limit (`backend/openapi.yaml:1037`):
 
 | Param | In | Type | Default | Bounds | Description |
 |---|---|---|---|---|---|
 | `offset` | query | integer | `0` | `≥0` | Result offset |
 | `limit` | query | integer | `50` | `1…200` | Page size (max 200) |
 
-Response shape is `Page` (`backend/openapi.yaml`):
+Response shape is `Page` (`backend/openapi.yaml:1200`):
 
 ```json
 { "items": [...], "total": 42, "offset": 0, "limit": 50 }
@@ -73,7 +73,7 @@ Paginated routes:
 
 ## Error codes
 
-All errors return `application/json` with `ErrorResponse` (`backend/openapi.yaml`):
+All errors return `application/json` with `ErrorResponse` (`backend/openapi.yaml:1060`):
 
 ```json
 { "error": "human-readable message" }
@@ -98,9 +98,9 @@ Rate limits are documented in [`PERFORMANCE.md`](PERFORMANCE.md) — 147.8 req/s
 
 | Method | Path | Description | Auth | Notes |
 |---|---|---|---|---|
-| `GET` | `/health` | Server health, `chain_id`, `relayer` | — | `backend/openapi.yaml` |
+| `GET` | `/health` | Server health, `chain_id`, `relayer` | — | `backend/openapi.yaml:72` |
 | `GET` | `/docs` | Swagger UI | — | `@fastify/swagger-ui` |
-| `GET` | `/docs/json` | Raw live OpenAPI JSON | — | Generated from registered Fastify routes |
+| `GET` | `/docs/json` | Raw OpenAPI JSON | — | Proxied from `backend/openapi.yaml` |
 | `GET` | `/metrics` | Prometheus metrics (host process and internal route labels) | Operator `X-Api-Key` | `prom-client` histogram + gauges |
 | `GET` | `/v1/stats` | Retained-window scan counters: `retainedScans`/`retainedFindings` plus `totalScans`/`totalFindings` compatibility aliases, `retention` bound, history and `historyPersistent` (Postgres-backed when `QTRUST_PG_URL` is set); **operator API key only** — org-bound tenant keys get 403 | Operator `X-Api-Key` | `routes/scanner.ts` |
 
@@ -285,7 +285,8 @@ See `GPU_FEATURES.md` and `make -f Makefile.gpu help` for training.
 
 ## OpenAPI source & Swagger
 
-* **File:** `backend/openapi.yaml` (OpenAPI 3.0.3, version 2.2.0, 114 paths, 20 tags — `health`, `scanner`, `gpu`, `assets`, `orgs`, `vendors`, `products`, `plans`, `write`, `relay`, `evaluate`, `credentials`, `certification`, `assurance`, `revocation`, `policies`, `schemas`, `trust-anchors`, `webhooks`, `legacy`). Paths are generated from the live Fastify route table while preserving the hand-authored component schemas; `npm --prefix backend run openapi:generate` refreshes the file and `npm --prefix backend run openapi:check` detects drift.
+* **File:** `backend/openapi.yaml` (OpenAPI 3.0.3, version 2.2.0, 56 paths, 20 tags — `health`, `scanner`, `gpu`, `assets`, `orgs`, `vendors`, `products`, `plans`, `write`, `relay`, `evaluate`, `credentials`, `certification`, `assurance`, `revocation`, `policies`, `schemas`, `trust-anchors`, `webhooks`, `legacy`).
+* **Drift tooling:** `npm --prefix backend run openapi:generate` merges the live Fastify route table into the document, and `npm --prefix backend run openapi:check` is strict: any undocumented live operation, stale documented operation, or operationId mismatch fails. The committed schema is intentionally the pre-integration baseline until #379 (RPC read freshness/OpenAPI), #358 (RPC validation), and #393 (webhook hardening) land. After they land, run `npm --prefix backend run openapi:generate` and verify `npm --prefix backend run openapi:check`, then wire `openapi:check` into CI. Until then, `backend/tests/openapi-drift.test.ts` proves deliberate mismatches fail via deterministic fixtures.
 * **Live JSON:** `GET http://localhost:3001/docs/json` (API-key protected in production)
 * **Swagger UI:** `GET http://localhost:3001/docs` (API-key protected in production) — includes the `X-Api-Key` authorizer, request/response examples, and `TxResult`/`RelayResult` schemas.
 
@@ -295,7 +296,7 @@ To regenerate frontend types:
 npx openapi-typescript backend/openapi.yaml -o frontend/src/lib/generated/api-schema.ts
 ```
 
-CI verifies ABI drift (`scripts/generate_abis.py`), and `backend/tests/openapi-drift.test.ts` fails when `backend/openapi.yaml` differs from the live `@fastify/swagger` route table.
+CI verifies ABI drift (`scripts/generate_abis.py`). OpenAPI is served via `@fastify/swagger` (`backend/src/server.ts:register`); the strict OpenAPI drift command above is ready, with its current pre-integration baseline documented above.
 
 ---
 

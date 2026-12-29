@@ -229,12 +229,15 @@ exports the same day; every fix ships with a regression test.
   when unset.
 - **S-8**: actionlint installed from a checksum-verified pinned release
   (no `curl | bash`); release-drafter pinned by commit SHA.
-- **QT-93**: backend ESLint enables `recommendedTypeChecked` for `src` with
-  type-aware async-safety rules as errors and legacy debt surfaced as
-  warnings; `tsconfig.test.json` includes tests in `npm run typecheck`; and
-  `backend/openapi.yaml` is generated from the live Fastify route table
-  (`npm run openapi:generate`) with a CI drift test in
-  `backend/tests/openapi-drift.test.ts`.
+- **QT-93**: backend ESLint enables `recommendedTypeChecked` for `src`;
+  existing legacy warnings are tracked in `backend/eslint-warnings-baseline.json`
+  with a non-growth ratchet (errors are never baselined, and warnings are not
+  proof of type safety). `tsconfig.test.json` includes tests in `npm run
+  typecheck`. The strict OpenAPI drift checker rejects missing documented
+  operations, undocumented live operations, and operationId mismatches; it is
+  fixture-tested in `backend/tests/openapi-drift.test.ts`. `backend/openapi.yaml`
+  stays on the pre-integration baseline until #379/#358/#393 land, then run
+  `npm run openapi:generate` and wire `npm run openapi:check` into CI.
 - **OPS-1**: relayer financial guardrails (`relayer-guard.ts`) — minimum
   balance, rolling-24h gas-spend cap fed by receipt costs, EIP-1559 base-fee
   ceiling; wired into every broadcast path; 12 unit tests. Env:

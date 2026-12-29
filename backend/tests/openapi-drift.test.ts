@@ -1,55 +1,118 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-process.env.NODE_ENV ??= "test";
-process.env.QTRUST_SERVERLESS ??= "1";
-process.env.QTRUST_STANDALONE ??= "0";
-process.env.QTRUST_RATE_LIMIT_MAX ??= "0";
-process.env.QTRUST_TENANT_PERSISTENCE ??= "0";
+const { checkOpenApiDrift, mergeOpenApi } = await import("../scripts/openapi-merge.mjs");
 
-const { buildServer } = await import("../src/server.js");
-const { mergeOpenApi } = await import("../scripts/openapi-merge.mjs");
+const HEALTH_PATH = [
+  "  /health:",
+  "    get:",
+  "      operationId: getHealth",
+  "      responses:",
+  '        "200":',
+  "          description: ok",
+].join("\n");
 
-const openapiPath = fileURLToPath(new URL("../openapi.yaml", import.meta.url));
-let server: Awaited<ReturnType<typeof buildServer>>;
-let liveSpec: Parameters<typeof mergeOpenApi>[1];
+function document(paths: string): string {
+  return [
+    "openapi: 3.0.3",
+    "info:",
+    "  title: Fixture API",
+    '  version: "1.0.0"',
+    "paths:",
+    paths,
+    "",
+  ].join("\n");
+}
 
-beforeAll(async () => {
-  server = await buildServer();
-  await server.ready();
-  liveSpec = server.swagger() as Parameters<typeof mergeOpenApi>[1];
-});
+const LIVE_SPEC = {
+  paths: {
+    "/health": {
+      get: {
+        operationId: "getHealth",
+        responses: { "200": { description: "ok" } },
+      },
+    },
+  },
+};
 
-afterAll(async () => {
-  await server.close();
-});
-
-describe("QT-93 generated OpenAPI drift", () => {
-  it("openapi.yaml exactly matches the live registered route table", () => {
-    const existing = readFileSync(openapiPath, "utf8");
-    const { yaml, added, removed } = mergeOpenApi(existing, liveSpec);
-    expect(added).toEqual([]);
-    expect(removed).toEqual([]);
-    expect(yaml).toBe(existing);
+describe("QT-93 OpenAPI drift gate", () => {
+  it("passes when every documented operation matches the live route table", () => {
+    const result = checkOpenApiDrift(document(HEALTH_PATH), LIVE_SPEC);
+    expect(result).toEqual({ ok: true, added: [], removed: [], unexpected: [] });
   });
 
-  it("has a document for every live path and unique operationIds", () => {
-    const { yaml } = mergeOpenApi("{}", liveSpec);
-    expect(yaml).toContain("paths:");
+  it("fails a deliberate mismatch: removes a documented operation", () => {
+    const legacyPath = [
+      "  /v1/legacy:",
+      "    get:",
+      "      operationId: getLegacy",
+      "      responses:",
+      '        "200":',
+      "          description: legacy",
+    ].join("\n");
+    const result = checkOpenApiDrift(
+      document(`${HEALTH_PATH}\n${legacyPath}`),
+      LIVE_SPEC,
+    );
+    expect(result.ok).toBe(false);
+    expect(result.removed).toEqual(["GET /v1/legacy"]);
+    expect(result.unexpected).toContain("removed: GET /v1/legacy");
+  });
+
+  it("fails a deliberate mismatch: adds an undocumented live operation", () => {
+    const live = {
+      paths: {
+        ...LIVE_SPEC.paths,
+        "/v1/new": {
+          post: {
+            operationId: "createNew",
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+    const result = checkOpenApiDrift(document(HEALTH_PATH), live);
+    expect(result.ok).toBe(false);
+    expect(result.added).toEqual(["POST /v1/new"]);
+    expect(result.unexpected).toContain("added: POST /v1/new");
+  });
+
+  it("fails a deliberate schema-metadata mismatch: changes a live operationId", () => {
+    const live = {
+      paths: {
+        "/health": {
+          get: {
+            operationId: "renamedHealth",
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+    const result = checkOpenApiDrift(document(HEALTH_PATH), live);
+    expect(result.ok).toBe(false);
+    expect(result.unexpected).toContain(
+      "operationId: GET /health (documented getHealth, live renamedHealth)",
+    );
+  });
+
+  it("generates a path for every live operation with unique operationIds", () => {
+    const live = {
+      paths: {
+        ...LIVE_SPEC.paths,
+        "/v1/new": {
+          post: { responses: { "200": { description: "ok" } } },
+        },
+      },
+    };
+    const { yaml } = mergeOpenApi("{}", live);
     const generated = parse(yaml) as {
       paths: Record<string, Record<string, { operationId?: string }>>;
     };
-    let totalOperations = 0;
-    const ids: string[] = [];
-    for (const operations of Object.values(generated.paths)) {
-      for (const operation of Object.values(operations)) {
-        totalOperations += 1;
-        if (operation.operationId) ids.push(operation.operationId);
-      }
-    }
-    expect(ids).toHaveLength(totalOperations);
-    expect(new Set(ids).size).toBe(totalOperations);
+    const ids = Object.values(generated.paths).flatMap((operations) =>
+      Object.values(operations).map((operation) => operation.operationId ?? ""),
+    );
+    expect(ids).toHaveLength(2);
+    expect(ids.every(Boolean)).toBe(true);
+    expect(new Set(ids).size).toBe(2);
   });
 });

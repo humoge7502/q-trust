@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { mergeOpenApi } from "./openapi-merge.mjs";
+import { checkOpenApiDrift, mergeOpenApi } from "./openapi-merge.mjs";
 
 process.env.NODE_ENV ??= "test";
 process.env.QTRUST_SERVERLESS ??= "1";
@@ -17,18 +17,21 @@ await server.ready();
 const liveSpec = server.swagger() as Parameters<typeof mergeOpenApi>[1];
 await server.close();
 
-const { yaml, added, removed } = mergeOpenApi(existing, liveSpec);
 if (process.argv.includes("--check")) {
-  if (yaml !== existing) {
+  const result = checkOpenApiDrift(existing, liveSpec);
+  if (!result.ok) {
+    console.error("openapi.yaml is out of date with the live Fastify route table:");
+    for (const mismatch of result.unexpected) console.error(`  ${mismatch}`);
     console.error(
-      `openapi.yaml is out of date. Added: ${added.length}, removed: ${removed.length}. ` +
-        "Run npm run openapi:generate.",
+      "Regenerate with npm run openapi:generate after the pending schema integrations land, " +
+        "or document the changed operation.",
     );
     process.exitCode = 1;
   } else {
     console.log("openapi.yaml matches the live Fastify route table.");
   }
 } else {
+  const { yaml, added, removed } = mergeOpenApi(existing, liveSpec);
   fs.writeFileSync(openapiPath, yaml, "utf8");
   console.log(`Updated openapi.yaml: added ${added.length}, removed ${removed.length} operations.`);
 }

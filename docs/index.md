@@ -70,7 +70,7 @@ hide:
 
     ---
 
-    OpenAPI 3.0.3 (`backend/openapi.yaml`), auth, pagination, 114 paths generated from the live Fastify route table. Swagger at `/docs`.
+    OpenAPI 3.0.3 (`backend/openapi.yaml`), auth, pagination, 32 paths + scan/GPU extras. Swagger at `/docs`.
 
     [:octicons-arrow-right-24: API](api.md)
 
@@ -206,7 +206,7 @@ Full detail: [Architecture](ARCHITECTURE.md) · [Whitepaper §2–§7](WHITEPAPE
 contracts/   Foundry workspace — 11 Solidity contracts (UUPS, EIP-712, timelock)
 inspector/   Python scanner producing CBOMs / SARIF / compliance reports
 planner/     FastAPI microservice — GNN + RL migration planning (τ 0.975 (synthetic-scale, held-out))
-backend/     Fastify API — verification, attestation, relay, GPU bridge (114 OpenAPI paths)
+backend/     Fastify API — verification, attestation, relay, GPU bridge (32 OpenAPI paths)
 sdk/         qtrust Python SDK for on-chain registration (web3.py 7.x)
 frontend/    Next.js 16 dApp — wallet (wagmi+RainbowKit), dashboard, scanner, GPU panels
 ops/         Prometheus, Grafana, AlertManager, k6 load tests
