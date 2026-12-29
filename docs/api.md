@@ -256,7 +256,7 @@ A certification bundle is a signed, self-contained snapshot of an org's assuranc
 | Method | Path | Description | Auth | Rate limit |
 |---|---|---|---|---|
 | `POST` | `/v1/certify` | Issue a policy-gated, signed bundle (409 = refused) | `X-Api-Key` | 10/min |
-| `POST` | `/v1/certify/verify` | Verify structure + digest + Merkle + Ed25519 + validity; optional `trust_anchor_did` pin and `check_chain` re-anchor | — | 60/min |
+| `POST` | `/v1/certify/verify` | Verify structure + digest + Merkle + Ed25519 + validity + platform issuer trust; optional `trust_anchor_did` pin, `allow_any_issuer` opt-in and `check_chain` re-anchor | — | 60/min |
 | `GET` | `/v1/certify/policies` | List admission policies | — | — |
 | `GET` | `/v1/certify/issuer` | Public identity of the key this deployment signs with, for pinning | — | 60/min |
 
@@ -287,7 +287,8 @@ cd backend && npm run certify:issuer   # same value, read from the local config
 
 The bundle commits evidence with a per-record `digest = sha256(canonical_json(record))` and a sorted-pair Merkle root, so dropping, reordering or editing any record fails verification. The Ed25519 signature covers the canonical bundle (everything except `proof`; `digest` covers everything except `digest`/`proof`). `check_chain: true` is the only path that touches the network and re-compares the anchored block hash.
 
-An unpinned verification proves only that *some* Ed25519 key signed the content — pin the issuer you expect, with `verify_bundle(..., trust_anchor_did=...)` in the SDK, or read `GET /v1/certify/issuer` to learn what this deployment signs with. Rotation is an out-of-band event: see [`docs/runbook/issuer-key-rotation.md`](runbook/issuer-key-rotation.md).
+Verification trusts the deployment's platform issuer and non-compromised key history by default;
+`issuer_trusted` and `trust_scope` (`platform` | `pinned` | `signature_only`) are reported separately from the cryptographic `checked.signature` result. Callers can pin a specific issuer with `trust_anchor_did`; `allow_any_issuer: true` only opts into a signature-only result for an arbitrary issuer and never makes it platform-trusted or `valid: true`. Read `GET /v1/certify/issuer` for the deployment identity. Rotation is an out-of-band event: see [`docs/runbook/issuer-key-rotation.md`](runbook/issuer-key-rotation.md).
 
 ### Relay (EIP-712 gasless)
 

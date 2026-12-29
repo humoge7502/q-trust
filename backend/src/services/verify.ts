@@ -723,6 +723,7 @@ async function readMigrationsAtBlock(
 export async function getMigration(
   migrationId: string,
 ): Promise<MigrationInfo | null> {
+  const id = parseAssetId(migrationId);
   try {
     const snapshot = await openRpcSnapshot();
     const m = await snapshot.read(() =>
