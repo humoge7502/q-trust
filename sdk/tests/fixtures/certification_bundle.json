@@ -1,6 +1,6 @@
 {
   "schema": "qtrust.certification.v1",
-  "bundle_id": "urn:uuid:1b57a06a-9c3f-50b9-a364-8b7e22487ce2",
+  "bundle_id": "urn:uuid:9b923e2a-56e8-549d-a7b9-59cea7b7ec87",
   "issued_at": "2026-10-24T12:00:00.000Z",
   "valid_from": "2026-10-24T12:00:00.000Z",
   "valid_until": "2026-11-23T12:00:00.000Z",
@@ -41,6 +41,23 @@
       "checked": true,
       "root": "0x9999999999999999999999999999999999999999999999999999999999999999",
       "configured": true
+    },
+    "evidence_coverage": {
+      "assets": {
+        "included": 2,
+        "total": 2,
+        "complete": true
+      },
+      "migrations": {
+        "included": 1,
+        "total": 1,
+        "complete": true
+      },
+      "attestations": {
+        "included": 1,
+        "total": 1,
+        "complete": true
+      }
     }
   },
   "evidence": {
@@ -130,12 +147,12 @@
     "anchored": true
   },
   "caveats": [],
-  "digest": "sha256:facd63b65fa114d6189bb61a5f14cbae72f8c8ea09db01b3f5ee4cb58e08f25c",
+  "digest": "sha256:2d791846bc4ab2f6e7b428b84e68b26b166044ea2acba65924e2405a6b0b5a35",
   "proof": {
     "type": "Ed25519Signature2020",
     "created": "2026-10-24T12:00:00.000Z",
     "verificationMethod": "did:key:z6MktULudTtAsAhRegYPiZ6631RV3viv12qd4GQF8z1xB22S#key-1",
     "proofPurpose": "assertionMethod",
-    "proofValue": "ecd042b167a946e36f0e685100c163cfe865d06230131d72f6324ffff0901886dd8eae8a9a35023c10d39e5f9402f4c146c9eb66d5fe40c1fe0d064ea4551008"
+    "proofValue": "023d79142512fb3d590ba39921d4a1dc650e8a833c720ba31e7400d6588e8ab715149275a126d06a40026863ffef4f0306a17c6e9fd8f42702fa7941b9c83603"
   }
 }
