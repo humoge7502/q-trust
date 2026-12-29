@@ -69,7 +69,7 @@ describe("QT-77 liveness vs readiness", () => {
     const { default: rateLimit } = await import("@fastify/rate-limit");
     const app = Fastify({ logger: false });
     await app.register(rateLimit, { max: 1, timeWindow: "1 minute" });
-    await app.register(registerHealthRoutes, healthDeps());
+    await registerHealthRoutes(app, healthDeps());
     try {
       const healthResponses = [
         await app.inject({ method: "GET", url: "/health" }),
@@ -94,7 +94,7 @@ describe("QT-77 liveness vs readiness", () => {
     vi.useFakeTimers({ toFake: ["performance"] });
     const { deps, calls } = countingDeps();
     const app = Fastify({ logger: false });
-    await app.register(registerHealthRoutes, deps);
+    await registerHealthRoutes(app, deps);
     try {
       const first = await app.inject({ method: "GET", url: "/ready" });
       expect(first.statusCode).toBe(200);
@@ -123,8 +123,8 @@ describe("QT-77 liveness vs readiness", () => {
     const gate = deferred();
     let calls = 0;
     const app = Fastify({ logger: false });
-    await app.register(
-      registerHealthRoutes,
+    await registerHealthRoutes(
+      app,
       healthDeps({
         checkPostgres: async () => {
           calls += 1;
@@ -160,8 +160,8 @@ describe("QT-77 liveness vs readiness", () => {
     const gate = deferred();
     let calls = 0;
     const app = Fastify({ logger: false });
-    await app.register(
-      registerHealthRoutes,
+    await registerHealthRoutes(
+      app,
       healthDeps({
         checkPostgres: async () => {
           calls += 1;
@@ -201,8 +201,8 @@ describe("QT-77 liveness vs readiness", () => {
     let calls = 0;
     let fail = true;
     const app = Fastify({ logger: false });
-    await app.register(
-      registerHealthRoutes,
+    await registerHealthRoutes(
+      app,
       healthDeps({
         checkPostgres: async () => {
           calls += 1;

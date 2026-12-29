@@ -194,10 +194,7 @@ async function makeApp(redis: FakeWebhookRedis | null): Promise<FastifyInstance>
   const Fastify = (await import("fastify")).default;
   const { registerWebhookRoutes } = await import("../src/routes/webhooks.js");
   const app = Fastify({ logger: false });
-  await app.register(
-    registerWebhookRoutes,
-    redis as unknown as Redis,
-  );
+  await registerWebhookRoutes(app, redis as unknown as Redis);
   await app.ready();
   return app;
 }

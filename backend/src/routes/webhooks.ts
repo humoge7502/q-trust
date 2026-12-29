@@ -299,7 +299,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return { status: "committed", removed: result };
   }
 
-  async function commitMemorySubscriptionChange(
+  function commitMemorySubscriptionChange(
     removals: StoredSubscriptionRemoval[],
     additions: Array<{ key: string; value: string }>,
   ): Promise<number> {
@@ -317,7 +317,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       }
       set.add(value);
     }
-    return removed;
+    return Promise.resolve(removed);
   }
 
   app.post("/v1/webhooks/subscribe", {
