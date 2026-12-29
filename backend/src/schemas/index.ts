@@ -127,6 +127,9 @@ export const CertifyVerifySchema = Type.Object(
   {
     bundle: Type.Optional(Type.Any()),
     check_chain: Type.Optional(Type.Boolean()),
+    // QT-66: route-level validation rejects non-boolean values with the stable
+    // `invalid_trust_anchor` code, so this is Any() like the pin fields above.
+    allow_any_issuer: Type.Optional(Type.Any()),
     trust_anchor_did: Type.Optional(Type.Any()),
     trust_anchor_dids: Type.Optional(Type.Any()),
   },
