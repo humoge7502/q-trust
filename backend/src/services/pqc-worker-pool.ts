@@ -198,7 +198,10 @@ export class PqcWorkerPool {
   }
 
   private pump(): void {
-    if (this.active) return;
+    // Wait for any recycled worker to finish terminating before starting the
+    // next task, so repeated timeouts cannot accumulate overlapping workers
+    // beyond the intended single-worker concurrency bound.
+    if (this.active || this.terminating.size > 0) return;
     const task = this.queue.shift();
     if (!task) {
       this.worker?.unref();
@@ -283,6 +286,7 @@ export class PqcWorkerPool {
     this.terminating.add(terminated);
     void terminated.finally(() => {
       this.terminating.delete(terminated);
+      this.pump();
     });
     return terminated;
   }

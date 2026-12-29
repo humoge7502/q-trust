@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import {
   PqcQueueFullError,
   PqcTaskTimeoutError,
@@ -154,6 +155,47 @@ describe("QT-61 PQC worker offload", () => {
     }
     expect(pool.pendingCount).toBe(0);
     await pool.stop();
+  });
+
+  it("never overlaps terminating workers under repeated timeouts and stops cleanly", async () => {
+    const originalTerminate = Worker.prototype.terminate;
+    const terminateSpy = vi
+      .spyOn(Worker.prototype, "terminate")
+      .mockImplementation(function (this: Worker) {
+        return new Promise<number>((resolve) => {
+          setTimeout(() => {
+            void originalTerminate.call(this).then(
+              (code) => resolve(code),
+              () => resolve(0),
+            );
+          }, 80);
+        });
+      });
+    const pool = fixturePool(8, 25);
+    const internals = pool as unknown as { terminating: Set<Promise<void>> };
+    let maxTerminating = 0;
+    const sampler = setInterval(() => {
+      maxTerminating = Math.max(maxTerminating, internals.terminating.size);
+    }, 2);
+    try {
+      const outcomes = await Promise.allSettled([
+        pool.runBenchmark("hang"),
+        pool.runBenchmark("hang"),
+        pool.runBenchmark("hang"),
+      ]);
+      for (const outcome of outcomes) {
+        expect(outcome.status).toBe("rejected");
+        if (outcome.status === "rejected") {
+          expect(outcome.reason).toBeInstanceOf(PqcTaskTimeoutError);
+        }
+      }
+      await pool.stop();
+      expect(maxTerminating).toBeLessThanOrEqual(1);
+      expect(pool.pendingCount).toBe(0);
+    } finally {
+      clearInterval(sampler);
+      terminateSpy.mockRestore();
+    }
   });
 
   it("rejects active and queued work and terminates a hung worker on stop", async () => {

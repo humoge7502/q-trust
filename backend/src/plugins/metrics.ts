@@ -85,6 +85,9 @@ export function registerMetrics(server: FastifyInstance): void {
     if (Number.isFinite(delayMonitor.mean)) {
       eventLoopLag?.set(delayMonitor.mean / 1e9);
     }
+    // Publish a bounded sampling window (the interval between reports) instead
+    // of a lifetime mean that hides new stalls as uptime grows.
+    delayMonitor.reset();
   };
   updateEventLoopLag();
   const lagTimer = setInterval(updateEventLoopLag, 5_000);
