@@ -226,6 +226,8 @@ export type ScanHistoryMode = "postgres" | "memory";
 
 export interface ScanHistoryStore {
   readonly mode: ScanHistoryMode;
+  /** Release store-owned resources (the Postgres pool) on shutdown/tests. */
+  close?(): Promise<void>;
   /**
    * Returns true when the row was written and false when this operation id
    * was already recorded (a duplicate that was deliberately ignored).
@@ -417,6 +419,10 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
 
   return {
     mode: "postgres",
+
+    async close() {
+      await pool.end();
+    },
 
     async append(entry, options) {
       await ensureSchema();

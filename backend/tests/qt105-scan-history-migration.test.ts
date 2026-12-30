@@ -101,6 +101,9 @@ async function withTestDatabase<T>(fn: (database: TestDatabase) => Promise<T>): 
   const ownerPassword = `owner_${suffix}`;
   const runtimePassword = `runtime_${suffix}`;
   const admin = new pg.Pool({ connectionString: adminUrl, max: 2 });
+  // The ephemeral container is removed right after the assertions; idle pg
+  // clients emit FATAL 57P01 during teardown, so attach error handlers.
+  admin.on("error", () => undefined);
   let owner: Pool | undefined;
   let ownerCreated = false;
   let runtimeCreated = false;
@@ -119,6 +122,7 @@ async function withTestDatabase<T>(fn: (database: TestDatabase) => Promise<T>): 
     const ownerUrl = connectionFor(adminUrl, ownerRole, ownerPassword, dbName);
     const runtimeUrl = connectionFor(adminUrl, runtimeRole, runtimePassword, dbName);
     owner = new pg.Pool({ connectionString: ownerUrl, max: 2 });
+    owner.on("error", () => undefined);
     return await fn({ admin, owner, runtimeUrl, runtimeRole, dbName });
   } finally {
     if (owner) await owner.end().catch(() => undefined);
@@ -303,6 +307,11 @@ describe.skipIf(!DOCKER_AVAILABLE)(
           `SELECT COUNT(*)::int AS n FROM scan_history`,
         );
         expect(rows.rows[0]?.n).toBe(1);
+
+        // Close store pools before the harness drops the database so
+        // DROP DATABASE ... WITH (FORCE) cannot surface a 57P01 as unhandled.
+        await store.close?.();
+        await outdated.close?.();
       });
     }, 60_000);
   },
