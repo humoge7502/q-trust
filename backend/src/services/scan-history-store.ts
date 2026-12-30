@@ -86,6 +86,17 @@ export interface ScanOperationIdentity {
 
 export type ScanOperationState = "new" | "duplicate" | "conflict";
 
+/** The scan-history table/schema has not been migrated by the DB owner. */
+export class ScanHistorySchemaError extends Error {
+  readonly code = "SCAN_HISTORY_SCHEMA_OUTDATED";
+  constructor(readonly detail: string) {
+    super(
+      `Scan history schema is missing or outdated (${detail}); apply backend/src/db/migrations/019_scan_history_operation_id.sql as the database owner`,
+    );
+    this.name = "ScanHistorySchemaError";
+  }
+}
+
 /** A caller reused an operation id for a different canonical scan request. */
 export class ScanHistoryOperationConflictError extends Error {
   readonly code = "scan_operation_conflict";
@@ -238,10 +249,23 @@ const PRUNE_EVERY = 100;
 
 const TABLE = "scan_history";
 
-/** Distinct advisory-lock keys from the evidence chain (7_326_001/2). */
-const SCHEMA_LOCK_KEY = 7_326_003;
-
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+
+/**
+ * Columns created by migration 019 (or the legacy base table). The runtime role
+ * is DML-only, so ensureSchema verifies these exist and fails closed with
+ * migration guidance instead of issuing any DDL.
+ */
+const REQUIRED_SCHEMA_COLUMNS = [
+  "id",
+  "target_hash",
+  "scan_type",
+  "findings_count",
+  "created_at",
+  "operation_id",
+  "operation_namespace",
+  "request_hash",
+] as const;
 
 function createMemoryStore(): ScanHistoryStore {
   const entries: ScanHistoryEntry[] = [];
@@ -336,53 +360,27 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
   function ensureSchema(): Promise<void> {
     if (!schemaReady) {
       schemaReady = (async () => {
-        // Concurrent cold starts would otherwise race the catalog insert and
-        // one of them would fail with a duplicate pg_type error.
-        const client = await pool.connect();
-        try {
-          await client.query("SELECT pg_advisory_lock($1)", [SCHEMA_LOCK_KEY]);
-          await client.query(
-            `CREATE TABLE IF NOT EXISTS ${table} (
-               id             BIGSERIAL PRIMARY KEY,
-               target_hash    TEXT NOT NULL,
-               scan_type      TEXT NOT NULL,
-               findings_count INTEGER NOT NULL,
-               created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
-             )`,
+        // Migration-only schema (QT-105 review): runtime roles are DML-only,
+        // so verify the migrated columns exist and fail closed otherwise. The
+        // table, operation columns and partial unique indexes are owned by
+        // migrations/019_scan_history_operation_id.sql.
+        const { rows } = await pool.query<{ n: number | string }>(
+          `SELECT COUNT(*)::int AS n
+             FROM pg_attribute a
+             JOIN pg_class c ON c.oid = a.attrelid
+             JOIN pg_namespace ns ON ns.oid = c.relnamespace
+            WHERE ns.nspname = current_schema()
+              AND c.relname = $1
+              AND a.attnum > 0
+              AND NOT a.attisdropped
+              AND a.attname = ANY($2::text[])`,
+          [table, [...REQUIRED_SCHEMA_COLUMNS]],
+        );
+        const present = Number(rows[0]?.n ?? 0);
+        if (present !== REQUIRED_SCHEMA_COLUMNS.length) {
+          throw new ScanHistorySchemaError(
+            `expected ${REQUIRED_SCHEMA_COLUMNS.length} columns, found ${present}`,
           );
-          // QT-105: existing deployments already have the table, so the
-          // operation id is added in place. Nullable, because rows written
-          // before this change (and scans without an id) have none.
-          await client.query(
-            `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS operation_id TEXT`,
-          );
-          await client.query(
-            `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS operation_namespace TEXT`,
-          );
-          await client.query(
-            `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS request_hash TEXT`,
-          );
-          // A partial unique index lets many NULLs coexist while making the
-          // same operation id collide — the insert then becomes a no-op.
-          await client.query(
-            `CREATE UNIQUE INDEX IF NOT EXISTS ${table}_operation_idx
-             ON ${table} (operation_id) WHERE operation_id IS NOT NULL`,
-          );
-          // QT-105: the namespace is independent of the request body so a
-          // reused caller id with a different canonical body is detected as a
-          // conflict instead of creating (or suppressing) another row.
-          await client.query(
-            `CREATE UNIQUE INDEX IF NOT EXISTS ${table}_operation_namespace_idx
-             ON ${table} (operation_namespace) WHERE operation_namespace IS NOT NULL`,
-          );
-          await client.query(
-            `CREATE INDEX IF NOT EXISTS ${table}_created_idx ON ${table} (created_at DESC, id DESC)`,
-          );
-        } finally {
-          await client
-            .query("SELECT pg_advisory_unlock($1)", [SCHEMA_LOCK_KEY])
-            .catch(() => undefined);
-          client.release();
         }
       })().catch((err) => {
         schemaReady = null;

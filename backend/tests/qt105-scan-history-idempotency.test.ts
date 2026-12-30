@@ -3,6 +3,7 @@ import {
   ScanHistoryOperationConflictError,
   createScanHistoryStore,
 } from "../src/services/scan-history-store.js";
+import { applyScanHistoryMigration } from "./helpers/scan-history-migration.js";
 
 const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
 
@@ -110,7 +111,11 @@ describe.skipIf(!PG_TEST_URL)("QT-105 scan-history idempotency (Postgres)", () =
     await pool.end();
   });
 
-  it("adds the operation_id column and collapses duplicate ids across instances", async () => {
+  it("migrates the operation schema and collapses duplicate ids across instances", async () => {
+    const pg = await import("pg");
+    const setupPool = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await applyScanHistoryMigration(setupPool, table);
+    await setupPool.end();
     const a = createScanHistoryStore(PG_TEST_URL, table);
     const b = createScanHistoryStore(PG_TEST_URL, table);
     expect(a.mode).toBe("postgres");
