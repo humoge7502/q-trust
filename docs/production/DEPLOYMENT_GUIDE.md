@@ -42,6 +42,14 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
 
+When chain contracts are configured, `GET /ready` also requires at least one
+replica to hold a live indexer leader lease. Followers retry automatically and
+take over after `QTRUST_INDEXER_LEASE_TTL_MS` (default 15000 ms); tune with
+`QTRUST_INDEXER_HEARTBEAT_MS` (default 5000 ms) and
+`QTRUST_INDEXER_FOLLOWER_RETRY_MS` (default 2000 ms). Write transactions are
+fenced to the current lease epoch, so a disconnected or paused former leader
+cannot race the new leader.
+
 ## 4. Database Migrations & Backup / Restore
 
 ### Applying Migrations (Idempotent Order)
@@ -50,11 +58,29 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
+6. `backend/src/db/migrations/009_indexer_readiness.sql` (indexer readiness/cursor columns)
+7. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
+8. `backend/src/db/migrations/018_indexer_dead_letters.sql` (indexer event claims and poison-event dead letters)
+9. `backend/src/db/migrations/019_indexer_reorg_reconstruction.sql` (reorg `created_block_number` reconstruction)
 
-All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
-`015_webhook_outbox_leases.sql` is intentionally **not** mounted into initdb: the versioned
-migration runner (below) adopts the baseline schema + 001–004 and then applies migration 015 at
-boot, so a fresh Compose volume stays compatible with the frozen legacy baseline used for adoption.
+The baseline schema and legacy files `001`–`004` remain available to
+`/docker-entrypoint-initdb.d/` for fresh instances. The versioned migration
+runner (below) owns all upgrades: Compose's one-shot `migrate` service applies
+the numbered migrations in version order with the owner/service role before
+the API starts (on existing databases as well as fresh ones). Migration 018
+(along with 009, 017 and 019) is intentionally **not** mounted into initdb:
+initdb runs before the one-shot migrate service, so extra indexer-owned tables
+on a fresh volume would no longer match the frozen legacy baseline
+`schema.sql` + `001`–`004` that the QT-85 runner adopts. Existing databases
+must run the migration runner before starting the indexer. The indexer runtime
+role is DML-only and must not execute schema DDL; a missing or outdated schema
+disables indexing and falls back to direct RPC reads until the migration
+runner has applied the indexer-owned tables and columns.
+
+The same rule applies to `015_webhook_outbox_leases.sql`: it is intentionally
+**not** mounted into initdb — the versioned migration runner (below) adopts the
+baseline schema + 001–004 and then applies migration 015 at boot, so a fresh
+Compose volume stays compatible with the frozen legacy baseline used for adoption.
 
 ### Existing Databases (Migration 015 via the Versioned Runner)
 The webhook outbox (`backend/src/services/webhook.ts`) is DML-only at runtime and never
@@ -75,6 +101,7 @@ npm --prefix backend run migrate
 The file is idempotent (`ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`) and
 preserves existing `webhook_outbox` rows. Do not grant the application role DDL
 privileges to work around a missing migration — runtime DDL stays disabled.
+
 
 ### Versioned Migration Runner (QT-85)
 

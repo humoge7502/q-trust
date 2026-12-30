@@ -504,8 +504,9 @@ if (isStandalone) {
       // a signal arriving during startup also closes cleanly instead of
       // leaving a half-bound listener.
       gracefulShutdown(server, "SIGTERM", async () => {
-        stopIndexer();
+        await stopIndexer();
         await stopOutboxWorker();
+
         if (redisClient) { try { await redisClient.quit(); } catch {} }
         if (pgPool) { await pgPool.end(); }
       });
