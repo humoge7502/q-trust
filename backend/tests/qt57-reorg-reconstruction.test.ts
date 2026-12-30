@@ -188,4 +188,58 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       created_block_number: "100",
     });
   });
+
+  it("leaves pre-migration rows unknown and disables reorg recovery when a legacy row is touched", async () => {
+    await db.query(
+      "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state",
+    );
+    for (const table of ["assets", "attestations", "migrations", "audits"]) {
+      await db.query(`ALTER TABLE ${table} DROP COLUMN IF EXISTS created_block_number`);
+    }
+
+    // Simulate a pre-upgrade row whose registration was at block 100 and whose
+    // latest update is at block 200. The migration cannot know the original 100.
+    await db.query(
+      `INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index)
+       VALUES ('0xlegacyasset', $1, '0xlegacy-update-hash', 'ipfs://legacy-update', 1700000200, 1700000200, TRUE, '0xtx200-1', 200, 1)`,
+      [ORG_ADDRESS],
+    );
+    await db.query(
+      "INSERT INTO processed_blocks (block_number, block_hash) VALUES (200, '0xlegacyhash')",
+    );
+    await db.query(
+      await readFile(
+        new URL("../src/db/migrations/019_indexer_reorg_reconstruction.sql", import.meta.url),
+        "utf-8",
+      ),
+    );
+
+    const upgraded = await db.query(
+      "SELECT block_number, created_block_number FROM assets WHERE asset_id = '0xlegacyasset'",
+    );
+    expect(upgraded.rows[0]).toMatchObject({
+      block_number: "200",
+      created_block_number: null,
+    });
+
+    hoisted.head = 200n;
+    hoisted.blockHashes.set("200", "0xcanonical200");
+    hoisted.logsByEvent = {};
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await indexer.startIndexer();
+
+    expect(indexer.getIndexerStatus().running).toBe(false);
+    const untouched = await db.query(
+      "SELECT block_number, metadata_uri, created_block_number FROM assets WHERE asset_id = '0xlegacyasset'",
+    );
+    expect(untouched.rows[0]).toMatchObject({
+      block_number: "200",
+      metadata_uri: "ipfs://legacy-update",
+      created_block_number: null,
+    });
+    const processed = await db.query(
+      "SELECT COUNT(*)::int AS n FROM processed_blocks WHERE block_number >= 200",
+    );
+    expect(processed.rows[0].n).toBe(1);
+  });
 });

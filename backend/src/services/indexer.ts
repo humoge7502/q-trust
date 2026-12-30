@@ -302,6 +302,15 @@ async function recordProcessedBlock(blockNumber: bigint, blockHash: string): Pro
   );
 }
 
+class ReorgUnknownCreationError extends Error {
+  constructor(table: string) {
+    super(
+      `reorg purge touched ${table} rows with unknown created_block_number; a canonical rebuild is required`,
+    );
+    this.name = "ReorgUnknownCreationError";
+  }
+}
+
 /**
  * Verify the last REORG_CHECK_DEPTH processed blocks against the canonical
  * chain. On a hash mismatch (reorg), delete all indexed rows from the forked
@@ -354,8 +363,13 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
         [forkBlock],
       );
       for (const purgedRow of purged.rows) {
-        const created = BigInt(purgedRow.created_block_number ?? 0);
-        if (created > 0n && created < rewindTo) rewindTo = created;
+        const rawCreated = purgedRow.created_block_number;
+        if (rawCreated === null || rawCreated === undefined) {
+          throw new ReorgUnknownCreationError(table);
+        }
+        const created = BigInt(rawCreated);
+        if (created <= 0n) throw new ReorgUnknownCreationError(table);
+        if (created < rewindTo) rewindTo = created;
       }
     }
     await client.query("DELETE FROM processed_blocks WHERE block_number >= $1", [forkBlock]);
@@ -565,6 +579,13 @@ async function runPollIteration(gen: number): Promise<void> {
       await detectAndHandleReorg(firstSpec);
       await pruneProcessedBlocks(head);
     } catch (err) {
+      if (err instanceof ReorgUnknownCreationError) {
+        console.error(
+          `Indexer disabled: ${err.message}. Rebuild the indexed read model before restarting; API reads will use direct RPC.`,
+        );
+        stopIndexer();
+        return;
+      }
       console.warn("Indexer: reorg check failed:", err);
     }
   }
@@ -741,6 +762,7 @@ export async function startIndexer(): Promise<void> {
     // Initial catch-up is awaited (parity with the old backfill-before-listen
     // boot), then the poll loop continues in the background.
     await runPollIteration(gen);
+    if (!started || gen !== indexerGeneration) return;
     console.log("Indexer started (chain-ordered poll loop, leader-elected)");
     void indexerLoop(gen);
   } catch (err) {
