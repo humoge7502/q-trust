@@ -51,6 +51,10 @@ docker compose -f docker-compose.demo.yml up -d --build
 ```
 
 Counts drift legitimately when tests are added — update this file when they do.
+The backend count above was measured from the green CI Backend Build & Test job
+on main `387c63f7` with `QTRUST_TEST_POSTGRES_URL`; the frontend count was
+measured at `391dbc7d` and the frontend tree is unchanged at `387c63f7`. Rerun
+when later merged changes add or remove tests.
 
 ## Invariants you must not break
 
