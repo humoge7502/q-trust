@@ -45,6 +45,7 @@ RUN npm ci --omit=dev
 FROM deps AS build
 COPY backend/tsconfig.json ./
 COPY backend/src/ ./src/
+COPY backend/scripts/ ./scripts/
 # Type-check + emit JS to dist/ — fail hard on build errors
 RUN npm run build
 
