@@ -1,11 +1,11 @@
 # Q-Trust — Final Engineering Report
 
-**Current snapshot:** 2026-12-30 15:33 UTC (live GitHub query; docs-only refresh).
-**Historical snapshots (superseded, not current):** 14:49 UTC recorded 26 open issues / 27 open PRs and 41 `CI_VERIFIED`; 13:00 UTC recorded 30 / 32 and 37 `CI_VERIFIED`; 09:45 UTC recorded 30 / 33; 09:05 UTC recorded 30 / 32; 2026-12-29 20:37 UTC recorded 31 / 34 and 36 `CI_VERIFIED`. These are preserved in the dated tracker sync log and execution log.
-**Current inventory:** **25 open issues** (parent `#227` + 24 QT findings) and **26 open PRs** (24 issue PRs + docs PRs `#412`/`#420`); repository totals are **168 merged PRs** and **52 closed issues**. `#389` merged as `387c63f7` at 2026-12-30 15:10:31 UTC (closes `#244`); `#418` merged the combined indexer stack as `21eaec96` at 14:11:07 UTC (closes `#239`/`#241`/`#266`/`#284`); `#416` merged as `391dbc7d` at 14:38:31 UTC. `#413` (`56591a5`) and `#414` (`210dde6`) remain merged in main.
+**Current snapshot:** 2026-12-30 18:41 UTC (live GitHub query; docs-only refresh).
+**Historical snapshots (superseded, not current):** 15:33 UTC recorded 25 open issues / 26 open PRs and 168 merged PRs; 14:49 UTC recorded 26 / 27 and 41 `CI_VERIFIED`; 13:00 UTC recorded 30 / 32 and 37 `CI_VERIFIED`; 09:45 UTC recorded 30 / 33; 09:05 UTC recorded 30 / 32; 2026-12-29 20:37 UTC recorded 31 / 34 and 36 `CI_VERIFIED`. These are preserved in the dated tracker sync log and execution log.
+**Current inventory:** **25 open issues** (parent `#227` + 24 QT findings) and **27 open PRs** (24 issue PRs + docs PRs `#412`/`#420` + Dependabot `#421`); repository totals are **169 merged PRs** and **52 closed issues**. `#422` (test-only QT-58 lease-failover stabilization) merged as `8590bba3` at 2026-12-30 17:41:31 UTC with no issue closure; `#389` remains merged as `387c63f7` (closes `#244`); `#418` remains merged as `21eaec96` (closes `#239`/`#241`/`#266`/`#284`); `#416` remains merged as `391dbc7d`.
 **Repository:** https://github.com/humoge7502/q-trust
-**Main at snapshot:** `387c63f7` (`fix(backend): bound evidence payloads, quotas and verification (QT-60) (#389)`) — `391dbc7d` at the historical 14:49 refresh, `210dde6` at 13:00, `56591a5` at 09:45, `6561566` at 04:35, `0fe9665` at the historical 2026-12-29 20:37 snapshot.
-**Authoritative live tracker:** [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md) (refreshed for 2026-12-30 15:33 UTC)
+**Main at snapshot:** `8590bba3` (`test(backend): make QT-58 lease failover tests load-tolerant (#422)`) — `387c63f7` at the historical 15:33 refresh, `391dbc7d` at 14:49, `210dde6` at 13:00, `56591a5` at 09:45, `6561566` at 04:35, `0fe9665` at the historical 2026-12-29 20:37 snapshot.
+**Authoritative live tracker:** [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md) (refreshed for 2026-12-30 18:41 UTC)
 **Evidence index:** [TEST_EVIDENCE.md](TEST_EVIDENCE.md) · **Round log:** [EXECUTION_LOG.md](EXECUTION_LOG.md)
 
 > **Scope of claims.** This report distinguishes what was merged, what is locally tested, what is
@@ -34,8 +34,8 @@
 | Metric | Value |
 |---|---|
 | Open issues | **25** (parent `#227` + **24** QT child findings) |
-| Open pull requests | **26** (**24** issue PRs + docs PRs `#412` and `#420`); no Dependabot PR remains open |
-| Merged pull requests (repository total) | **168** |
+| Open pull requests | **27** (**24** issue PRs + docs PRs `#412`/`#420` + Dependabot `#421`) |
+| Merged pull requests (repository total) | **169** |
 | Closed issues (repository total) | **52** |
 | Tracked-finding disposition (67 rows) | **42 `CI_VERIFIED` · 24 `PR_OPEN` · 1 `INVESTIGATING` · 0 `NOT_STARTED`** |
 | Remediation PR ↔ open issue mapping | exact **1:1** for all 24 open findings |
@@ -43,7 +43,8 @@
 `CI_VERIFIED` here means the fixing PR is merged into `main` and its regression evidence is recorded
 in [TEST_EVIDENCE.md](TEST_EVIDENCE.md); it does **not** mean production-deployed.
 
-Recent merges reflected in the current counts are `#389` (QT-60 bounded evidence, final head
+Recent merges reflected in the current counts are `#422` (test-only QT-58 lease-failover
+stabilization, merge `8590bba3`; no issue closure or finding-count change), `#389` (QT-60 bounded evidence, final head
 `5fa8fc55`, merge `387c63f7`; closes `#244`), `#418` (combined indexer integration, final head
 `48f6dfd`, merge `21eaec96`; closes `#239`/`#241`/`#266`/`#284`), and frontend minimatch `#416`
 (`391dbc7d`). Earlier merges remain historical context: `#377` (QT-85 migration runner,
@@ -80,8 +81,9 @@ minimatch, `210dde6`), and the older `#349`/`#371`/`#333`/`#394`/`#405`/`#406`/`
 
 ### Remaining limitations
 
-- **24 issue PRs plus two docs PRs (`#412`, `#420`) are open.** All 24 issue PRs are
-  CHANGES_REQUESTED. `#389` merged as `387c63f7` (`5fa8fc55`) and `#418` merged as `21eaec96`;
+- **24 issue PRs plus docs `#412`/`#420` and Dependabot `#421` are open.** All 24 issue PRs
+  are CHANGES_REQUESTED. `#389` merged as `387c63f7` (`5fa8fc55`), `#418` merged as
+  `21eaec96`, and `#422` merged as `8590bba3` (test-only);
   the superseded indexer branches `#369`/`#385`/`#392`/`#398`/`#415` are closed and require no
   owner action.
 - **No production deployment, staging run, live payment-provider traffic, real webhook delivery, or
@@ -109,25 +111,22 @@ Every open QT issue has exactly one open remediation PR; `#418` closed the four 
 fixes (the tracker records the merge commit per row). `#388` was closed as a duplicate reporting
 path; `#320`/`#327` are superseded historical docs.
 
-### Open pull requests (24 issue PRs + docs #412/#420)
+### Open pull requests (24 issue PRs + docs #412/#420 + Dependabot #421)
 
-Live query at 2026-12-30 15:33 UTC:
+Live query at 2026-12-30 18:41 UTC:
 
 - `CHANGES_REQUESTED`: all 24 open issue PRs (`#321`, `#340`, `#343`, `#346`, `#354`, `#355`,
   `#358`, `#360`, `#363`, `#368`, `#370`, `#373`, `#376`, `#378`, `#379`, `#381`, `#382`,
   `#386`, `#387`, `#393`, `#395`, `#397`, `#399`, `#402`).
-- Four review-held issue PRs currently report conflicts against main: `#354`, `#355`, `#358`,
-  `#378`. The remaining open PRs report `MERGEABLE` at the snapshot.
-- No open PR reported a failed check context at the 15:33 UTC query. After the concurrent bulk
-  head updates, `#354`, `#355`, `#358`, `#378`, and `#379` have no pending contexts; the other
-  21 open PRs have pending contexts. The live tracker table records exact per-PR counts.
-- Docs-only PRs: `#412` (this report refresh, `CHANGES_REQUESTED`, `MERGEABLE`, 0 failing /
-  37 pending check contexts at query) and `#420` (documented test-count refresh,
-  `REVIEW_REQUIRED`, `MERGEABLE`, 0 failing / 37 pending at query).
+- No open PR reports a merge conflict at the 18:41 UTC snapshot. No open PR reported a failed
+  check context, but all 27 open PRs have pending checks after the latest concurrent updates;
+  the live tracker table records exact per-PR counts.
+- Docs PRs `#412` and `#420` are both `CHANGES_REQUESTED`, `MERGEABLE`, with pending checks.
+  Dependabot `#421` (pyjwt) is open, `APPROVED`, `MERGEABLE`, with pending checks.
 - **Dependabot:** `#407`–`#410` all merged earlier (`3fa0b86`, `e46acce`, `7e01412`,
-  `6561566`); no Dependabot PR remains open.
+  `6561566`). `#421` (pyjwt) is currently open, APPROVED, MERGEABLE, with pending checks.
 
-**Authority:** all 168 merged PRs were merged by the repository owner/automation with owner
+**Authority:** all 169 merged PRs were merged by the repository owner/automation with owner
 authority. This docs-only refresh did not merge, close, or force-push any PR.
 
 ### Remaining blockers by category
@@ -328,8 +327,8 @@ tracker table for current check counts.
   (gitleaks failure from `0f6d0c7` fixed by `5abd003` + `c12fb19`).
 - At that earlier snapshot, `#385`, `#373`, `#397` had queued/pending contexts after concurrent
   pushes; `#397`'s earlier 2 real-PG failures were addressed by `652bd9c`.
-- At the 15:33 UTC query, no open PR reported a failed check context. Twenty-one of the 26
-  open PRs had pending contexts after concurrent head updates; the tracker table records exact
+- At the 18:41 UTC query, no open PR reported a failed check context; all 27 open PRs had
+  pending contexts after the latest concurrent updates. The tracker table records exact
   per-PR counts.
 
 ### Not executed / limitations
@@ -365,6 +364,9 @@ later moved again. Current open-PR heads are in the live tracker table; `#385` i
   inventory also includes a separate docs PR `#420` opened later by another agent.
 
 ### Merged integration facts
+- `#422` (test-only QT-58 lease-failover load-tolerance stabilization) merged as `8590bba3`
+  at 2026-12-30 17:41:31 UTC. It closes no issue and does not change the 67-row finding
+  disposition.
 - `#389` final head `5fa8fc55` merged into main as `387c63f7` at 2026-12-30 15:10:31 UTC,
   closing `#244`; it carries migration 016 and bounded evidence verification.
 - `#418` final head `48f6dfd` merged into main as `21eaec96` on 2026-12-30 at 14:11:07 UTC. It
@@ -375,8 +377,8 @@ later moved again. Current open-PR heads are in the live tracker table; `#385` i
 
 ### Current merge blockers
 - Owner merge action is required for the 24 open issue PRs; all 24 are CHANGES_REQUESTED.
-  `#412` (CHANGES_REQUESTED) and `#420` (REVIEW_REQUIRED) are docs PRs. Four issue PRs currently
-  conflict with main (`#354`, `#355`, `#358`, `#378`).
+  Docs `#412` and `#420` are CHANGES_REQUESTED. Dependabot `#421` is APPROVED and MERGEABLE,
+  awaiting checks. No open PR currently conflicts with main.
 - Owner code-owner approval remains required where review is requested or changes were requested
   (`humoge7502` is the sole code owner). This docs-only refresh performed no GitHub write action,
   merge, close, or force-push.
@@ -404,16 +406,17 @@ declaration.
 
 Only actions that genuinely require the owner:
 
-1. **Review/merge the 24 open issue PRs and the two docs PRs (`#412`, `#420`)** (or request
-   further changes). `#389` merged as `387c63f7` and `#418` merged as `21eaec96`; no open issue
-   PR currently has approval and all 24 are CHANGES_REQUESTED. Re-review this docs reconciliation
-   (`#412`) and the docs test-count refresh (`#420`). For the 24 issue PRs, prioritize
-   foundational/current-main checks (#373, #321, #340, #343, #378, #387, #386, #402, #399),
-   while resolving the four current conflicts (#354, #355, #358, #378). No action
-   remains for closed-superseded #369/#385/#392/#398/#415; #418 and #389 are merged.
+1. **Review/merge the 24 open issue PRs, docs `#412`/`#420`, and Dependabot `#421`** (or
+   request further changes). `#389` merged as `387c63f7`, `#418` merged as `21eaec96`, and
+   `#422` merged as `8590bba3` (test-only). No open issue PR currently has approval and all
+   24 are CHANGES_REQUESTED. Docs `#412`/`#420` are CHANGES_REQUESTED; Dependabot `#421` is
+   APPROVED and MERGEABLE with pending checks. For the 24 issue PRs, prioritize
+   foundational/current-main checks (#373, #321, #340, #343, #378, #387, #386, #402, #399).
+   No open PR currently conflicts with main. No action remains for closed-superseded
+   #369/#385/#392/#398/#415; #418 and #389 are merged.
    Merge authority is the owner's per `AGENTS.md`; this docs refresh merged nothing.
-2. **Dependabot:** all four PRs (`#407–#410`) were merged by the owner; only future Dependabot
-   updates need review.
+2. **Dependabot:** `#407`–`#410` were merged by the owner; review/merge `#421` after its
+   required checks pass, and future Dependabot updates as they appear.
 3. **Approve code-owner review** on the PRs (branch protection requires the sole code owner
    `humoge7502`).
 4. **Provide production configuration/secrets** not present in the repository: `QTRUST_PG_URL` app

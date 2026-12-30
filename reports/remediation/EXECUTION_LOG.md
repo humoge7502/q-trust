@@ -1,8 +1,8 @@
 # Remediation Execution Log
 
-**Current refresh:** 2026-12-30 15:33 UTC (live GitHub query; current status and inventory are in [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md))
+**Current refresh:** 2026-12-30 18:41 UTC (live GitHub query; current status and inventory are in [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md))
 **Historical detailed round snapshot:** 2026-12-27 17:50 UTC (earlier rounds below retain their original dates and counts)
-**Goal status:** IN PROGRESS - #389/#418/#416 are merged; owner review/merge of remaining open PRs is pending.
+**Goal status:** IN PROGRESS - #389/#418/#416/#422 are merged; owner review/merge of remaining open PRs is pending.
 
 ## Baseline and preserved state
 
@@ -245,3 +245,19 @@
   PR reports a failed check context and 21 of 26 have pending contexts after the bulk updates.
 - Merged state is unchanged: `#389` as `387c63f7`, `#418` as `21eaec96`, and `#416` as
   `391dbc7d`; `#369`/`#385`/`#392`/`#398`/`#415` remain closed-superseded.
+
+## Current refresh — 2026-12-30 18:41 UTC (main `8590bba3`)
+
+- Live inventory at 18:41 UTC: **25 open issues** (parent #227 + 24 QT findings), **27 open
+  PRs** (24 issue PRs + docs `#412`/`#420` + Dependabot `#421`), **169 merged PRs**, and
+  **52 closed issues** repository-wide. The dispositions remain **42 `CI_VERIFIED` / 24
+  `PR_OPEN` / 1 `INVESTIGATING` / 0 `NOT_STARTED`** because `#422` closed no finding.
+- **#422 merged** as `8590bba3e484d6a048a4f6603b6cf0a31018a2f0` at 2026-12-30T17:41:31Z
+  (test-only QT-58 lease-failover load-tolerance stabilization). `#389` (`387c63f7`),
+  `#418` (`21eaec96`), and `#416` (`391dbc7d`) remain merged. `#369`/`#385`/`#392`/`#398`/
+  `#415` remain closed-superseded.
+- `#421` (pyjwt Dependabot) is open, APPROVED, MERGEABLE, with pending checks. All 24 open
+  issue PRs and docs `#412`/`#420` are CHANGES_REQUESTED. No open PR reports a merge conflict
+  or failed check context; all 27 have pending checks at the snapshot.
+- The 15:33 snapshot and 15:52 confirmation remain historical; no prior reconciliation content
+  was removed.
