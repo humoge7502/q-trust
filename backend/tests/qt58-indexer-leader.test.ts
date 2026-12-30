@@ -83,11 +83,16 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
     const adminUrl = new URL(PG_TEST_URL);
     adminUrl.pathname = "/postgres";
     adminPool = new pg.Pool({ connectionString: adminUrl.toString() });
+    // Teardown drops the disposable database with FORCE. Idle clients can emit
+    // FATAL 57P01 while the pool is being closed; handle it in the fixture so
+    // Vitest does not report an all-green test run as an unhandled process error.
+    adminPool.on("error", () => undefined);
     await adminPool.query(`CREATE DATABASE "${databaseName}"`);
     const testUrl = new URL(PG_TEST_URL);
     testUrl.pathname = `/${databaseName}`;
     databaseUrl = testUrl.toString();
     databasePool = new pg.Pool({ connectionString: databaseUrl });
+    databasePool.on("error", () => undefined);
 
     // QT-58 review: schema is owner-applied; the runtime never executes DDL.
     await databasePool.query(

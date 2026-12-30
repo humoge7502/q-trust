@@ -121,11 +121,13 @@ describe.skipIf(!PG_TEST_URL)(
       const adminUrl = new URL(PG_TEST_URL);
       adminUrl.pathname = "/postgres";
       adminPool = new pg.Pool({ connectionString: adminUrl.toString() });
+      adminPool.on("error", () => undefined);
       await adminPool.query(`CREATE DATABASE "${databaseName}"`);
 
       const testUrl = new URL(PG_TEST_URL);
       testUrl.pathname = `/${databaseName}`;
       databasePool = new pg.Pool({ connectionString: testUrl.toString() });
+      databasePool.on("error", () => undefined);
 
       // Existing deployment: frozen baseline + pre-existing processed blocks.
       await databasePool.query(
@@ -236,6 +238,9 @@ describe.skipIf(!PG_TEST_URL)(
       runtimeUrl.password = rolePassword;
       restrictedUrl = runtimeUrl.toString();
       runtimePool = new pg.Pool({ connectionString: restrictedUrl });
+      // DROP DATABASE ... WITH (FORCE) during teardown can otherwise surface
+      // an unhandled idle-client 57P01 from this fixture pool.
+      runtimePool.on("error", () => undefined);
       const currentUser = await runtimePool.query("SELECT current_user AS role");
       expect(currentUser.rows[0]?.role).toBe(roleName);
 
