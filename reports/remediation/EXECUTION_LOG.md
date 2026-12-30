@@ -130,10 +130,12 @@
     concurrent branch commits. Verified: 4 webhook suites 23 passed / 5 skipped; disposable-PG
     qt56-webhook-outbox-pg 6 passed; typecheck passed; CI at `2f731b1` 42 success / 0 fail.
   - **#392 (QT-57)** commit `72abcb0`: moved `created_block_number` DDL into append-only migration
-    016, reverted schema.sql change, added fail-closed indexer startup guard when columns are
-    missing, updated real-PG test to apply migration, added missing-migration regression. Verified:
+    016 (later **renumbered to 019** at `f8420da` because `#389` owns `016_evidence_org_id.sql`),
+    reverted schema.sql change, added fail-closed indexer startup guard when columns are missing,
+    updated real-PG test to apply migration, added missing-migration regression. Verified:
     indexer.test 13 passed; qt57 real-PG 1 passed; typecheck passed; migration idempotent and
-    backfills `created_block_number=block_number`. CI at `72abcb0`: 41 success / 0 fail.
+    backfills `created_block_number=block_number`. CI at `72abcb0`: 41 success / 0 fail; renumber
+    re-verified 13 + 1 real-PG passed.
   - **#385 (QT-58)** commit `04eb9a7`: moved `indexer_leader_lease` DDL into append-only migration
     017, reverted schema.sql change, added fail-closed guard, updated multi-replica PG test to apply
     migration, added missing-migration regression. Verified: indexer.test 14 passed; qt58 real-PG
