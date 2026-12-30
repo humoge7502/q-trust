@@ -1,6 +1,6 @@
 # Remediation Execution Log
 
-**Current refresh:** 2026-12-30 15:12 UTC (live GitHub query; current status and inventory are in [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md))
+**Current refresh:** 2026-12-30 15:33 UTC (live GitHub query; current status and inventory are in [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md))
 **Historical detailed round snapshot:** 2026-12-27 17:50 UTC (earlier rounds below retain their original dates and counts)
 **Goal status:** IN PROGRESS - #389/#418/#416 are merged; owner review/merge of remaining open PRs is pending.
 
@@ -230,3 +230,18 @@
   REVIEW_REQUIRED. No open issue PR is currently approved.
 - Owner next actions: review/merge the 24 open issue PRs and docs #412/#420. No action remains
   for #369/#385/#392/#398/#415, #389, #418 or #416.
+
+## Current refresh — 2026-12-30 15:33 UTC (main `387c63f7`)
+
+- Re-queried after merging concurrent Factory commit `f8516768` and after a bulk branch-head
+  update. Counts are unchanged: **25 open issues / 26 open PRs / 168 merged PRs / 52 closed
+  issues**, with a 67-row disposition of **42 `CI_VERIFIED` / 24 `PR_OPEN` / 1 `INVESTIGATING`
+  / 0 `NOT_STARTED`**.
+- The tracker's open-PR table and all 24 open-row evidence fields were regenerated from this
+  single query, so their heads, review states, mergeability and check counts agree. `#412`
+  records the pre-refresh remote head `f8516768`; this docs commit advances the branch.
+- All 24 open issue PRs remain CHANGES_REQUESTED; docs `#412` is CHANGES_REQUESTED and `#420`
+  is REVIEW_REQUIRED. Four PRs conflict with main (`#354`, `#355`, `#358`, `#378`); no open
+  PR reports a failed check context and 21 of 26 have pending contexts after the bulk updates.
+- Merged state is unchanged: `#389` as `387c63f7`, `#418` as `21eaec96`, and `#416` as
+  `391dbc7d`; `#369`/`#385`/`#392`/`#398`/`#415` remain closed-superseded.

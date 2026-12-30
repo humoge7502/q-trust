@@ -1,11 +1,11 @@
 # Q-Trust — Final Engineering Report
 
-**Current snapshot:** 2026-12-30 15:12 UTC (live GitHub query; docs-only refresh).
+**Current snapshot:** 2026-12-30 15:33 UTC (live GitHub query; docs-only refresh).
 **Historical snapshots (superseded, not current):** 14:49 UTC recorded 26 open issues / 27 open PRs and 41 `CI_VERIFIED`; 13:00 UTC recorded 30 / 32 and 37 `CI_VERIFIED`; 09:45 UTC recorded 30 / 33; 09:05 UTC recorded 30 / 32; 2026-12-29 20:37 UTC recorded 31 / 34 and 36 `CI_VERIFIED`. These are preserved in the dated tracker sync log and execution log.
 **Current inventory:** **25 open issues** (parent `#227` + 24 QT findings) and **26 open PRs** (24 issue PRs + docs PRs `#412`/`#420`); repository totals are **168 merged PRs** and **52 closed issues**. `#389` merged as `387c63f7` at 2026-12-30 15:10:31 UTC (closes `#244`); `#418` merged the combined indexer stack as `21eaec96` at 14:11:07 UTC (closes `#239`/`#241`/`#266`/`#284`); `#416` merged as `391dbc7d` at 14:38:31 UTC. `#413` (`56591a5`) and `#414` (`210dde6`) remain merged in main.
 **Repository:** https://github.com/humoge7502/q-trust
 **Main at snapshot:** `387c63f7` (`fix(backend): bound evidence payloads, quotas and verification (QT-60) (#389)`) — `391dbc7d` at the historical 14:49 refresh, `210dde6` at 13:00, `56591a5` at 09:45, `6561566` at 04:35, `0fe9665` at the historical 2026-12-29 20:37 snapshot.
-**Authoritative live tracker:** [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md) (refreshed for 2026-12-30 15:12 UTC)
+**Authoritative live tracker:** [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md) (refreshed for 2026-12-30 15:33 UTC)
 **Evidence index:** [TEST_EVIDENCE.md](TEST_EVIDENCE.md) · **Round log:** [EXECUTION_LOG.md](EXECUTION_LOG.md)
 
 > **Scope of claims.** This report distinguishes what was merged, what is locally tested, what is
@@ -111,19 +111,19 @@ path; `#320`/`#327` are superseded historical docs.
 
 ### Open pull requests (24 issue PRs + docs #412/#420)
 
-Live query at 2026-12-30 15:12 UTC:
+Live query at 2026-12-30 15:33 UTC:
 
 - `CHANGES_REQUESTED`: all 24 open issue PRs (`#321`, `#340`, `#343`, `#346`, `#354`, `#355`,
   `#358`, `#360`, `#363`, `#368`, `#370`, `#373`, `#376`, `#378`, `#379`, `#381`, `#382`,
   `#386`, `#387`, `#393`, `#395`, `#397`, `#399`, `#402`).
-- Six review-held issue PRs currently report conflicts against main: `#373`, `#376`, `#378`,
-  `#354`, `#355`, `#358`. The remaining open PRs report `MERGEABLE` at the snapshot.
-- No open PR reported a failed check context at the 15:12 UTC query. Pending contexts remain on
-  `#420` (34), `#397` (3), `#346` (2), and `#368` (22), with one each on `#382` and `#395`.
-  Check state is volatile; see the live tracker table for per-PR snapshot counts.
+- Four review-held issue PRs currently report conflicts against main: `#354`, `#355`, `#358`,
+  `#378`. The remaining open PRs report `MERGEABLE` at the snapshot.
+- No open PR reported a failed check context at the 15:33 UTC query. After the concurrent bulk
+  head updates, `#354`, `#355`, `#358`, `#378`, and `#379` have no pending contexts; the other
+  21 open PRs have pending contexts. The live tracker table records exact per-PR counts.
 - Docs-only PRs: `#412` (this report refresh, `CHANGES_REQUESTED`, `MERGEABLE`, 0 failing /
-  0 pending check contexts at query) and `#420` (documented test-count refresh,
-  `REVIEW_REQUIRED`, `MERGEABLE`, 0 failing / 34 pending at query).
+  37 pending check contexts at query) and `#420` (documented test-count refresh,
+  `REVIEW_REQUIRED`, `MERGEABLE`, 0 failing / 37 pending at query).
 - **Dependabot:** `#407`–`#410` all merged earlier (`3fa0b86`, `e46acce`, `7e01412`,
   `6561566`); no Dependabot PR remains open.
 
@@ -328,9 +328,9 @@ tracker table for current check counts.
   (gitleaks failure from `0f6d0c7` fixed by `5abd003` + `c12fb19`).
 - At that earlier snapshot, `#385`, `#373`, `#397` had queued/pending contexts after concurrent
   pushes; `#397`'s earlier 2 real-PG failures were addressed by `652bd9c`.
-- At the 15:12 UTC query, no open PR reported a failed check context. Pending contexts remain on
-  `#420` (34), `#368` (22), `#397` (3), `#346` (2), and one each on `#382` and `#395`; the
-  tracker table records exact per-PR counts.
+- At the 15:33 UTC query, no open PR reported a failed check context. Twenty-one of the 26
+  open PRs had pending contexts after concurrent head updates; the tracker table records exact
+  per-PR counts.
 
 ### Not executed / limitations
 
@@ -375,8 +375,8 @@ later moved again. Current open-PR heads are in the live tracker table; `#385` i
 
 ### Current merge blockers
 - Owner merge action is required for the 24 open issue PRs; all 24 are CHANGES_REQUESTED.
-  `#412` (CHANGES_REQUESTED) and `#420` (REVIEW_REQUIRED) are docs PRs. Six issue PRs currently
-  conflict with main (`#373`, `#376`, `#378`, `#354`, `#355`, `#358`).
+  `#412` (CHANGES_REQUESTED) and `#420` (REVIEW_REQUIRED) are docs PRs. Four issue PRs currently
+  conflict with main (`#354`, `#355`, `#358`, `#378`).
 - Owner code-owner approval remains required where review is requested or changes were requested
   (`humoge7502` is the sole code owner). This docs-only refresh performed no GitHub write action,
   merge, close, or force-push.
@@ -409,7 +409,7 @@ Only actions that genuinely require the owner:
    PR currently has approval and all 24 are CHANGES_REQUESTED. Re-review this docs reconciliation
    (`#412`) and the docs test-count refresh (`#420`). For the 24 issue PRs, prioritize
    foundational/current-main checks (#373, #321, #340, #343, #378, #387, #386, #402, #399),
-   while resolving the six current conflicts (#373, #376, #378, #354, #355, #358). No action
+   while resolving the four current conflicts (#354, #355, #358, #378). No action
    remains for closed-superseded #369/#385/#392/#398/#415; #418 and #389 are merged.
    Merge authority is the owner's per `AGENTS.md`; this docs refresh merged nothing.
 2. **Dependabot:** all four PRs (`#407–#410`) were merged by the owner; only future Dependabot
