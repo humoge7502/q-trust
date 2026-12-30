@@ -1,6 +1,6 @@
 # Remediation Test Evidence
 
-**Recorded:** 2026-12-27 12:50 UTC; updated 2026-12-29 17:36 UTC (post-merge snapshot; CI_VERIFIED evidence index extended)
+**Recorded:** 2026-12-27 12:50 UTC; updated 2026-12-30 09:45 UTC (post-merge snapshot; CI_VERIFIED evidence index extended)
 **Scope:** local and GitHub CI evidence for the round-1 fixes, the round-2 QT-67 fix, the
 review-response fixes (#332/#337/#338/#334), the QT-55 (#352) fix, the merged-fix evidence
 index and the 2026-12-29 post-merge snapshot. No production deployment or testnet transaction is claimed.
@@ -122,9 +122,26 @@ checks were all green.
 - After merging latest main (`1d5e725`), `npm test -- tests/qt56-webhook-outbox.test.ts` — **PASS** (4 tests) and typecheck **PASS**.
 - The outbox tests use a hermetic fake Postgres/deliverer; no live Postgres, Redis or external webhook receiver was contacted.
 
+## Latest open-PR verification (2026-12-30 09:45 UTC)
+
+- **QT-57 / PR #392:** `bd2e07e` + `0f50d72` made legacy unknown creation blocks fail closed;
+  concurrent `e830f32` revalidates on every start. Disposable PostgreSQL 16 run of
+  `tests/qt57-reorg-reconstruction.test.ts tests/indexer.test.ts tests/qt85-migration-runner.test.ts`
+  -> **3 files / 25 passed**. Full backend suite with a fresh evidence path -> **98 files passed /
+  1 skipped; 902 passed / 12 skipped**. ADR 0004 documents the canonical-rebuild requirement.
+- **QT-93 / PR #395:** `5952832` fixes unsafe refresh-token hydration string coercions and lowers
+  the tracked lint baseline from 298 to 296 warnings (`no-base-to-string` 28 -> 26).
+  `npm run lint` -> 296 warnings (baseline 296), 0 errors; full backend suite -> **100 files
+  passed, 920 passed / 10 skipped**; focused tests 15 passed; both typechecks and build pass.
+- **QT-98 / PR #373:** post-#377 merge at `8b80fce` passes **22/22** migration/hydration/normalized-
+  store tests on PostgreSQL 16; Compose YAML parses; conflict resolution preserves restricted
+  `qtrust_app` and `db-role` provisioning.
+- **QT-84 + QT-102 / PR #415:** merged head `7633248` passes 66 targeted indexer/readiness/health/
+  migration tests and backend typecheck locally.
+
 ## Merged-fix evidence index (CI_VERIFIED rows)
 
-The 34 `CI_VERIFIED` rows of `MASTER_REMEDIATION_TRACKER.md` are indexed here with
+The 37 `CI_VERIFIED` rows of `MASTER_REMEDIATION_TRACKER.md` are indexed here with
 their fixing PR, merge commit and the regression evidence recorded for the change.
 Entries such as "full backend 691 passed / 2 skipped" are the results recorded in the
 fixing PR / tracker at merge time; they are not re-executed by the tracker. Every
@@ -152,9 +169,11 @@ or testnet transaction is claimed.
 | #258 | [#364](https://github.com/humoge7502/q-trust/pull/364) | `2d348ca` (2026-12-28) | backend/tests/qt76-runtime-config.test.ts (4 tests: valid values, malformed numeric/provider/mainnet values, RPC URL/https validation, production buildServer boot rejection); negative check reverting server.ts fails 1/4; suite 720 passed/2 skipped; tsc 0. |
 | #259 | [#357](https://github.com/humoge7502/q-trust/pull/357) | `69309d5` (2026-12-28) | backend/tests/qt79-secure-json-parser.test.ts (7 tests: parseJsonBody unit, retention rules, small-app raw/unsafe JSON, real-server no-rawBody + unsafe JSON 400, whitespace-signed Stripe webhook activates pro); negative check base server fails 2/7; suite 713 passed/2 skipped; tsc 0. |
 | #260 | [#350](https://github.com/humoge7502/q-trust/pull/350) | `c132bd6` (2026-12-28) | backend/tests/qt78-graceful-shutdown.test.ts (4: order, re-entrancy, cleanup failure, timeout); negative check base fails all 4; suite 691 passed/2 skipped; tsc 0. |
+| #261 | [#349](https://github.com/humoge7502/q-trust/pull/349) | `647db12` (2026-12-28) | backend/tests/qt77-liveness-readiness.test.ts; liveness/readiness split and container probe wiring. |
 | #263 | [#374](https://github.com/humoge7502/q-trust/pull/374) | `17e8e77` (2026-12-28) | PR #374 evidence: qt81-compute-route-policy 22 tests; backend 83 files / 784 passed / 2 skipped; frontend 48 files / 380 passed; typecheck/lint/build/audit passed. |
 | #264 | [#353](https://github.com/humoge7502/q-trust/pull/353) | `954a671` (2026-12-28) | backend/tests/qt82-subprocess-env.test.ts (2) + qt82-subprocess-safety.test.ts (5, including daemon/one-shot timeout and oversized output) + tests/gpu.test.ts (21): 28 passed; full backend 67 files, 694 passed, 2 skipped; tsc 0. |
 | #267 | [#338](https://github.com/humoge7502/q-trust/pull/338) | `2cd74c7` (2026-12-28) | tests/qt87-login-enumeration-throttle.test.ts (7 tests), including deterministic slot-bound and 12-request concurrent burst regressions for known/unknown accounts; full suite 692 passed / 2 skipped; tsc passed. |
+| #269 | [#377](https://github.com/humoge7502/q-trust/pull/377) | `aae0c28` (2026-12-30) | backend/tests/qt85-migration-runner.test.ts (10 tests; real PostgreSQL coverage), `backend/scripts/copy-db-assets.mjs`, and the versioned migration runner. |
 | #270 | [#337](https://github.com/humoge7502/q-trust/pull/337) | `26dbc43` (2026-12-27) | tests/qt88-asset-update-validation.test.ts (6 tests): valid fields, unknown fields, out-of-range/types, null keySize, create rejects and persisted state unchanged; full suite 691 passed / 2 skipped; tsc passed. |
 | #272 | [#375](https://github.com/humoge7502/q-trust/pull/375) | `c3a63db` (2026-12-28) | backend/tests/vc.test.ts (20 tests, 5 new: context/proof format, protected id, legacy policy, proof metadata/context rejection, depth cap) passed; full backend suite 81 files, 762 passed, 2 skipped; tsc 0; SDK pytest collection unavailable on host due missing optional web3 package, but py_compile and isolated VCIssuer check passed. |
 | #275 | [#332](https://github.com/humoge7502/q-trust/pull/332) | `e6c662f` (2026-12-27) | backend/tests/multi-engine-scan-isolation.test.ts (6 tests): temp output isolation, default cwd refusal, explicit in-tree refusal, external output success, symlinked target refusal; full suite 691 passed / 2 skipped; tsc passed. |
@@ -162,6 +181,7 @@ or testnet transaction is claimed.
 | #277 | [#342](https://github.com/humoge7502/q-trust/pull/342) | `1d5e725` (2026-12-27) | Docker base/runtime builds succeeded; smoke: non-root qtrust, wget absent, curl present, inspector imports, /health 200; /ready 503 deps not_configured. |
 | #279 | [#330](https://github.com/humoge7502/q-trust/pull/330) | `109aaf0` (2026-12-27) | backend/tests/production-enterprise.test.ts |
 | #280 | [#334](https://github.com/humoge7502/q-trust/pull/334) | `167f533` (2026-12-28) | tests/operator-session-bounds.test.ts, qt04-rate-limit.test.ts, qt97-session-rate-limit-lookup.test.ts (21 tests across 3 files): mapping, no-lookup malformed keys, budget, cache/expiry, storage failure with minted token, eviction; full suite 692 passed / 2 skipped; tsc passed. |
+| #282 | [#371](https://github.com/humoge7502/q-trust/pull/371) | `22c4a0b` (2026-12-28) | backend/tests/qt103-webhook-redis-durability.test.ts; subscription durability across Redis outage. |
 | #285 | [#365](https://github.com/humoge7502/q-trust/pull/365) | `3317864` (2026-12-28) | backend/tests/qt101-billing-entitlements.test.ts (7 tests: monthly/annual/expired/canceled, past_due grace, future/invalid/inactive periods, free plan, quota/summary, Stripe renewal, provider status transitions); billing-provider tests 8; full backend 74 files, 724 passed, 2 skipped; tsc 0. |
 | #286 | [#344](https://github.com/humoge7502/q-trust/pull/344) | `efb31c9` (2026-12-29) | backend/tests/qt107-certification-evidence-coverage.test.ts covers truncated/complete/altered coverage plus invalid counts across every stream; stacked QT-107 fix merged through #344; PR #344 review=APPROVED; CI at `db6482a`: 43 pass / 4 skip / 0 fail / 0 pending. |
 | #287 | [#366](https://github.com/humoge7502/q-trust/pull/366) | `862acea` (2026-12-28) | backend/tests/qt106-certification-anchor-lifecycle.test.ts (3 mocked-getBlock tests: verified/ACTIVE, mismatch, unavailable); negative check base returns ACTIVE fails 2/3; backend+frontend tsc 0; local full suite load timeouts noted, affected tests pass individually (maxWorkers run 726 passed/8 skipped 74/75 before a hook timeout); CI authoritative. |

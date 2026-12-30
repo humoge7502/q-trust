@@ -162,3 +162,14 @@
 - Post-snapshot merge: Dependabot PR #407 merged as `3fa0b86` (20:4x UTC); #408–#410 remain open. The final report records this post-snapshot note; no technical content changed.
 - Post-snapshot merges (2026-12-30 04:35 UTC): Dependabot PRs #408 (`6561566`), #409 (`e46acce`), #410 (`7e01412`) merged (with #407 `3fa0b86`); 162 merged PRs, 31 open PRs (30 remediation + docs report PR #412), 31 open issues. Also renumbered the QT-57 migration to 019 at `f8420da` to avoid #389's 016.
 - 2026-12-30 09:05 UTC refresh: #377 (QT-85 migration runner, fixes #269) merged as `aae0c28`; #413 test-isolation merged as `56591a5`; 164 merged PRs, 47 closed issues, 30 open issues (parent #227 + 29 findings), 32 open PRs (29 issue PRs + #415 integration PR + #412 docs PR + #414 Dependabot); disposition 37 CI_VERIFIED / 29 PR_OPEN / 1 INVESTIGATING. #392 pre-upgrade reorg fail-closed fix landed as `bd2e07e` (+docs `0f50d72`); #373 post-#377 verification 22/22 real-PG tests; #376 parent sync `8bab42f`; #415 retitled to pass Conventional PR Title.
+
+## Continuation round — 2026-12-30 09:45 UTC (main `56591a5`)
+
+- Live inventory: **30 open issues / 33 open PRs** (29 issue PRs + integration #415 + docs
+  report #412 + Dependabot #414 + frontend dependency #416).
+- #413 merged into main. #392 adds fail-closed handling for pre-upgrade rows with unknown
+  `created_block_number` (`bd2e07e`, ADR `0f50d72`; concurrent `e830f32` revalidates on every
+  start). #395 fixes the type-aware lint warning regression and ratchets the baseline to 296
+  warnings (`5952832`). #373's post-#377 tree passed 22 real-PG tests. #415 combined
+  QT-84/QT-102 indexer tests passed 66 targeted tests.
+- No PR was merged, closed, force-pushed, or deleted by this round.
