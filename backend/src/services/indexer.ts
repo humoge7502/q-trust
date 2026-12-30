@@ -761,6 +761,10 @@ export async function startIndexer(): Promise<void> {
     }
     // Initial catch-up is awaited (parity with the old backfill-before-listen
     // boot), then the poll loop continues in the background.
+    // Every fresh start must validate the chain immediately: a quick retry
+    // after a fail-closed legacy-row reorg must not let the periodic check
+    // interval skip the guard and resume polling over unknown creation blocks.
+    lastReorgCheckAt = 0;
     await runPollIteration(gen);
     if (!started || gen !== indexerGeneration) return;
     console.log("Indexer started (chain-ordered poll loop, leader-elected)");

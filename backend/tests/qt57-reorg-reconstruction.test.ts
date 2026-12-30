@@ -54,7 +54,7 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       QTRUST_INDEXER_FROM_BLOCK: "100",
       QTRUST_INDEXER_POLL_MS: "50",
       QTRUST_INDEXER_REORG_DEPTH: "12",
-      QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS: "20",
+      QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS: "1000",
       QTRUST_ASSET_REGISTRY_ADDRESS: "0x1111111111111111111111111111111111111111",
       QTRUST_VENDOR_REGISTRY_ADDRESS: "0x2222222222222222222222222222222222222222",
       QTRUST_MIGRATION_REGISTRY_ADDRESS: "0x3333333333333333333333333333333333333333",
@@ -96,6 +96,29 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       if (value) return value;
       if (Date.now() - start > timeoutMs) throw new Error("timed out waiting for indexer state");
       await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+
+  /** Wait until the failed indexer start has actually released the leader lock. */
+  async function waitForLeaderLockRelease(timeoutMs = 5000): Promise<void> {
+    const start = Date.now();
+    for (;;) {
+      const client = await db.connect();
+      try {
+        const res = await client.query(
+          "SELECT pg_try_advisory_lock(7326010::bigint) AS locked",
+        );
+        if (res.rows[0]?.locked === true) {
+          await client.query("SELECT pg_advisory_unlock(7326010::bigint)");
+          return;
+        }
+      } finally {
+        client.release();
+      }
+      if (Date.now() - start > timeoutMs) {
+        throw new Error("indexer leader lock was not released");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
   }
 
@@ -187,9 +210,19 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       block_number: "100",
       created_block_number: "100",
     });
+
+    // Let the in-flight poll finish its cursor fan-out before teardown: a
+    // still-running loop can otherwise write the remaining indexer_state keys
+    // after the next test's TRUNCATE and make its cursor assertions flaky.
+    await waitFor(async () => {
+      const res = await db.query(
+        "SELECT COUNT(*)::int AS n FROM indexer_state WHERE block = 201",
+      );
+      return res.rows[0].n === 8 ? true : null;
+    });
   });
 
-  it("leaves pre-migration rows unknown and disables reorg recovery when a legacy row is touched", async () => {
+  it("leaves pre-migration rows unknown, fails closed on reorg, and stays disabled across an immediate retry", async () => {
     await db.query(
       "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state",
     );
@@ -197,12 +230,19 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       await db.query(`ALTER TABLE ${table} DROP COLUMN IF EXISTS created_block_number`);
     }
 
-    // Simulate a pre-upgrade row whose registration was at block 100 and whose
-    // latest update is at block 200. The migration cannot know the original 100.
+    // Build the pre-upgrade read model literally: the old indexer registered
+    // the asset at block 100, then applied its update at block 200, so the
+    // row's block_number (last update) no longer reveals the creation block.
     await db.query(
       `INSERT INTO assets (asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index)
-       VALUES ('0xlegacyasset', $1, '0xlegacy-update-hash', 'ipfs://legacy-update', 1700000200, 1700000200, TRUE, '0xtx200-1', 200, 1)`,
+       VALUES ('0xlegacyasset', $1, '0xlegacy-registration-hash', 'ipfs://legacy-registration', 1700000100, 1700000100, TRUE, '0xtx100-1', 100, 1)`,
       [ORG_ADDRESS],
+    );
+    await db.query(
+      `UPDATE assets SET cbom_hash = '0xlegacy-update-hash', metadata_uri = 'ipfs://legacy-update',
+         timestamp = 1700000200, last_updated = 1700000200, tx_hash = '0xtx200-1',
+         block_number = 200, log_index = 1
+       WHERE asset_id = '0xlegacyasset'`,
     );
     await db.query(
       "INSERT INTO processed_blocks (block_number, block_hash) VALUES (200, '0xlegacyhash')",
@@ -225,7 +265,6 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
     hoisted.head = 200n;
     hoisted.blockHashes.set("200", "0xcanonical200");
     hoisted.logsByEvent = {};
-    await new Promise((resolve) => setTimeout(resolve, 30));
     await indexer.startIndexer();
 
     expect(indexer.getIndexerStatus().running).toBe(false);
@@ -241,5 +280,30 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       "SELECT COUNT(*)::int AS n FROM processed_blocks WHERE block_number >= 200",
     );
     expect(processed.rows[0].n).toBe(1);
+
+    // Retry immediately, well inside the reorg-check interval. The failed
+    // start must have released the leader lock so this attempt really reaches
+    // reorg validation; the explicit start must re-check before any polling.
+    await waitForLeaderLockRelease();
+    await indexer.startIndexer();
+
+    expect(indexer.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+    const stillUntouched = await db.query(
+      "SELECT block_number, metadata_uri, created_block_number FROM assets WHERE asset_id = '0xlegacyasset'",
+    );
+    expect(stillUntouched.rows[0]).toMatchObject({
+      block_number: "200",
+      metadata_uri: "ipfs://legacy-update",
+      created_block_number: null,
+    });
+    const stillProcessed = await db.query(
+      "SELECT block_number, block_hash FROM processed_blocks WHERE block_number = 200",
+    );
+    expect(stillProcessed.rows[0]).toMatchObject({
+      block_number: "200",
+      block_hash: "0xlegacyhash",
+    });
+    const cursors = await db.query("SELECT COUNT(*)::int AS n FROM indexer_state");
+    expect(cursors.rows[0].n).toBe(0);
   });
 });
