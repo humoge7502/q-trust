@@ -41,7 +41,7 @@
 `CI_VERIFIED` here means the fixing PR is merged into `main` and its regression evidence is recorded
 in [TEST_EVIDENCE.md](TEST_EVIDENCE.md); it does **not** mean production-deployed.
 
-Merges that landed after the 17:36 UTC tracker snapshot (all reflected in the counts above):
+Merges that landed after the 17:36 UTC tracker snapshot (all reflected in the 04:35 UTC counts above; the 20:37 snapshot counts are noted separately in the inventory row):
 `#349` (QT-77 `#261`), `#371` (QT-103 `#282`), `#333` (canonical tracker docs), `#394`
 (engineering quality-gate guidance), `#405` (Dependabot coverage), `#406` (Windows Git Bash test
 parity), `#407`–`#410` (Dependabot bumps, `3fa0b86`/`e46acce`/`7e01412`/`6561566`), plus
@@ -125,7 +125,7 @@ with owner authority. No PR was closed or force-pushed by this continuation sess
 
 | Category | PRs | Blocking dependency |
 |---|---|---|
-| Migration-owned schemas / persistence foundation | `#377` (runner), `#373`, `#321`, `#343`, `#346`, `#360`, `#363`, `#382`, `#395`, `#397`, `#398`, `#402` | `#377` must land first; then stacked PRs retarget to `main` and rerun real-PG restricted-role tests |
+| Migration-owned schemas / persistence foundation | `#377` (runner), `#373`, `#321`, `#343`, `#346`, `#360`, `#363`, `#382`, `#389`, `#395`, `#397`, `#398`, `#402` | `#377` must land first; then stacked PRs retarget to `main` and rerun real-PG restricted-role tests. Migration numbers are unique across open branches: 016 is owned by `#389` (`016_evidence_org_id.sql`); `#392` was renumbered from 016 to 019 in `f8420da` to remove the duplicate-`016` collision. |
 | Indexer integration | `#369` (foundation), `#385`, `#392`, `#398`, `#379` | `#369` → `#385`/`#392`/`#398` sequencing; reconcile cursor readiness, leases, reorg reconstruction, dead letters on the combined branch |
 | Webhooks | `#354` (outbox), `#393` (hardening), `#371` (merged) | `#371` landed; `#393` must preserve `#354` lease and `#371` version-fenced mutation semantics |
 | Billing | `#376` (checkout), `#382` (inbox), `#399` (Stripe lifecycle) | `#382` → `#376` → `#399` stacking after migration rollout |
@@ -193,6 +193,9 @@ this continuation session:
   008 (security events), 009 (indexer readiness), 010 (scanner proxy), 011 (billing inbox),
   012 (tenant key lifecycle), 013 (checkout), 014 (session family), 015 (outbox leases),
   016 (evidence org_id, `#389`), 017 (leader lease), 018 (indexer resilience), 019 (reorg created-block, `#392`).
+  Open-branch migration numbers are unique; an earlier review of this report flagged that `#389`
+  and `#392` both claimed `016`, and the collision was resolved by renumbering `#392` to `019`
+  (`f8420da`) before either merges.
 - New in this continuation: `019_indexer_reorg_reconstruction.sql` (`#392`, renumbered from 016 in
   `f8420da` after `#389` claimed `016_evidence_org_id.sql` on `#377`) and
   `017_indexer_leader_lease.sql` (`#385`), both append-only, idempotent, applied only by the runner;
