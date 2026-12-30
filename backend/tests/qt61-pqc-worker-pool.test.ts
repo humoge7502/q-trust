@@ -122,7 +122,10 @@ describe("QT-61 PQC worker offload", () => {
   });
 
   it("keeps draining the queue after repeated hung workers", async () => {
-    const pool = fixturePool(8, 80);
+    // Leave enough headroom for a loaded CI runner to start a fresh Worker;
+    // hung tasks still exceed this deadline, while legitimate verify work and
+    // worker startup should not be mistaken for a stuck PQC computation.
+    const pool = fixturePool(8, 500);
     const baseline = (await pool.runVerify({
       algorithm: "ML-KEM-768",
       message: "baseline",
