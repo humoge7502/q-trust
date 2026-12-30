@@ -98,17 +98,60 @@ runner works without the source tree. Serverless deployments must run the migrat
 deploy step before starting the new API revision.
 
 The `migrate` container receives only `QTRUST_MIGRATION_DB_URL`; it does not inherit the API
-runtime's `.env` file. The API container explicitly clears both `POSTGRES_PASSWORD` and
-`QTRUST_MIGRATION_DB_URL`, but with default Compose values both the `api` and `migrate` URLs are
-still derived from `POSTGRES_USER`/`POSTGRES_PASSWORD`, so the API receives the bootstrap
-credential in `QTRUST_PG_URL`. Clearing the two variables does not remove a credential already
-embedded in `QTRUST_PG_URL`. Setting `QTRUST_PG_URL` in `.env` alone has no effect on Compose
-because the `environment:` block overrides `env_file`; use `QTRUST_COMPOSE_PG_URL` (read by the
-base file and the auto-loaded override) to point the API at a separately provisioned database, and
-keep `QTRUST_MIGRATION_DB_URL` for the owner connection. Default Compose values therefore do
-**not** separate credentials: full runtime/migration role separation (a distinct least-privilege
-application role) is delivered by the QT-98 `db-role` provisioning rollout stacked on this migration
-runner. Never give the runtime container the bootstrap-admin credential in production.
+runtime's `.env` file. The API container explicitly clears `POSTGRES_PASSWORD`,
+`POSTGRES_APP_PASSWORD` and `QTRUST_MIGRATION_DB_URL`, and with QT-98's `db-role` service its
+default `QTRUST_PG_URL` is derived from the distinct least-privilege `POSTGRES_APP_USER` /
+`POSTGRES_APP_PASSWORD` role (never the bootstrap-admin credential). Setting `QTRUST_PG_URL` in
+`.env` alone has no effect on Compose because the `environment:` block overrides `env_file`; use
+`QTRUST_COMPOSE_PG_URL` (read by the base file and the auto-loaded override) to point the API at a
+separately provisioned database, and keep `QTRUST_MIGRATION_DB_URL` for the owner connection.
+`db-role` runs after `migrate` on every startup (including existing volumes) and grants only DML to
+the runtime role; never give the runtime container the bootstrap-admin credential in production.
+
+```bash
+# Development/source checkout from the repository root. The CLI reads
+# QTRUST_MIGRATION_DB_URL (or QTRUST_PG_URL) from the process environment and does
+# not load backend/.env, so export it first. Compose publishes Postgres on host port 5433.
+export QTRUST_MIGRATION_DB_URL='postgres://qtrust:<owner-password>@localhost:5433/qtrust'
+npm --prefix backend run migrate
+
+# Built production artifact from the repository root
+npm --prefix backend run migrate:prod
+node backend/dist/db/migrate.js
+
+# Inside the built runtime image (WORKDIR /app)
+npm run migrate:prod
+node dist/db/migrate.js
+```
+
+`backend` `npm run build` copies `schema.sql` and `migrations/` into `dist/db/`, so the compiled
+runner works without the source tree. Serverless deployments must run the migration command as a
+deploy step before starting the new API revision.
+
+### Versioned Migration Runner (QT-85)
+
+The migration runner uses immutable numbered files (`migrations/000_baseline.sql` plus the
+numbered migrations); `schema.sql` is no longer checksum-locked. Compose runs a one-shot `migrate`
+container with the owner connection before the API starts, so the API runtime never receives the
+administrative credential. Each file is applied under a PostgreSQL advisory lock, recorded in
+`schema_migrations` with its SHA-256 checksum, and rolled back atomically on failure; a changed
+previously-applied file fails with a checksum mismatch. Existing pre-versioned databases (for
+example old Compose volumes initialized by `schema.sql` + `001`–`004`) are compared object-for-object
+against the immutable baseline and historical migrations built in a rolled-back scratch schema. Only
+a complete match is adopted, with all five historical version/checksum rows inserted in one
+transaction. A partial schema, missing table/column/index/constraint/RLS policy, or interrupted
+adoption is refused or rolled back and can be re-run cleanly after repair or restore.
+
+The `migrate` container receives only `QTRUST_MIGRATION_DB_URL`; it does not inherit the API
+runtime's `.env` file. The API container explicitly clears `POSTGRES_PASSWORD`,
+`POSTGRES_APP_PASSWORD` and `QTRUST_MIGRATION_DB_URL`, and with QT-98's `db-role` service its
+default `QTRUST_PG_URL` is derived from the distinct least-privilege `POSTGRES_APP_USER` /
+`POSTGRES_APP_PASSWORD` role (never the bootstrap-admin credential). Setting `QTRUST_PG_URL` in
+`.env` alone has no effect on Compose because the `environment:` block overrides `env_file`; use
+`QTRUST_COMPOSE_PG_URL` (read by the base file and the auto-loaded override) to point the API at a
+separately provisioned database, and keep `QTRUST_MIGRATION_DB_URL` for the owner connection.
+`db-role` runs after `migrate` on every startup (including existing volumes) and grants only DML to
+the runtime role; never give the runtime container the bootstrap-admin credential in production.
 
 ```bash
 # Development/source checkout from the repository root. The CLI reads
