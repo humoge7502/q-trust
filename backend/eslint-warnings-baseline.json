@@ -1,8 +1,8 @@
 {
-  "total": 298,
-  "updatedAt": "2026-12-29T16:26:36.287Z",
+  "total": 296,
+  "updatedAt": "2026-12-30T08:51:02.583Z",
   "byRule": {
-    "@typescript-eslint/no-base-to-string": 28,
+    "@typescript-eslint/no-base-to-string": 26,
     "@typescript-eslint/no-explicit-any": 11,
     "@typescript-eslint/no-floating-promises": 2,
     "@typescript-eslint/no-misused-promises": 2,
