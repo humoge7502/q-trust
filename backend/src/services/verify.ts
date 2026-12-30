@@ -165,7 +165,15 @@ export async function getAsset(assetId: string): Promise<AssetInfo | null> {
   // Indexed path (fast, avoids an RPC round-trip).
   if (pool && (await isIndexerReadable(INDEXER_STREAM_KEYS.assets))) {
     try {
-      const res = await pool.query(
+      const res = await pool.query<{
+        asset_id: string;
+        org_did: string;
+        cbom_hash: string;
+        metadata_uri: string;
+        timestamp: string | number;
+        last_updated: string | number;
+        active: boolean;
+      }>(
         `SELECT asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active
          FROM assets WHERE asset_id=$1`,
         [assetId.toLowerCase()],
