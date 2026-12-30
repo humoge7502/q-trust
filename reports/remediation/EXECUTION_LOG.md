@@ -1,7 +1,8 @@
 # Remediation Execution Log
 
-**Last detailed round snapshot:** 2026-12-27 17:50 UTC (historical round log; current status is in [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md))
-**Goal status:** ACTIVE - work continues in subsequent rounds.
+**Current refresh:** 2026-12-30 15:12 UTC (live GitHub query; current status and inventory are in [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md))
+**Historical detailed round snapshot:** 2026-12-27 17:50 UTC (earlier rounds below retain their original dates and counts)
+**Goal status:** IN PROGRESS - #389/#418/#416 are merged; owner review/merge of remaining open PRs is pending.
 
 ## Baseline and preserved state
 
@@ -10,7 +11,7 @@
 - Existing uncommitted work in the baseline worktree was preserved untouched
   (`backend/tests/qt227-regressions.test.ts`, inspector CycloneDX/passport files and tests,
   deleted dependabot draft, untracked audit files).
-- Live backlog at this snapshot: **67 open issues**, **20 open pull requests**.
+- Historical baseline live backlog (2026-12-27): **67 open issues**, **20 open pull requests**.
 - No PR was merged by this agent. Merge authority remains with the owner.
 
 ## Round 1 completed work
@@ -152,8 +153,8 @@
     same PR branch; local work discarded to avoid duplication.
   - **#406** re-ran the infrastructure-cancelled `Verify .pt Checkpoint Manifest` workflow run
     (52542799127); failure was a fetch cancellation, not a code failure.
-- Sibling agents concurrently pushed follow-up commits to #354/#373/#385/#397/#398 etc.; current PR
-  heads are newer than the commits above. No duplicate PRs were opened.
+- Sibling agents concurrently pushed follow-up commits to #354/#373/#385/#397/#398 etc.; the PR
+  heads at that snapshot were newer than the commits above. No duplicate PRs were opened.
 - Deliverables: added `reports/remediation/FINAL_ENGINEERING_REPORT.md` (this docs branch). Tracker
   remains the authoritative dated snapshot; this round's live counts are recorded in the report and
   above.
@@ -176,7 +177,56 @@
 
 ## Continuation round — 2026-12-30 13:00 UTC (main `210dde6`)
 
-- Backend minimatch #414 merged as `210dde6`; frontend dependency #416 remains open.
+- Backend minimatch #414 merged as `210dde6`; frontend dependency #416 was still open at that
+  snapshot (later merged as `391dbc7d`).
 - PR #412's tracker table, parent-audit evidence count, and 37-row merged-fix evidence index
   were refreshed and pushed through `351863b`.
 - No PR was merged, closed, force-pushed, or deleted by this round.
+
+## Current refresh — 2026-12-30 14:49 UTC (main `391dbc7d`)
+
+- Live inventory at 14:49 UTC: **26 open issues** (parent #227 + 25 QT findings), **27 open PRs**
+  (25 issue PRs + docs PRs #412 and #420), **167 merged PRs**, and **51 closed issues**
+  repository-wide.
+- **#418 merged** as `21eaec96f8791c6b125093551665f3763ace9fe1` at 2026-12-30T14:11:07Z
+  (final head `48f6dfd6529a6580f8c640d35c5d021ca1cfc784`), closing #239/#241/#266/#284.
+  Its final-head verification records typecheck clean; lint 0 errors / 11 pre-existing warnings;
+  focused real-PostgreSQL 10 files / 85 tests passed; full backend with ephemeral PostgreSQL 16
+  103 files / 967 tests passed (0 failed/skipped); CI green (48/48 checks).
+- **#369, #385, #392, #398 and #415 are closed-superseded** by merged #418; they were closed
+  14:13–14:14 UTC. #417 remains the closed merge-heavy predecessor; no integration PR is open.
+- **#416 merged** as `391dbc7dde4892ab8553b21866cb6391217fbda5` at 14:38:31Z; #413 (`56591a5`)
+  and #414 (`210dde6`) remain merged in main.
+- The 67-row disposition is **41 `CI_VERIFIED` / 25 `PR_OPEN` / 1 `INVESTIGATING` /
+  0 `NOT_STARTED`**. Rows #239/#241/#266/#284 now cite #418 merge evidence; open-PR heads,
+  checks and review states were refreshed; supplemental #405 is now CI_VERIFIED.
+- Current review state: #389 is the sole APPROVED open issue PR at `5fa8fc55`, MERGEABLE,
+  with required CI pending at the query. The other 24 issue PRs are CHANGES_REQUESTED. Docs PR
+  #412 is CHANGES_REQUESTED; docs PR #420 is REVIEW_REQUIRED. Both are MERGEABLE with 0 failed
+  and 0 pending check contexts at query.
+- This docs-only refresh changed the remediation report, tracker, evidence index and log; it did
+  not run application tests, merge/close PRs, or perform GitHub comment/body actions.
+- Owner next actions: review/merge the 25 open issue PRs (start with #389 once required checks
+  pass), review docs #412/#420, then unblock the remaining review-held PRs. No action remains for
+  closed-superseded #369/#385/#392/#398/#415.
+
+## Current refresh — 2026-12-30 15:12 UTC (main `387c63f7`)
+
+- Live inventory at 15:12 UTC: **25 open issues** (parent #227 + 24 QT findings), **26 open PRs**
+  (24 issue PRs + docs PRs #412 and #420), **168 merged PRs**, and **52 closed issues**
+  repository-wide.
+- **#389 merged** as `387c63f7885a434707845eb9889dc4abde962972` at 2026-12-30T15:10:31Z
+  (final head `5fa8fc55`), closing #244. Its recorded verification is 4 focused evidence files /
+  23 passed / 1 skipped, real-PostgreSQL migration/restricted-role 3/3, typecheck clean, and
+  final-head CI 42 success / 3 skip / 0 fail / 1 neutral / 0 pending. Migration 016 is now in
+  main via #389.
+- `#418` (`21eaec96`, final head `48f6dfd`) remains merged with its 10-file / 85-test focused
+  real-PG and 103-file / 967-test full-backend validation. `#416` (`391dbc7d`) and `#413`/
+  `#414` remain merged. `#369`, `#385`, `#392`, `#398` and `#415` remain closed-superseded.
+- The 67-row disposition is now **42 `CI_VERIFIED` / 24 `PR_OPEN` / 1 `INVESTIGATING` /
+  0 `NOT_STARTED`**. Row #244 cites #389 merge evidence; the open issue PR row headings and
+  inventory were refreshed.
+- All 24 open issue PRs are CHANGES_REQUESTED; docs #412 is CHANGES_REQUESTED and #420 is
+  REVIEW_REQUIRED. No open issue PR is currently approved.
+- Owner next actions: review/merge the 24 open issue PRs and docs #412/#420. No action remains
+  for #369/#385/#392/#398/#415, #389, #418 or #416.
