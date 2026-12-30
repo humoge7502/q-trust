@@ -229,7 +229,7 @@ services:
       - qtrust-net
 
   alertmanager:
-    image: prom/alertmanager:v0.27.0
+    image: prom/alertmanager:v0.35.1
     container_name: qtrust-alertmanager
     restart: unless-stopped
     ports:
