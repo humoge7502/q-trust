@@ -23,9 +23,6 @@ vi.mock("../src/config.js", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    publicClient: {
-      readContract: hoisted.readContract,
-    },
     CONTRACTS: {
       ...(actual.CONTRACTS as Record<string, unknown>),
       assetRegistry: `0x${"11".repeat(20)}`,
@@ -37,7 +34,10 @@ vi.mock("../src/config.js", async (importOriginal) => {
 });
 
 vi.mock("../src/services/rpc-pool.js", () => ({
-  getPublicClient: () => ({ getBlockNumber: hoisted.getBlockNumber }),
+  getPublicClient: () => ({
+    getBlockNumber: hoisted.getBlockNumber,
+    readContract: hoisted.readContract,
+  }),
 }));
 
 const ORG: Address = `0x${"aa".repeat(20)}`;
