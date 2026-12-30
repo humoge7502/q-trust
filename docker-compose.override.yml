@@ -15,3 +15,6 @@ services:
       # local container loops back into this same API. The hosted function is
       # the only place that should set QTRUST_SCANNER_PROXY_URL.
       - QTRUST_SCANNER_PROXY_URL=
+  migrate:
+    environment:
+      - QTRUST_MIGRATION_DB_URL=${QTRUST_MIGRATION_DB_URL:-${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}}
