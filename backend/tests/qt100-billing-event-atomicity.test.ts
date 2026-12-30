@@ -615,7 +615,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
   afterEach(async () => {
     await pool?.end();
     if (databaseName) {
-      await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+      await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
       databaseName = "";
     }
   });
@@ -1058,7 +1058,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
       expect(snapshot.rows[0]?.plan).toBe("free");
     } finally {
       await childPool.end();
-      await adminPool.query(`DROP DATABASE IF EXISTS "${missingDatabase}" WITH (FORCE)`);
+      await adminPool.query(`DROP DATABASE IF EXISTS "${missingDatabase}"`);
     }
   });
 });
