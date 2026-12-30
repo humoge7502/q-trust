@@ -1,8 +1,8 @@
 # Remediation Execution Log
 
-**Current refresh:** 2026-12-30 18:41 UTC (live GitHub query; current status and inventory are in [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md))
+**Current refresh:** 2026-12-30 19:16 UTC (live GitHub query; current status and inventory are in [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md))
 **Historical detailed round snapshot:** 2026-12-27 17:50 UTC (earlier rounds below retain their original dates and counts)
-**Goal status:** IN PROGRESS - #389/#418/#416/#422 are merged; owner review/merge of remaining open PRs is pending.
+**Goal status:** IN PROGRESS - #389/#418/#416/#421/#422 are merged; owner review/merge of remaining open PRs is pending.
 
 ## Baseline and preserved state
 
@@ -261,3 +261,17 @@
   or failed check context; all 27 have pending checks at the snapshot.
 - The 15:33 snapshot and 15:52 confirmation remain historical; no prior reconciliation content
   was removed.
+
+## Current refresh — 2026-12-30 19:16 UTC (main `91c10897`)
+
+- Live inventory at 19:16 UTC: **25 open issues** (parent #227 + 24 QT findings), **26 open
+  PRs** (24 issue PRs + docs `#412`/`#420`), **170 merged PRs**, and **52 closed issues**
+  repository-wide.
+- **#421 merged** as `91c1089715693c541dda066423b61e27c8a61f69` at 2026-12-30T19:04:25Z
+  (dependency-only pyjwt bump in `deploy/demo-estate`; no issue closure). `#422` (`8590bba3`),
+  `#389` (`387c63f7`), `#418` (`21eaec96`), and `#416` (`391dbc7d`) remain merged. No
+  Dependabot PR remains open.
+- Dispositions remain **42 `CI_VERIFIED` / 24 `PR_OPEN` / 1 `INVESTIGATING` /
+  0 `NOT_STARTED`**. All 24 open issue PRs and docs `#412`/`#420` are CHANGES_REQUESTED; no
+  open PR reports a merge conflict and 5 of 26 have pending checks at the snapshot.
+- The 18:41 snapshot and 18:54 confirmation remain historical; no prior content was removed.

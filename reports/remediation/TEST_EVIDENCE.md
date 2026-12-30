@@ -1,14 +1,14 @@
 # Remediation Test Evidence
 
-**Recorded:** 2026-12-27 12:50 UTC; **current refresh:** 2026-12-30 18:41 UTC (live GitHub query;
+**Recorded:** 2026-12-27 12:50 UTC; **current refresh:** 2026-12-30 19:16 UTC (live GitHub query;
 merged-indexer/evidence evidence and the 42-row CI_VERIFIED index updated)
 **Scope:** local and GitHub CI evidence for the round-1 fixes, the round-2 QT-67 fix, the
 review-response fixes (#332/#337/#338/#334), the QT-55 (#352) fix, the merged-fix evidence
 index, the historical 2026-12-29 post-merge snapshot, and the 2026-12-30 merged-indexer refresh.
 No production deployment or testnet transaction is claimed.
 
-Earlier dated sections are historical. Current open/merged PR facts are at 2026-12-30 18:41 UTC:
-25 open issues, 27 open PRs, 169 merged PRs, 52 closed issues.
+Earlier dated sections are historical. Current open/merged PR facts are at 2026-12-30 19:16 UTC:
+25 open issues, 26 open PRs, 170 merged PRs, 52 closed issues.
 
 ## Environment
 
@@ -144,7 +144,7 @@ checks were all green.
 - **QT-84 + QT-102 / PR #415:** merged head `7633248` passes 66 targeted indexer/readiness/health/
   migration tests and backend typecheck locally.
 
-## Current merged-indexer and evidence refresh (2026-12-30 18:41 UTC)
+## Current merged-indexer and evidence refresh (2026-12-30 19:16 UTC)
 
 - **PR #418 merged** into main as `21eaec96f8791c6b125093551665f3763ace9fe1` at
   2026-12-30T14:11:07Z; final PR head `48f6dfd6529a6580f8c640d35c5d021ca1cfc784`.
@@ -163,12 +163,14 @@ checks were all green.
   0 pending. Migration 016 is now merged through #389.
 - **PR #422 merged** as `8590bba3e484d6a048a4f6603b6cf0a31018a2f0` at
   2026-12-30T17:41:31Z. It is a test-only QT-58 lease-failover load-tolerance stabilization;
-  it closes no issue and does not change the 67-row finding disposition. Dependabot PR `#421`
-  (pyjwt) is open, APPROVED, MERGEABLE, with pending checks.
+  it closes no issue and does not change the 67-row finding disposition.
+- **PR #421 merged** as `91c1089715693c541dda066423b61e27c8a61f69` at
+  2026-12-30T19:04:25Z. It is a dependency-only pyjwt bump for `deploy/demo-estate`; it closes
+  no issue and does not change the 67-row disposition. No Dependabot PR remains open.
 - **Other current facts:** `#416` merged as `391dbc7d` at 14:38:31Z; `#413` (`56591a5`) and
   `#414` (`210dde6`) remain merged. All 24 open issue PRs are CHANGES_REQUESTED. Docs PRs
-  `#412` and `#420` are CHANGES_REQUESTED. No open PR reports a merge conflict or a failed
-  check context; all 27 open PRs have pending checks at the snapshot.
+  `#412` and `#420` are CHANGES_REQUESTED. No open PR reports a merge conflict; 5 of 26 open
+  PRs have pending checks at the snapshot.
 - This docs-only refresh did not rerun application tests. The `#418` results above are the
   merged PR's recorded final-head verification, not a claim of a new local run or production
   deployment.
@@ -181,7 +183,7 @@ Entries such as "full backend 691 passed / 2 skipped" are the results recorded i
 fixing PR / tracker at merge time; they are not re-executed by the tracker. Every
 row states the local regression evidence or test file; where the tracker records no
 test file (for example #301/PR #302), that limitation is carried over verbatim.
-The index was refreshed on 2026-12-30 18:41 UTC to add `#244`/`#389` and retain the four
+The index was refreshed on 2026-12-30 19:16 UTC to add `#244`/`#389` and retain the four
 `#418` merged findings; earlier rows retain their recorded evidence (including the unique
 #388 → #297 evidence link). No production deployment or testnet transaction is claimed.
 
