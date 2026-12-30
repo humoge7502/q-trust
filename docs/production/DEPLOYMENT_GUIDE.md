@@ -43,6 +43,14 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
 
+When chain contracts are configured, `GET /ready` also requires at least one
+replica to hold a live indexer leader lease. Followers retry automatically and
+take over after `QTRUST_INDEXER_LEASE_TTL_MS` (default 15000 ms); tune with
+`QTRUST_INDEXER_HEARTBEAT_MS` (default 5000 ms) and
+`QTRUST_INDEXER_FOLLOWER_RETRY_MS` (default 2000 ms). Write transactions are
+fenced to the current lease epoch, so a disconnected or paused former leader
+cannot race the new leader.
+
 ## 4. Database Migrations & Backup / Restore
 
 ### Applying Migrations (Idempotent Order)
@@ -52,8 +60,26 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
 6. `backend/src/db/migrations/006_kms_key_state.sql` (Shared KMS custody: `kms_key_rings`, `kms_key_versions`)
+7. `backend/src/db/migrations/009_indexer_readiness.sql` (indexer readiness/cursor columns)
+8. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
+9. `backend/src/db/migrations/018_indexer_dead_letters.sql` (indexer event claims and poison-event dead letters)
+10. `backend/src/db/migrations/019_indexer_reorg_reconstruction.sql` (reorg `created_block_number` reconstruction)
 
-`001`–`004` are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances. `006_kms_key_state.sql` is intentionally not mounted: the QT-85 database migration runner (#377) owns applying it (fresh and existing databases alike); migration `005` is reserved for the tenant snapshot migration.
+The baseline schema and legacy files `001`–`004` remain available to
+`/docker-entrypoint-initdb.d/` for fresh instances. The versioned migration
+runner (below) owns all upgrades: Compose's one-shot `migrate` service applies
+the numbered migrations in version order with the owner/service role before
+the API starts (on existing databases as well as fresh ones). Migration 006
+(QT-64 KMS custody) and indexer migrations 009, 017, 018 and 019 are
+intentionally **not** mounted into initdb: initdb runs before the one-shot
+migrate service, so extra runtime-owned tables on a fresh volume would no
+longer match the frozen legacy baseline `schema.sql` + `001`–`004` that the
+QT-85 runner adopts. Existing databases must run the migration runner before
+starting the indexer or KMS. Migration `005` is reserved for the tenant
+snapshot migration. The indexer runtime role is DML-only and must not execute
+schema DDL; a missing or outdated schema disables indexing and falls back to
+direct RPC reads until the migration runner has applied the indexer-owned
+tables and columns.
 
 **KMS custody operations (QT-64):** PostgreSQL is required in production so KMS key state is shared across replicas. Grant the non-superuser application role `SELECT, INSERT, UPDATE` on `kms_key_rings` and `kms_key_versions` (runtime code performs no DDL). On the first boot of a brand-new deployment only, set `QTRUST_KMS_INIT_MODE=bootstrap`; after initial state exists, set it back to `existing` (or remove it). `QTRUST_KMS_INIT_MODE=existing` with a missing table/state fails closed instead of minting fresh keys, and boot refuses to bootstrap over an existing deployment. If a pre-shared-custody `kms-state.json` exists at `QTRUST_KMS_STATE_PATH` (or `QTRUST_DATA_DIR/kms-state.json`) while the PostgreSQL KMS tables are empty, one replica imports it transactionally on first boot before serving; keep that file/volume mounted for that upgrade. Back up/restore both KMS tables with the rest of the database; losing them or `QTRUST_KMS_MASTER_KEY` loses random tenant key material. Apply `006_kms_key_state.sql` via the QT-85 migration runner (or an operator applying the numbered migration before boot); it is intentionally not mounted in Postgres initdb.
 
