@@ -761,11 +761,10 @@ export class TenantStore {
       // QT-86: hash the canonical exported state (after importState normalizes
       // derived fields such as credentialVersion) so an unchanged hydrated
       // store is not mistaken for having pending local writes.
-      // This is a change-detection digest, not a password hash.
+      const normalizedJson = JSON.stringify(this.exportState());
+      // Change-detection digest of the canonical snapshot, not a password hash.
       // codeql[js/insufficient-password-hash]
-      this.lastPersistedHash = createHash("sha256")
-        .update(JSON.stringify(this.exportState()))
-        .digest("hex");
+      this.lastPersistedHash = createHash("sha256").update(normalizedJson).digest("hex");
       return true;
     }
 
@@ -775,11 +774,10 @@ export class TenantStore {
     }
     this.importState(snapshotState);
     this.persistedVersion = Number.isFinite(version) ? version : 0;
+    const snapshotJson = JSON.stringify(this.exportState());
     // Change-detection digest of the full snapshot, not a password hash.
     // codeql[js/insufficient-password-hash]
-    this.lastPersistedHash = createHash("sha256")
-      .update(JSON.stringify(this.exportState()))
-      .digest("hex");
+    this.lastPersistedHash = createHash("sha256").update(snapshotJson).digest("hex");
     return true;
   }
 
