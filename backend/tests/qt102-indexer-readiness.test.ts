@@ -110,6 +110,7 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
       QTRUST_VENDOR_REGISTRY_ADDRESS: `0x${"22".repeat(20)}`,
       QTRUST_MIGRATION_REGISTRY_ADDRESS: `0x${"33".repeat(20)}`,
       QTRUST_AUDIT_REGISTRY_ADDRESS: `0x${"44".repeat(20)}`,
+      QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
     };
     hoisted.query.mockReset();
     hoisted.readContract.mockReset();
@@ -291,6 +292,9 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
           rowCount: keys.length,
         };
       }
+      if (text.includes("AS has_gap")) {
+        return { rows: [{ has_gap: false }], rowCount: 1 };
+      }
       if (text.includes("COUNT(*)::int AS count FROM assets")) {
         return { rows: [{ count: 1 }], rowCount: 1 };
       }
@@ -338,6 +342,40 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
     const page = await getAssetsByOrg(ORG, 0, 50);
     expect(page.items.map((item) => item.asset_id)).toEqual([ASSET_A]);
     expect(hoisted.readContract).not.toHaveBeenCalled();
+  });
+
+  it("treats a confirmed cursor as fresh at safeHead + 1 instead of raw head + 1", async () => {
+    process.env.QTRUST_INDEXER_CONFIRMATION_DEPTH = "3";
+    hoisted.getBlockNumber.mockResolvedValue(105n);
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (!String(sql).includes("FROM indexer_state")) {
+        throw new Error(`unexpected query: ${sql}`);
+      }
+      const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+      return {
+        rows: keys.map((key) => ({
+          key,
+          block: "103",
+          chain_id: CHAIN_ID,
+          scan_complete: true,
+        })),
+        rowCount: keys.length,
+      };
+    });
+    const { getIndexerReadiness, isIndexerReadable, INDEXER_STREAM_KEYS } = await import(
+      "../src/services/indexer.js"
+    );
+    expect(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)).toBe(true);
+    expect(await getIndexerReadiness(INDEXER_STREAM_KEYS.assets)).toMatchObject({
+      complete: true,
+      fresh: true,
+      stale: false,
+      observedCursor: "103",
+      currentHead: "105",
+      lagBlocks: 0,
+      reason: "fresh",
+    });
   });
 
   it("treats an unavailable chain head as stale and falls back to RPC", async () => {
@@ -449,6 +487,9 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
           })),
           rowCount: keys.length,
         };
+      }
+      if (String(sql).includes("AS has_gap")) {
+        return { rows: [{ has_gap: false }], rowCount: 1 };
       }
       if (String(sql).includes("FROM attestations")) {
         throw new Error("connection terminated unexpectedly");
