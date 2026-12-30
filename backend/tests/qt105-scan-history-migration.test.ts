@@ -166,7 +166,7 @@ describe.skipIf(!DOCKER_AVAILABLE)(
       }
     }, 30_000);
 
-    it("applies migration 019 idempotently to a legacy table and preserves rows", async () => {
+    it("applies migration 020 idempotently to a legacy table and preserves rows", async () => {
       await withTestDatabase(async ({ owner }) => {
         await owner.query(LEGACY_TABLE_SQL);
         await owner.query(
@@ -297,7 +297,7 @@ describe.skipIf(!DOCKER_AVAILABLE)(
           code: "SCAN_HISTORY_SCHEMA_OUTDATED",
         });
         await expect(outdated.append(entry("after", 1))).rejects.toThrow(
-          /019_scan_history_operation_id\.sql/,
+          /020_scan_history_operation_id\.sql/,
         );
         const rows = await owner.query<{ n: number }>(
           `SELECT COUNT(*)::int AS n FROM scan_history`,

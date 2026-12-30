@@ -91,7 +91,7 @@ export class ScanHistorySchemaError extends Error {
   readonly code = "SCAN_HISTORY_SCHEMA_OUTDATED";
   constructor(readonly detail: string) {
     super(
-      `Scan history schema is missing or outdated (${detail}); apply backend/src/db/migrations/019_scan_history_operation_id.sql as the database owner`,
+      `Scan history schema is missing or outdated (${detail}); apply backend/src/db/migrations/020_scan_history_operation_id.sql as the database owner`,
     );
     this.name = "ScanHistorySchemaError";
   }
@@ -252,7 +252,7 @@ const TABLE = "scan_history";
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
 /**
- * Columns created by migration 019 (or the legacy base table). The runtime role
+ * Columns created by migration 020 (or the legacy base table). The runtime role
  * is DML-only, so ensureSchema verifies these exist and fails closed with
  * migration guidance instead of issuing any DDL.
  */
@@ -363,7 +363,7 @@ function createPostgresStore(connectionString: string, table = TABLE): ScanHisto
         // Migration-only schema (QT-105 review): runtime roles are DML-only,
         // so verify the migrated columns exist and fail closed otherwise. The
         // table, operation columns and partial unique indexes are owned by
-        // migrations/019_scan_history_operation_id.sql.
+        // migrations/020_scan_history_operation_id.sql.
         const { rows } = await pool.query<{ n: number | string }>(
           `SELECT COUNT(*)::int AS n
              FROM pg_attribute a

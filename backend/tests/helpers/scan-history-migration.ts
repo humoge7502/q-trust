@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { Pool } from "pg";
 
 const MIGRATION_PATH = fileURLToPath(
-  new URL("../../src/db/migrations/019_scan_history_operation_id.sql", import.meta.url),
+  new URL("../../src/db/migrations/020_scan_history_operation_id.sql", import.meta.url),
 );
 
 export function scanHistoryMigrationSql(table = "scan_history"): string {

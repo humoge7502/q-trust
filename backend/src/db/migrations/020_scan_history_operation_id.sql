@@ -1,4 +1,4 @@
--- Migration 019: operation-id idempotency columns for scan_history.
+-- Migration 020: operation-id idempotency columns for scan_history.
 -- Idempotent append-only migration. Legacy rows keep NULL operation ids and
 -- are preserved; the runtime role is DML-only and must never create or alter
 -- scan_history schema objects.
