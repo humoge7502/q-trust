@@ -1,6 +1,6 @@
 {
-  "total": 280,
-  "updatedAt": "2026-12-30T14:36:27.902Z",
+  "total": 279,
+  "updatedAt": "2026-12-30T16:08:37.782Z",
   "byRule": {
     "@typescript-eslint/no-base-to-string": 26,
     "@typescript-eslint/no-explicit-any": 11,
@@ -14,7 +14,7 @@
     "@typescript-eslint/no-unsafe-member-access": 51,
     "@typescript-eslint/no-unsafe-return": 4,
     "@typescript-eslint/only-throw-error": 2,
-    "@typescript-eslint/require-await": 46,
+    "@typescript-eslint/require-await": 45,
     "@typescript-eslint/restrict-template-expressions": 2
   }
 }
