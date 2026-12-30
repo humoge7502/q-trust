@@ -1,5 +1,5 @@
 
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   getAsset,
   verifyAsset,
@@ -47,7 +47,7 @@ import {
 } from "../lib/abis.js";
 import { sanitizeErrorForLog } from "../services/error-sanitizer.js";
 import { getPublicClient } from "../services/rpc-pool.js";
-import { readChainWithFreshness } from "../services/chain-read.js";
+import { ChainReadUnavailableError, readChainWithFreshness } from "../services/chain-read.js";
 
 const publicClient = getPublicClient();
 
@@ -57,6 +57,20 @@ function validateDid(did: string, reply: FastifyReply): string | undefined {
     return undefined;
   }
   return did;
+}
+
+function sendReadFailure(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  err: unknown,
+  fallbackMessage: string,
+): unknown {
+  if (err instanceof ChainReadUnavailableError) {
+    request.log.warn({ err: sanitizeErrorForLog(err) }, "Blockchain read unavailable");
+    return reply.code(503).send({ error: err.message, code: err.code });
+  }
+  request.log.warn({ err: sanitizeErrorForLog(err) }, fallbackMessage);
+  return reply.code(400).send({ error: fallbackMessage });
 }
 
 export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
@@ -75,9 +89,13 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
         code: "contracts_not_configured",
       });
     }
-    const asset = await getAsset(id);
-    if (!asset) return reply.status(404).send({ error: "Asset not found" });
-    return asset;
+    try {
+      const asset = await getAsset(id);
+      if (!asset) return reply.status(404).send({ error: "Asset not found" });
+      return asset;
+    } catch (err) {
+      return sendReadFailure(request, reply, err, "Asset lookup failed");
+    }
   });
 
   app.get("/v1/assets/:id/verify", async (request, reply) => {
@@ -212,8 +230,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await getOrgSummary(did as `0x${string}`);
     } catch (err) {
-      request.log.warn({ err: sanitizeErrorForLog(err) }, "org summary failed");
-      return reply.status(400).send({ error: "Failed to load organization summary" });
+      return sendReadFailure(request, reply, err, "Failed to load organization summary");
     }
   });
 
@@ -229,8 +246,12 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     }
     const pageParams = parsePagination(request.query);
     if (!pageParams) return reply.status(400).send({ error: "offset must be a non-negative integer and limit must be 1-200" });
-    const page = await getAssetsByOrg(did as `0x${string}`, pageParams.offset, pageParams.limit);
-    return { org: did, ...page };
+    try {
+      const page = await getAssetsByOrg(did as `0x${string}`, pageParams.offset, pageParams.limit);
+      return { org: did, ...page };
+    } catch (err) {
+      return sendReadFailure(request, reply, err, "Failed to load organization assets");
+    }
   });
 
   app.get("/v1/orgs/:did/migrations", async (request, reply) => {
@@ -238,18 +259,26 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     if (!did) return;
     const pageParams = parsePagination(request.query);
     if (!pageParams) return reply.status(400).send({ error: "offset must be a non-negative integer and limit must be 1-200" });
-    const [progress, migrations, latestAudit] = await Promise.all([
-      getMigrationProgress(did as `0x${string}`),
-      getMigrationsByOrg(did as `0x${string}`, pageParams.offset, pageParams.limit),
-      getLatestAudit(did as `0x${string}`),
-    ]);
-    return { org: did, progress, migrations, latest_audit: latestAudit };
+    try {
+      const [progress, migrations, latestAudit] = await Promise.all([
+        getMigrationProgress(did as `0x${string}`),
+        getMigrationsByOrg(did as `0x${string}`, pageParams.offset, pageParams.limit),
+        getLatestAudit(did as `0x${string}`),
+      ]);
+      return { org: did, progress, migrations, latest_audit: latestAudit };
+    } catch (err) {
+      return sendReadFailure(request, reply, err, "Failed to load organization migrations");
+    }
   });
 
   app.get("/v1/orgs/:did/audit", async (request, reply) => {
     const did = validateDid((request.params as { did: string }).did, reply);
     if (!did) return;
-    return getLatestAudit(did as `0x${string}`);
+    try {
+      return await getLatestAudit(did as `0x${string}`);
+    } catch (err) {
+      return sendReadFailure(request, reply, err, "Failed to load the latest audit");
+    }
   });
 
   app.get("/v1/migrations/:id", async (request, reply) => {
@@ -258,8 +287,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
       if (!migration) return reply.status(404).send({ error: "Migration not found" });
       return migration;
     } catch (err) {
-      request.log.warn({ err: sanitizeErrorForLog(err) }, "migration fetch failed");
-      return reply.status(400).send({ error: "Failed to load migration" });
+      return sendReadFailure(request, reply, err, "Failed to load migration");
     }
   });
 
@@ -268,8 +296,12 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     if (!did) return;
     const pageParams = parsePagination(request.query);
     if (!pageParams) return reply.status(400).send({ error: "offset must be a non-negative integer and limit must be 1-200" });
-    const page = await getVendorAttestations(did as `0x${string}`, pageParams.offset, pageParams.limit);
-    return { vendor: did, ...page };
+    try {
+      const page = await getVendorAttestations(did as `0x${string}`, pageParams.offset, pageParams.limit);
+      return { vendor: did, ...page };
+    } catch (err) {
+      return sendReadFailure(request, reply, err, "Failed to load vendor attestations");
+    }
   });
 
   app.get("/v1/products/:id/support", async (request, reply) => {
@@ -698,14 +730,22 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
         code: "contracts_not_configured",
       });
     }
-    const asset = await getAsset((request.params as { id: string }).id);
-    if (!asset) return reply.status(404).send({ error: "Asset not found" });
-    return asset;
+    try {
+      const asset = await getAsset((request.params as { id: string }).id);
+      if (!asset) return reply.status(404).send({ error: "Asset not found" });
+      return asset;
+    } catch (err) {
+      return sendReadFailure(request, reply, err, "Asset lookup failed");
+    }
   });
 
   app.get("/migration/progress/:org", async (request, reply) => {
     reply.header("Deprecation", "true");
     reply.header("Sunset", "2026-12-31");
-    return getMigrationProgress((request.params as { org: string }).org as `0x${string}`);
+    try {
+      return await getMigrationProgress((request.params as { org: string }).org as `0x${string}`);
+    } catch (err) {
+      return sendReadFailure(request, reply, err, "Failed to load migration progress");
+    }
   });
 }

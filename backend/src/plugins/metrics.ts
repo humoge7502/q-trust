@@ -18,6 +18,7 @@ const REQUEST_START = Symbol("qtrust.requestStart");
 
 let httpDuration: client.Histogram<string> | null = null;
 let indexerLag: client.Gauge<string> | null = null;
+let indexerDeadLetters: client.Counter<string> | null = null;
 let rpcPoolUnhealthy: client.Gauge<string> | null = null;
 let rpcPoolTotal: client.Gauge<string> | null = null;
 let initialized = false;
@@ -42,6 +43,13 @@ function ensureCollectors(): void {
     registers: [registry],
   });
 
+  indexerDeadLetters = new client.Counter({
+    name: "indexer_dead_letters_total",
+    help: "Poison events dead-lettered by the indexer, by event stream",
+    labelNames: ["spec"],
+    registers: [registry],
+  });
+
   rpcPoolUnhealthy = new client.Gauge({
     name: "rpc_pool_unhealthy_endpoints",
     help: "RPC pool endpoints currently in cooldown after transport failures",
@@ -59,6 +67,12 @@ function ensureCollectors(): void {
 export function setIndexerLag(blocks: number): void {
   ensureCollectors();
   indexerLag?.set(blocks);
+}
+
+/** Report a dead-lettered poison event for alerting. */
+export function incrementIndexerDeadLetters(spec: string): void {
+  ensureCollectors();
+  indexerDeadLetters?.inc({ spec });
 }
 
 /** Report RPC pool health (unhealthy endpoint count vs total). */

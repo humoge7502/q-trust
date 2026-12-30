@@ -9,6 +9,30 @@ export type ChainReadOutcome<T> =
   | { ok: false; kind: "unavailable" };
 
 /**
+ * Typed failure for multi-step RPC read paths outside readChainWithFreshness.
+ * Route handlers translate this to a 503 with a stable code; the original
+ * transport error is retained only as the cause for server-side logging.
+ */
+export class ChainReadUnavailableError extends Error {
+  readonly statusCode = 503;
+  readonly code = "chain_read_unavailable";
+
+  constructor(cause?: unknown) {
+    super("Blockchain read unavailable");
+    this.name = "ChainReadUnavailableError";
+    if (cause !== undefined) {
+      (this as Error & { cause?: unknown }).cause = cause;
+    }
+  }
+}
+
+export function asChainReadUnavailable(error: unknown): ChainReadUnavailableError {
+  return error instanceof ChainReadUnavailableError
+    ? error
+    : new ChainReadUnavailableError(error);
+}
+
+/**
  * Return the custom error name when viem wrapped a decoded contract revert.
  * Transport failures (HTTP, timeout, DNS) intentionally return null and are
  * handled as unavailable rather than as contract-defined not-found.
