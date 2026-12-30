@@ -332,8 +332,8 @@ describe("F-06 normalized RLS persistence", () => {
             token_hash: "token-hash",
             family_id: "fam1",
             expires_at: now,
-            revoked_at: null,
-            replaced_by: null,
+            revoked_at: new Date(now),
+            replaced_by: "rt-predecessor",
             created_at: now,
           },
         ]);
@@ -361,7 +361,11 @@ describe("F-06 normalized RLS persistence", () => {
     expect(state!.auditLogsByOrg[UUID_ORG]).toHaveLength(1);
     expect(state!.subscriptionsByOrg[UUID_ORG].planTier).toBe("free");
     expect(state!.usageRecords[0]).toMatchObject({ metric: "scans", quantity: 2 });
-    expect(state!.refreshTokens?.[0].tokenHash).toBe("token-hash");
+    expect(state!.refreshTokens?.[0]).toMatchObject({
+      tokenHash: "token-hash",
+      revokedAt: now,
+      replacedBy: "rt-predecessor",
+    });
 
     // The scoped reads ran with the tenant GUC inside a transaction.
     const guc = client.calls.find((c) => c.sql.includes("set_config('app.current_org_id'"));

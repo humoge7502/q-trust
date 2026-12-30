@@ -25,6 +25,29 @@ import type {
 
 type Queryable = Pick<TenantPersistenceClient, "query">;
 
+function databaseText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "bigint" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (value instanceof Date) return value.toISOString();
+  throw new TypeError(`expected database text value, got ${typeof value}`);
+}
+
+function databaseNullableTimestamp(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed =
+    value instanceof Date
+      ? value
+      : typeof value === "string" || typeof value === "number"
+        ? new Date(value)
+        : null;
+  if (parsed === null || Number.isNaN(parsed.getTime())) {
+    throw new TypeError("expected a valid database timestamp value");
+  }
+  return parsed.toISOString();
+}
+
 async function columnExists(
   client: Queryable,
   table: string,
@@ -539,8 +562,11 @@ export async function hydrateNormalizedState(
             tokenHash: String(r.token_hash),
             familyId: String(r.family_id),
             expiresAt: new Date(String(r.expires_at)).toISOString(),
-            revokedAt: r.revoked_at ? new Date(String(r.revoked_at)).toISOString() : null,
-            replacedBy: r.replaced_by ? String(r.replaced_by) : null,
+            revokedAt: databaseNullableTimestamp(r.revoked_at),
+            replacedBy:
+              r.replaced_by === null || r.replaced_by === undefined || r.replaced_by === ""
+                ? null
+                : databaseText(r.replaced_by),
             createdAt: new Date(String(r.created_at)).toISOString(),
           });
         }
