@@ -548,11 +548,11 @@ export class TenantStore {
     this.consumedInvitations.clear();
     this.consumedSincePrune = 0;
     this.securityEvents = [];
-    this.lastPersistedHash = "";
+    this.lastPersistedJson = "";
     this.persistedVersion = 0;
   }
 
-  private lastPersistedHash = "";
+  private lastPersistedJson = "";
   /** Serializes flushes and lifecycle transactions within this replica. */
   private persistenceLock: Promise<void> = Promise.resolve();
   /** Snapshot row version last observed from (or written to) PostgreSQL. */
@@ -567,10 +567,7 @@ export class TenantStore {
   constructor(options: { pool?: TenantPersistencePool | null } = {}) {
     this.injectedPool = options.pool;
     // An empty working set matches an empty durable snapshot (nothing to flush).
-    // codeql[js/insufficient-password-hash]
-    this.lastPersistedHash = createHash("sha256")
-      .update(JSON.stringify(this.exportState()))
-      .digest("hex");
+    this.lastPersistedJson = JSON.stringify(this.exportState());
   }
 
   /** Serialize the full store state (for durable snapshots / round-trip tests). */
@@ -758,13 +755,10 @@ export class TenantStore {
       }
       this.importState(normalized);
       this.persistedVersion = Number.isFinite(version) ? version : 0;
-      // QT-86: hash the canonical exported state (after importState normalizes
-      // derived fields such as credentialVersion) so an unchanged hydrated
-      // store is not mistaken for having pending local writes.
-      const normalizedJson = JSON.stringify(this.exportState());
-      // Change-detection digest of the canonical snapshot, not a password hash.
-      // codeql[js/insufficient-password-hash]
-      this.lastPersistedHash = createHash("sha256").update(normalizedJson).digest("hex");
+      // QT-86: compare the exact canonical exported state (after importState
+      // normalizes derived fields such as credentialVersion) so an unchanged
+      // hydrated store is not mistaken for having pending local writes.
+      this.lastPersistedJson = JSON.stringify(this.exportState());
       return true;
     }
 
@@ -774,10 +768,7 @@ export class TenantStore {
     }
     this.importState(snapshotState);
     this.persistedVersion = Number.isFinite(version) ? version : 0;
-    const snapshotJson = JSON.stringify(this.exportState());
-    // Change-detection digest of the full snapshot, not a password hash.
-    // codeql[js/insufficient-password-hash]
-    this.lastPersistedHash = createHash("sha256").update(snapshotJson).digest("hex");
+    this.lastPersistedJson = JSON.stringify(this.exportState());
     return true;
   }
 
@@ -809,7 +800,7 @@ export class TenantStore {
 
   /**
    * QT-86: persist the current state while the persistence lock is held.
-   * The snapshot JSON, its digest and the normalized-table mirror are all
+   * The snapshot JSON, its version check and the normalized-table mirror are all
    * captured from one state under the advisory lock, so a lifecycle commit
    * cannot interleave between capture and write.
    */
@@ -817,12 +808,9 @@ export class TenantStore {
     const pool = this.persistencePool();
     if (!pool) return;
     const initialJson = JSON.stringify(this.exportState());
-    // Change-detection digest of the persisted state snapshot — not a password
-    // hash (API key digests inside the snapshot are HMAC-SHA256 of 256-bit
-    // random secrets).
-    // codeql[js/insufficient-password-hash]
-    const initialHash = createHash("sha256").update(initialJson).digest("hex");
-    if (initialHash === this.lastPersistedHash) return;
+    // Exact serialized-state change detection: comparing JSON avoids hashing
+    // password-shaped records that live in the tenant snapshot.
+    if (initialJson === this.lastPersistedJson) return;
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -846,9 +834,7 @@ export class TenantStore {
       // and normalized synchronization all describe the same state.
       const state = this.exportState();
       const json = JSON.stringify(state);
-      // codeql[js/insufficient-password-hash]
-      const hash = createHash("sha256").update(json).digest("hex");
-      if (hash === this.lastPersistedHash) {
+      if (json === this.lastPersistedJson) {
         await client.query("COMMIT");
         return;
       }
@@ -867,7 +853,7 @@ export class TenantStore {
       await syncNormalizedState(client as unknown as TenantPersistenceClient, state);
       await client.query("COMMIT");
       this.persistedVersion = Number(next.rows[0]?.version ?? this.persistedVersion + 1);
-      this.lastPersistedHash = hash;
+      this.lastPersistedJson = json;
     } catch (err) {
       try {
         await client.query("ROLLBACK");
@@ -1622,8 +1608,9 @@ export class TenantStore {
             : (mergeLocalChanges(localBaseline, localNow, next) as TenantStoreSnapshot);
         this.importState(merged);
         this.persistedVersion = Number(updated.rows[0]?.version ?? version + 1);
-        // codeql[js/insufficient-password-hash]
-        this.lastPersistedHash = createHash("sha256").update(json).digest("hex");
+        // Track the exact durable snapshot that was committed; any pending
+        // local merge remains dirty against this baseline.
+        this.lastPersistedJson = json;
         return outcome.result;
       } catch (err) {
         try {
