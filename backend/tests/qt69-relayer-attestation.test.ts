@@ -178,8 +178,12 @@ vi.mock("../src/services/rpc-pool.js", () => ({
 
 const { registerCBOM, withRelayerContractWrite } =
   await import("../src/services/attestation.js");
-const { RelayerLeaseLostError, RelayerQueueFullError, RelayerReceiptTimeoutError } =
-  await import("../src/services/relayer-queue.js");
+const {
+  RelayerLeaseLostError,
+  RelayerQueueFullError,
+  RelayerReceiptTimeoutError,
+  RelayerStorageUnavailableError,
+} = await import("../src/services/relayer-queue.js");
 
 const successReceipt = {
   status: "success" as const,
@@ -196,6 +200,7 @@ afterAll(() => {
 describe("QT-69 relayer write reconciliation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    fakeRedis.status = "ready";
     fakeRedis.store.clear();
     fakeRedis.zsets.clear();
     fakeRedis.hashes.clear();
@@ -244,6 +249,35 @@ describe("QT-69 relayer write reconciliation", () => {
     ).rejects.toBeInstanceOf(RelayerQueueFullError);
     resolveWrite(TX_HASH);
     await expect(first).resolves.toEqual({ txHash: TX_HASH });
+  });
+
+  it("refuses to broadcast when authoritative hold reads fail despite an outstanding remote hold", async () => {
+    const now = Date.now();
+    fakeRedis.hashes.set(
+      "qtrust:relayer:holds:v1",
+      new Map([
+        [
+          "remote-pending-hold",
+          JSON.stringify({
+            gasWei: (10n ** 17n).toString(),
+            scope: "org:tenant-a",
+            createdAt: now,
+            expiresAt: now + 24 * 60 * 60 * 1000,
+          }),
+        ],
+      ]),
+    );
+    fakeRedis.status = "reconnecting";
+    const error = await registerCBOM(
+      { cbomHash: CBOM_HASH, metadataURI: "ipfs://must-not-broadcast" },
+      { budgetScope: "org:tenant-a" },
+    ).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(RelayerStorageUnavailableError);
+    expect((error as InstanceType<typeof RelayerStorageUnavailableError>).code).toBe(
+      "relayer_storage_unavailable",
+    );
+    expect(writeContract).not.toHaveBeenCalled();
+    expect(fakeRedis.hashes.get("qtrust:relayer:holds:v1")?.size).toBe(1);
   });
 
   it("surfaces a receipt timeout with the txHash and keeps reconciling spend", async () => {

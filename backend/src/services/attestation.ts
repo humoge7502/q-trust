@@ -35,7 +35,6 @@ import {
 import { assertReceiptSucceeded, parseReceiptEventArg } from "./receipt-decode.js";
 import {
   RelayerLeaseLostError,
-  RelayerNoncePendingError,
   RelayerReceiptTimeoutError,
   RelayerSerialQueue,
   type RelayerLease,
@@ -102,7 +101,7 @@ function txReserveWei(): bigint {
 
 /** An idempotent release handle for a retained reservation or nonce claim. */
 interface PendingHold {
-  release(): void;
+  release(): Promise<void>;
 }
 
 /**
@@ -176,7 +175,7 @@ async function withFinancialGuard<T>(
   };
   try {
     if (reserve > 0n) {
-      if (relayerGuard.supportsDurableHolds()) {
+      if (relayerGuard.usesDurablePersistence()) {
         budgetHold = await relayerGuard.reserveSpendDurable(reserve, scope);
       } else {
         localReserved = true;
@@ -251,43 +250,6 @@ function withRelayerQueue<T>(fn: (lease: RelayerLease) => Promise<T>): Promise<T
 
 function orgBudgetScope(address: Address): string {
   return `org:${address.toLowerCase()}`;
-}
-
-/**
- * QT-69 review: pending signed requests keyed by (registry, signer, nonce).
- * The EOA lease serializes broadcast and is released before receipt
- * confirmation; while the transaction is unmined the contract nonce has not
- * advanced, so an identical signed request could pass the stale nonce check
- * and reach writeContract again. These claims live outside the lease and are
- * retained until the pending transaction's receipt resolves.
- */
-const pendingSignerNonces = new Set<string>();
-
-function signerNonceClaimKey(registry: Address, signer: Address, nonce: bigint): string {
-  return `${registry.toLowerCase()}:${signer.toLowerCase()}:${nonce.toString()}`;
-}
-
-function claimPendingSignerNonce(
-  registry: Address,
-  signer: Address,
-  nonce: bigint,
-  operation: string,
-): PendingHold {
-  const key = signerNonceClaimKey(registry, signer, nonce);
-  if (pendingSignerNonces.has(key)) {
-    throw new RelayerNoncePendingError(
-      `Relayer busy: an identical ${operation} request (nonce ${nonce.toString()}) is still pending confirmation; retry later`,
-    );
-  }
-  pendingSignerNonces.add(key);
-  let released = false;
-  return {
-    release: () => {
-      if (released) return;
-      released = true;
-      pendingSignerNonces.delete(key);
-    },
-  };
 }
 
 const RECEIPT_RECONCILE_RETRY_MIN_MS = 500;
@@ -757,7 +719,7 @@ export async function relaySignedAttestation(
     await assertHasRole(VENDOR_REGISTRY, VendorRegistryAbi, VENDOR_ROLE, "VENDOR_ROLE", signer);
     // QT-69 review: keep the (registry, signer, nonce) claim until the
     // pending transaction's receipt resolves so a duplicate cannot resubmit.
-    const claim = claimPendingSignerNonce(
+    const claim = await relayerGuard.claimPendingSignerNonce(
       VENDOR_REGISTRY,
       signer,
       normalizeRelayNonce(payload.nonce),
@@ -897,7 +859,7 @@ export async function relaySignedCBOMRegistration(
     // Audit H-3: reject signers without REGISTRAR_ROLE before spending gas.
     await assertHasRole(ASSET_REGISTRY, AssetRegistryAbi, REGISTRAR_ROLE, "REGISTRAR_ROLE", signer);
     // QT-69 review: claim (registry, signer, nonce) until the receipt resolves.
-    const claim = claimPendingSignerNonce(
+    const claim = await relayerGuard.claimPendingSignerNonce(
       ASSET_REGISTRY,
       signer,
       normalizeRelayNonce(payload.nonce),
@@ -1045,7 +1007,7 @@ export async function relaySignedMigration(
     // Audit H-3: reject signers without MIGRATOR_ROLE before spending gas.
     await assertHasRole(MIGRATION_REGISTRY, MigrationRegistryAbi, MIGRATOR_ROLE, "MIGRATOR_ROLE", signer);
     // QT-69 review: claim (registry, signer, nonce) until the receipt resolves.
-    const claim = claimPendingSignerNonce(
+    const claim = await relayerGuard.claimPendingSignerNonce(
       MIGRATION_REGISTRY,
       signer,
       normalizeRelayNonce(payload.nonce),
@@ -1192,7 +1154,7 @@ export async function relaySignedAudit(
     // Audit H-3: reject signers without AUDITOR_ROLE before spending gas.
     await assertHasRole(AUDIT_REGISTRY, AuditRegistryAbi, AUDITOR_ROLE, "AUDITOR_ROLE", signer);
     // QT-69 review: claim (registry, signer, nonce) until the receipt resolves.
-    const claim = claimPendingSignerNonce(
+    const claim = await relayerGuard.claimPendingSignerNonce(
       AUDIT_REGISTRY,
       signer,
       normalizeRelayNonce(payload.nonce),

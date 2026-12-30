@@ -36,6 +36,7 @@ export class RelayerBusyError extends Error {
       | "relayer_queue_timeout"
       | "relayer_lock_unavailable"
       | "relayer_lease_lost"
+      | "relayer_storage_unavailable"
       | "relayer_nonce_pending",
     message: string,
   ) {
@@ -74,6 +75,22 @@ export class RelayerLeaseLostError extends RelayerBusyError {
   ) {
     super("relayer_lease_lost", message);
     this.name = "RelayerLeaseLostError";
+  }
+}
+
+/**
+ * QT-69 review: shared relayer state (spend, holds, or pending signed-request
+ * claims) could not be read/written authoritatively. Refuse the operation
+ * rather than falling back to process-local state that could exceed a
+ * cross-replica cap or allow an identical signed request to be submitted
+ * twice.
+ */
+export class RelayerStorageUnavailableError extends RelayerBusyError {
+  constructor(
+    message = "Relayer storage is unavailable; refusing to broadcast until authoritative state can be read",
+  ) {
+    super("relayer_storage_unavailable", message);
+    this.name = "RelayerStorageUnavailableError";
   }
 }
 

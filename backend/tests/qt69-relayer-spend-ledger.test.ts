@@ -6,6 +6,10 @@ import {
   type RelayerSpendPersistence,
   type SpendEntry,
 } from "../src/services/relayer-guard.js";
+import {
+  RelayerNoncePendingError,
+  RelayerStorageUnavailableError,
+} from "../src/services/relayer-queue.js";
 import { setSharedRedisForTests } from "../src/services/shared-redis.js";
 
 /**
@@ -20,6 +24,10 @@ import { setSharedRedisForTests } from "../src/services/shared-redis.js";
 const ADDR = "0x0000000000000000000000000000000000000001" as const;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SPEND_KEY = "qtrust:relayer:spend:v2";
+const PENDING_HOLD_KEY = "qtrust:relayer:holds:v1";
+const PENDING_NONCE_PREFIX = "qtrust:relayer:pending-nonce:";
+const REGISTRY = "0x3333333333333333333333333333333333333333" as const;
+const SIGNER = "0x1111111111111111111111111111111111111111" as const;
 
 function eth(n: number): bigint {
   return BigInt(Math.round(n * 1e9)) * 10n ** 9n;
@@ -33,6 +41,47 @@ class FakeRedis {
   status = "ready";
   readonly zsets = new Map<string, Map<string, number>>();
   readonly hashes = new Map<string, Map<string, string>>();
+  readonly store = new Map<string, { value: string; expiresAt: number }>();
+
+  private liveEntry(key: string): { value: string; expiresAt: number } | undefined {
+    const entry = this.store.get(key);
+    if (entry && entry.expiresAt <= Date.now()) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry;
+  }
+
+  async set(key: string, value: string, ...args: unknown[]): Promise<"OK" | null> {
+    let ttlMs: number | null = null;
+    let nx = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const token = String(args[i]).toUpperCase();
+      if (token === "PX") ttlMs = Number(args[++i]);
+      else if (token === "NX") nx = true;
+    }
+    if (nx && this.liveEntry(key)) return null;
+    this.store.set(key, {
+      value,
+      expiresAt: ttlMs === null ? Number.POSITIVE_INFINITY : Date.now() + ttlMs,
+    });
+    return "OK";
+  }
+
+  async eval(
+    script: string,
+    _numKeys: number,
+    key: string,
+    token: string,
+  ): Promise<number> {
+    const entry = this.liveEntry(key);
+    if (!entry || entry.value !== token) return 0;
+    if (script.includes("del")) {
+      this.store.delete(key);
+      return 1;
+    }
+    return 0;
+  }
 
   async zadd(key: string, score: number | string, member: string): Promise<number> {
     const set = this.zsets.get(key) ?? new Map<string, number>();
@@ -317,5 +366,175 @@ describe("QT-69 relayer spend ledger review fixes", () => {
     await matched.hydrateSpend();
     expect(await persistence!.loadPendingHolds!(Date.now())).toHaveLength(0);
     await expect(check(matched, "org:a")).resolves.toBeUndefined();
+  });
+
+  it("refuses a new replica's reservation and broadcast when Redis reads fail despite an outstanding remote hold", async () => {
+    const redis = new FakeRedis();
+    setSharedRedisForTests(redis as unknown as Redis);
+    const persistence = createRedisSpendPersistence();
+    expect(persistence).not.toBeNull();
+    const config = {
+      minBalanceEth: null,
+      dailySpendCapEth: 0.015,
+      perOrgDailySpendCapEth: 0.01,
+      maxBaseFeeGwei: null,
+    };
+    const owner = new RelayerGuard(config, persistence);
+    await owner.reserveSpendDurable(eth(0.01), "org:a");
+    const replica = new RelayerGuard(config, persistence);
+    const check = (scope: string) =>
+      replica.assertCanBroadcast({
+        relayerAddress: ADDR,
+        getBalance: async () => eth(1),
+        getBaseFeeGwei: async () => null,
+        scope,
+      });
+
+    redis.status = "reconnecting";
+    await expect(check("org:b")).rejects.toBeInstanceOf(RelayerStorageUnavailableError);
+    await expect(check("org:b")).rejects.toMatchObject({
+      code: "relayer_storage_unavailable",
+    });
+    await expect(replica.reserveSpendDurable(eth(0.001), "org:b")).rejects.toMatchObject({
+      code: "relayer_storage_unavailable",
+    });
+    // The failed reservation must not write a second hold.
+    expect(redis.hashes.get(PENDING_HOLD_KEY)?.size).toBe(1);
+
+    // Once the authoritative read succeeds, the remote hold blocks the cap.
+    redis.status = "ready";
+    await expect(check("org:a")).rejects.toThrow(/per-org cap/);
+    await expect(check("org:b")).resolves.toBeUndefined();
+  });
+
+  it("propagates durable receipt and hold read errors instead of accepting stale local state", async () => {
+    const config = {
+      minBalanceEth: null,
+      dailySpendCapEth: 1,
+      perOrgDailySpendCapEth: null,
+      maxBaseFeeGwei: null,
+    };
+    const check = (guard: RelayerGuard) =>
+      guard.assertCanBroadcast({
+        relayerAddress: ADDR,
+        getBalance: async () => eth(1),
+        getBaseFeeGwei: async () => null,
+      });
+    const loadFailure: RelayerSpendPersistence = {
+      async load() {
+        throw new Error("redis connection refused");
+      },
+      async append() {},
+    };
+    const ledgerFailure = new RelayerGuard(config, loadFailure);
+    await expect(check(ledgerFailure)).rejects.toBeInstanceOf(RelayerStorageUnavailableError);
+    await expect(ledgerFailure.reserveSpendDurable(eth(0.01), "org:a")).rejects.toMatchObject({
+      code: "relayer_storage_unavailable",
+    });
+
+    const holdFailure: RelayerSpendPersistence = {
+      async load() {
+        return [];
+      },
+      async append() {},
+      async loadPendingHolds() {
+        throw new Error("redis timeout");
+      },
+      async savePendingHold() {},
+      async deletePendingHold() {},
+    };
+    const holdsGuard = new RelayerGuard(config, holdFailure);
+    await expect(check(holdsGuard)).rejects.toBeInstanceOf(RelayerStorageUnavailableError);
+    await expect(holdsGuard.reserveSpendDurable(eth(0.01), "org:a")).rejects.toMatchObject({
+      code: "relayer_storage_unavailable",
+    });
+  });
+
+  it("fences duplicate pending signed-request claims across guard instances with owner-safe release and bounded expiry", async () => {
+    const redis = new FakeRedis();
+    setSharedRedisForTests(redis as unknown as Redis);
+    const persistence = createRedisSpendPersistence();
+    expect(persistence).not.toBeNull();
+    const config = {
+      minBalanceEth: null,
+      dailySpendCapEth: null,
+      perOrgDailySpendCapEth: null,
+      maxBaseFeeGwei: null,
+    };
+    const workerA = new RelayerGuard(config, persistence);
+    const workerB = new RelayerGuard(config, persistence);
+    const claimA = await workerA.claimPendingSignerNonce(REGISTRY, SIGNER, 0n, "postAuditSigned");
+    const claimKey = `${PENDING_NONCE_PREFIX}${REGISTRY}:${SIGNER}:0`;
+    const stored = redis.store.get(claimKey);
+    expect(stored?.value).toEqual(expect.any(String));
+    expect(stored?.expiresAt).toBeGreaterThan(Date.now());
+    expect(stored?.expiresAt).toBeLessThanOrEqual(Date.now() + DAY_MS);
+
+    await expect(
+      workerB.claimPendingSignerNonce(REGISTRY, SIGNER, 0n, "postAuditSigned"),
+    ).rejects.toBeInstanceOf(RelayerNoncePendingError);
+    // A genuinely different nonce is not blocked by another pending request.
+    const otherNonce = await workerB.claimPendingSignerNonce(
+      REGISTRY,
+      SIGNER,
+      1n,
+      "postAuditSigned",
+    );
+    await otherNonce.release();
+
+    // Confirmation/failure release frees the identity for a later retry.
+    await claimA.release();
+    expect(redis.store.has(claimKey)).toBe(false);
+    const claimB = await workerB.claimPendingSignerNonce(
+      REGISTRY,
+      SIGNER,
+      0n,
+      "postAuditSigned",
+    );
+    expect(redis.store.get(claimKey)?.value).not.toBe(stored?.value);
+    await claimB.release();
+    expect(redis.store.has(claimKey)).toBe(false);
+
+    // The TTL is the final safety bound if a worker dies without releasing.
+    const expiring = await workerA.claimPendingSignerNonce(
+      REGISTRY,
+      SIGNER,
+      0n,
+      "postAuditSigned",
+    );
+    const live = redis.store.get(claimKey);
+    expect(live).toBeDefined();
+    live!.expiresAt = Date.now() - 1;
+    const afterExpiry = await workerB.claimPendingSignerNonce(
+      REGISTRY,
+      SIGNER,
+      0n,
+      "postAuditSigned",
+    );
+    const replacementToken = redis.store.get(claimKey)?.value;
+    // A stale owner must not be able to delete the successor's live claim.
+    await expiring.release();
+    expect(redis.store.get(claimKey)?.value).toBe(replacementToken);
+    await afterExpiry.release();
+    expect(redis.store.has(claimKey)).toBe(false);
+  });
+
+  it("refuses distributed pending claims while Redis is not ready", async () => {
+    const redis = new FakeRedis();
+    setSharedRedisForTests(redis as unknown as Redis);
+    const persistence = createRedisSpendPersistence();
+    const worker = new RelayerGuard(
+      {
+        minBalanceEth: null,
+        dailySpendCapEth: null,
+        perOrgDailySpendCapEth: null,
+        maxBaseFeeGwei: null,
+      },
+      persistence,
+    );
+    redis.status = "reconnecting";
+    await expect(
+      worker.claimPendingSignerNonce(REGISTRY, SIGNER, 0n, "postAuditSigned"),
+    ).rejects.toBeInstanceOf(RelayerStorageUnavailableError);
   });
 });

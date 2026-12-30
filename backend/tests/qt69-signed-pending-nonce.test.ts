@@ -35,6 +35,7 @@ class FakeRedis {
   status = "ready";
   readonly store = new Map<string, { value: string; expiresAt: number }>();
   readonly zsets = new Map<string, Map<string, number>>();
+  readonly hashes = new Map<string, Map<string, string>>();
 
   async set(key: string, value: string, ...args: unknown[]): Promise<"OK" | null> {
     let ttlMs: number | null = null;
@@ -91,6 +92,29 @@ class FakeRedis {
   async expire(): Promise<number> {
     return 1;
   }
+
+  async hset(key: string, field: string, value: string): Promise<number> {
+    const map = this.hashes.get(key) ?? new Map<string, string>();
+    const existed = map.has(field);
+    map.set(field, value);
+    this.hashes.set(key, map);
+    return existed ? 0 : 1;
+  }
+
+  async hgetall(key: string): Promise<Record<string, string>> {
+    return Object.fromEntries(this.hashes.get(key) ?? []);
+  }
+
+  async hdel(key: string, ...fields: string[]): Promise<number> {
+    const map = this.hashes.get(key);
+    if (!map) return 0;
+    let removed = 0;
+    for (const field of fields) {
+      if (map.delete(field)) removed += 1;
+    }
+    if (map.size === 0) this.hashes.delete(key);
+    return removed;
+  }
 }
 
 const fakeRedis = new FakeRedis();
@@ -128,8 +152,12 @@ const {
   relaySignedMigration,
   relaySignedAudit,
 } = await import("../src/services/attestation.js");
-const { RelayerLeaseLostError, RelayerNoncePendingError, RelayerReceiptTimeoutError } =
-  await import("../src/services/relayer-queue.js");
+const {
+  RelayerLeaseLostError,
+  RelayerNoncePendingError,
+  RelayerReceiptTimeoutError,
+  RelayerStorageUnavailableError,
+} = await import("../src/services/relayer-queue.js");
 
 const successReceipt = {
   status: "success" as const,
@@ -215,8 +243,10 @@ afterAll(() => {
 describe("QT-69 signed pending-nonce claims", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    fakeRedis.status = "ready";
     fakeRedis.store.clear();
     fakeRedis.zsets.clear();
+    fakeRedis.hashes.clear();
     mocks.readContract.mockImplementation(async ({ functionName }: { functionName: string }) =>
       functionName === "hasRole" ? true : 0n,
     );
@@ -314,5 +344,35 @@ describe("QT-69 signed pending-nonce claims", () => {
     // Pre-broadcast failure released the claim: a retry can submit.
     await expect(relaySignedAudit(auditPayload())).resolves.toMatchObject({ txHash: TX_HASH });
     expect(mocks.writeContract).toHaveBeenCalledTimes(2);
+  });
+
+  it("honors an unconfirmed claim owned by another replica before submission", async () => {
+    const claimKey =
+      `qtrust:relayer:pending-nonce:${AUDIT_REGISTRY.toLowerCase()}:` +
+      `${SIGNER.toLowerCase()}:0`;
+    expect(await fakeRedis.set(claimKey, "another-replica-token", "PX", 60_000, "NX")).toBe("OK");
+
+    const duplicate = await relaySignedAudit(auditPayload()).catch((err: unknown) => err);
+    expect(duplicate).toBeInstanceOf(RelayerNoncePendingError);
+    expect((duplicate as InstanceType<typeof RelayerNoncePendingError>).code).toBe(
+      "relayer_nonce_pending",
+    );
+    expect(mocks.writeContract).not.toHaveBeenCalled();
+
+    // The other replica's claim must remain intact after our failed attempt.
+    expect(fakeRedis.store.get(claimKey)?.value).toBe("another-replica-token");
+    fakeRedis.store.delete(claimKey);
+    await expect(relaySignedAudit(auditPayload())).resolves.toMatchObject({ txHash: TX_HASH });
+    expect(mocks.writeContract).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a signed request when durable pending-claim storage is not ready", async () => {
+    fakeRedis.status = "reconnecting";
+    const error = await relaySignedAudit(auditPayload()).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(RelayerStorageUnavailableError);
+    expect((error as InstanceType<typeof RelayerStorageUnavailableError>).code).toBe(
+      "relayer_storage_unavailable",
+    );
+    expect(mocks.writeContract).not.toHaveBeenCalled();
   });
 });

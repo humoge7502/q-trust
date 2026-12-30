@@ -25,7 +25,15 @@
 import { randomUUID } from "node:crypto";
 import type { Address } from "viem";
 import { formatEther } from "viem";
-import { getSharedRedis, isSharedRedisReady } from "./shared-redis.js";
+import {
+  configuredSharedRedisUrl,
+  getSharedRedis,
+  isSharedRedisReady,
+} from "./shared-redis.js";
+import {
+  RelayerNoncePendingError,
+  RelayerStorageUnavailableError,
+} from "./relayer-queue.js";
 
 export interface RelayerFinancialConfig {
   /** Minimum relayer balance in ETH below which broadcasting stops. */
@@ -114,18 +122,86 @@ export interface RelayerSpendPersistence {
   loadPendingHolds?(timestamp?: number): Promise<PendingSpendHold[]>;
   savePendingHold?(hold: PendingSpendHold): Promise<void>;
   deletePendingHold?(id: string): Promise<void>;
+  /**
+   * Atomically claim an unconfirmed signed request identity. Returns true only
+   * for the caller that owns the new token-bound claim. The implementation
+   * must refuse to overwrite an existing live claim and bound the retention
+   * by `ttlMs`.
+   */
+  claimPendingNonce?(key: string, token: string, ttlMs: number): Promise<boolean>;
+  /** Compare-and-delete a pending claim owned by `token` (best effort). */
+  releasePendingNonce?(key: string, token: string): Promise<void>;
 }
 
 const SPEND_REDIS_KEY = "qtrust:relayer:spend:v2";
 const PENDING_HOLD_REDIS_KEY = "qtrust:relayer:holds:v1";
+const PENDING_NONCE_REDIS_PREFIX = "qtrust:relayer:pending-nonce:";
+const RELEASE_PENDING_NONCE_SCRIPT =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then " +
+  "return redis.call('del', KEYS[1]) else return 0 end";
+const REDIS_COMMAND_TIMEOUT_MS = 5_000;
+
+function withStorageDeadline<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  void promise.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new RelayerStorageUnavailableError(message)),
+        Math.max(1, timeoutMs),
+      );
+      timer.unref?.();
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+async function runStorageCommand<T>(operation: () => Promise<T>, message: string): Promise<T> {
+  try {
+    return await withStorageDeadline(operation(), REDIS_COMMAND_TIMEOUT_MS, message);
+  } catch (err) {
+    if (err instanceof RelayerStorageUnavailableError) throw err;
+    throw new RelayerStorageUnavailableError(message);
+  }
+}
+
+function unavailablePersistence(): RelayerSpendPersistence {
+  const unavailable = async (): Promise<never> => {
+    throw new RelayerStorageUnavailableError(
+      "Relayer shared storage is configured but unavailable; refusing to broadcast",
+    );
+  };
+  return {
+    load: unavailable,
+    append: unavailable,
+    loadPendingHolds: unavailable,
+    savePendingHold: unavailable,
+    deletePendingHold: unavailable,
+    claimPendingNonce: unavailable,
+    releasePendingNonce: unavailable,
+  };
+}
 
 export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
   const redis = getSharedRedis();
-  if (!redis) return null;
+  if (!redis) {
+    // Redis was explicitly configured but its client could not be created.
+    // Returning null here would silently select process-local state.
+    return configuredSharedRedisUrl() !== null ? unavailablePersistence() : null;
+  }
   return {
     async load(timestamp = Date.now()): Promise<SpendEntry[]> {
-      if (!isSharedRedisReady(redis)) return [];
-      const raw = await redis.zrangebyscore(SPEND_REDIS_KEY, timestamp - DAY_MS, "+inf");
+      if (!isSharedRedisReady(redis)) {
+        throw new RelayerStorageUnavailableError(
+          "Relayer spend storage is not ready; refusing to trust process-local spend",
+        );
+      }
+      const raw = await runStorageCommand(
+        () => redis.zrangebyscore(SPEND_REDIS_KEY, timestamp - DAY_MS, "+inf"),
+        "Relayer spend ledger read failed; refusing to broadcast",
+      );
       const out: SpendEntry[] = [];
       for (const item of raw) {
         try {
@@ -152,7 +228,9 @@ export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
       return out;
     },
     async append(entry: SpendEntry): Promise<void> {
-      if (!isSharedRedisReady(redis)) return;
+      if (!isSharedRedisReady(redis)) {
+        throw new RelayerStorageUnavailableError("Relayer spend storage is not ready");
+      }
       const payload = JSON.stringify({
         gasWei: entry.gasWei.toString(),
         baseFeePerGasGwei: entry.baseFeePerGasGwei,
@@ -162,13 +240,29 @@ export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
       });
       // Sorted-set member = receipt payload, score = timestamp. Prune by time,
       // not count, so a busy window cannot evict receipts still in range.
-      await redis.zadd(SPEND_REDIS_KEY, entry.timestamp, payload);
-      await redis.zremrangebyscore(SPEND_REDIS_KEY, "-inf", `(${entry.timestamp - DAY_MS}`);
-      await redis.expire(SPEND_REDIS_KEY, 48 * 60 * 60);
+      await runStorageCommand(
+        () => redis.zadd(SPEND_REDIS_KEY, entry.timestamp, payload),
+        "Relayer spend ledger write failed",
+      );
+      await runStorageCommand(
+        () => redis.zremrangebyscore(SPEND_REDIS_KEY, "-inf", `(${entry.timestamp - DAY_MS}`),
+        "Relayer spend ledger pruning failed",
+      );
+      await runStorageCommand(
+        () => redis.expire(SPEND_REDIS_KEY, 48 * 60 * 60),
+        "Relayer spend ledger expiry update failed",
+      );
     },
     async loadPendingHolds(timestamp = Date.now()): Promise<PendingSpendHold[]> {
-      if (!isSharedRedisReady(redis)) return [];
-      const raw = await redis.hgetall(PENDING_HOLD_REDIS_KEY);
+      if (!isSharedRedisReady(redis)) {
+        throw new RelayerStorageUnavailableError(
+          "Relayer pending-hold storage is not ready; refusing to trust process-local holds",
+        );
+      }
+      const raw = await runStorageCommand(
+        () => redis.hgetall(PENDING_HOLD_REDIS_KEY),
+        "Relayer pending-hold read failed; refusing to broadcast",
+      );
       const holds: PendingSpendHold[] = [];
       const stale: string[] = [];
       for (const [id, value] of Object.entries(raw ?? {})) {
@@ -205,13 +299,16 @@ export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
         }
       }
       if (stale.length > 0) {
-        await redis.hdel(PENDING_HOLD_REDIS_KEY, ...stale);
+        await runStorageCommand(
+          () => redis.hdel(PENDING_HOLD_REDIS_KEY, ...stale),
+          "Relayer pending-hold cleanup failed",
+        );
       }
       return holds;
     },
     async savePendingHold(hold: PendingSpendHold): Promise<void> {
       if (!isSharedRedisReady(redis)) {
-        throw new Error("Relayer pending-hold storage is unavailable");
+        throw new RelayerStorageUnavailableError("Relayer pending-hold storage is unavailable");
       }
       const payload = JSON.stringify({
         gasWei: hold.gasWei.toString(),
@@ -220,19 +317,63 @@ export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
         expiresAt: hold.expiresAt,
         ...(hold.txHash ? { txHash: hold.txHash } : {}),
       });
-      await redis.hset(PENDING_HOLD_REDIS_KEY, hold.id, payload);
-      await redis.expire(PENDING_HOLD_REDIS_KEY, Math.ceil(DAY_MS / 1_000));
+      await runStorageCommand(
+        () => redis.hset(PENDING_HOLD_REDIS_KEY, hold.id, payload),
+        "Relayer pending-hold write failed",
+      );
+      await runStorageCommand(
+        () => redis.expire(PENDING_HOLD_REDIS_KEY, Math.ceil(DAY_MS / 1_000)),
+        "Relayer pending-hold expiry update failed",
+      );
     },
     async deletePendingHold(id: string): Promise<void> {
       if (!isSharedRedisReady(redis)) return;
-      await redis.hdel(PENDING_HOLD_REDIS_KEY, id);
+      await runStorageCommand(
+        () => redis.hdel(PENDING_HOLD_REDIS_KEY, id),
+        "Relayer pending-hold delete failed",
+      );
+    },
+    async claimPendingNonce(key: string, token: string, ttlMs: number): Promise<boolean> {
+      if (!isSharedRedisReady(redis)) {
+        throw new RelayerStorageUnavailableError(
+          "Relayer pending-nonce storage is not ready; refusing to submit a signed request",
+        );
+      }
+      const result = await runStorageCommand(
+        () =>
+          redis.set(
+            `${PENDING_NONCE_REDIS_PREFIX}${key}`,
+            token,
+            "PX",
+            ttlMs,
+            "NX",
+          ),
+        "Relayer pending-nonce claim failed; refusing to submit a signed request",
+      );
+      return result === "OK";
+    },
+    async releasePendingNonce(key: string, token: string): Promise<void> {
+      if (!isSharedRedisReady(redis)) return;
+      await runStorageCommand(
+        () =>
+          redis.eval(
+            RELEASE_PENDING_NONCE_SCRIPT,
+            1,
+            `${PENDING_NONCE_REDIS_PREFIX}${key}`,
+            token,
+          ),
+        "Relayer pending-nonce release failed",
+      );
     },
   };
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const PENDING_NONCE_CLAIM_TTL_MS = DAY_MS;
 const GWEI = 10n ** 9n;
 const ETH = 10n ** 18n;
+/** Process-local fallback only when no durable relayer persistence is configured. */
+const localPendingSignerNonces = new Set<string>();
 
 function num(env: string | undefined): number | null {
   if (!env || !env.trim()) return null;
@@ -310,8 +451,11 @@ export class RelayerGuard {
     let remote: SpendEntry[] = [];
     try {
       remote = await this.persistence.load(timestamp);
-    } catch {
-      return;
+    } catch (err) {
+      throw this.authoritativeStorageError(
+        err,
+        "Relayer spend ledger read failed; refusing to broadcast",
+      );
     }
     const known = new Set(this.spend.map((e) => spendIdentity(e)));
     for (const entry of remote) {
@@ -333,6 +477,11 @@ export class RelayerGuard {
   private readonly reservedByScope = new Map<string, bigint>();
   /** Durable in-flight holds loaded from / written to shared Redis. */
   private readonly pendingHolds = new Map<string, PendingSpendHold>();
+
+  /** Whether this guard was configured with shared relayer persistence. */
+  usesDurablePersistence(): boolean {
+    return this.persistence !== null;
+  }
 
   /** Whether the configured persistence supports distributed pending holds. */
   supportsDurableHolds(): boolean {
@@ -370,9 +519,15 @@ export class RelayerGuard {
   ): Promise<PendingSpendHoldHandle> {
     const persistence = this.persistence;
     if (!persistence?.savePendingHold || !persistence.deletePendingHold) {
-      throw new Error("Durable relayer pending-hold storage is not configured");
+      throw new RelayerStorageUnavailableError(
+        "Durable relayer pending-hold storage is not configured",
+      );
     }
     const createdAt = Date.now();
+    // Refuse a reservation unless the durable ledger and outstanding holds
+    // were just read successfully. A new replica must not reserve against
+    // stale process-local state during a Redis outage.
+    await this.hydrateSpend(createdAt);
     const hold: PendingSpendHold = {
       id: randomUUID(),
       gasWei: estimatedWei,
@@ -380,7 +535,14 @@ export class RelayerGuard {
       createdAt,
       expiresAt: createdAt + DAY_MS,
     };
-    await persistence.savePendingHold(hold);
+    try {
+      await persistence.savePendingHold(hold);
+    } catch (err) {
+      throw this.authoritativeStorageError(
+        err,
+        "Relayer pending-hold write failed; refusing to broadcast",
+      );
+    }
     this.pendingHolds.set(hold.id, hold);
     let current = hold;
     let released = false;
@@ -471,9 +633,12 @@ export class RelayerGuard {
     const perOrgCap = this.config.perOrgDailySpendCapEth ?? null;
     const hasSpendCaps =
       this.config.dailySpendCapEth !== null || perOrgCap !== null;
-    if (hasSpendCaps) {
+    if (hasSpendCaps || this.persistence) {
       // QT-03: hydrate durable spend before checking so a restart or a
       // second replica cannot reset the cap; count in-flight reservations.
+      // QT-69 review: any configured durable persistence must return an
+      // authoritative read, even when no spend caps are enabled, before a
+      // broadcast is allowed to proceed.
       await this.hydrateSpend();
     }
     const now = Date.now();
@@ -496,6 +661,71 @@ export class RelayerGuard {
         );
       }
     }
+  }
+
+  /**
+   * QT-69 review: atomically fence an identical unconfirmed signed request
+   * across replicas. Durable persistence uses a token-owned, bounded-TTL
+   * Redis SET NX claim and compare-and-delete release. Only when no shared
+   * persistence is configured does the process-local Set provide the fallback.
+   */
+  async claimPendingSignerNonce(
+    registry: Address,
+    signer: Address,
+    nonce: bigint,
+    operation: string,
+  ): Promise<{ release(): Promise<void> }> {
+    const key = `${registry.toLowerCase()}:${signer.toLowerCase()}:${nonce.toString()}`;
+    const pendingError = () =>
+      new RelayerNoncePendingError(
+        `Relayer busy: an identical ${operation} request (nonce ${nonce.toString()}) is still pending confirmation; retry later`,
+      );
+    const persistence = this.persistence;
+    if (!persistence) {
+      if (localPendingSignerNonces.has(key)) throw pendingError();
+      localPendingSignerNonces.add(key);
+      let released = false;
+      return {
+        release: async () => {
+          if (released) return;
+          released = true;
+          localPendingSignerNonces.delete(key);
+        },
+      };
+    }
+    if (!persistence.claimPendingNonce || !persistence.releasePendingNonce) {
+      throw new RelayerStorageUnavailableError(
+        "Relayer pending-nonce claim storage is not configured; refusing to submit",
+      );
+    }
+    const token = randomUUID();
+    let claimed: boolean;
+    try {
+      claimed = await persistence.claimPendingNonce(
+        key,
+        token,
+        PENDING_NONCE_CLAIM_TTL_MS,
+      );
+    } catch (err) {
+      throw this.authoritativeStorageError(
+        err,
+        "Relayer pending-nonce claim failed; refusing to submit a signed request",
+      );
+    }
+    if (!claimed) throw pendingError();
+    let released = false;
+    return {
+      release: async () => {
+        if (released) return;
+        released = true;
+        try {
+          await persistence.releasePendingNonce?.(key, token);
+        } catch {
+          // Compare-and-delete is best effort; the bounded TTL is the final
+          // release so a failed cleanup can never allow an early duplicate.
+        }
+      },
+    };
   }
 
   snapshot(relayerAddress: Address | null): RelayerFinancialSnapshot {
@@ -531,8 +761,11 @@ export class RelayerGuard {
     let remote: PendingSpendHold[];
     try {
       remote = await persistence.loadPendingHolds(timestamp);
-    } catch {
-      return;
+    } catch (err) {
+      throw this.authoritativeStorageError(
+        err,
+        "Relayer pending-hold read failed; refusing to broadcast",
+      );
     }
     const spendTx = new Set(
       durableSpend
@@ -559,6 +792,12 @@ export class RelayerGuard {
     }
     this.pendingHolds.clear();
     for (const [id, hold] of next) this.pendingHolds.set(id, hold);
+  }
+
+  private authoritativeStorageError(err: unknown, message: string): Error {
+    return err instanceof RelayerStorageUnavailableError
+      ? err
+      : new RelayerStorageUnavailableError(message);
   }
 }
 
