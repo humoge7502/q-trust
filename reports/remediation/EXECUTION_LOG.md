@@ -117,18 +117,3 @@
   #242, #243, #244, #245, #246, #247, #253, #278, #281, #283, #284. Do not duplicate existing open
   PRs #297, #302, #303, #316, #318, #319, #321, #322, #328, #329, #330, #331, #332, #334, #336,
   #337, #338, #342, #343, #344, #345, #346, #347, #349, #352.
-
-## QT-93 response-schema and CI follow-up (2026-12-30 05:25 UTC)
-
-- Preserved concurrent `7f03bc0` request-schema contract work and added merged-main CI repairs in
-  `4f0734d` (direct plugin registration in QT-77/QT-103 tests for tests-inclusive typecheck; removed
-  unnecessary `async` from `commitMemorySubscriptionChange` to restore the 298/298 lint ratchet).
-- Added response-schema contract ratchet `b604a36`: compares live-declared JSON response schemas per
-  status against documented operations, pins 30 pre-existing gaps by digest in
-  `backend/openapi-response-schema-baseline.json`, rejects new/changed and stale entries, and adds
-  negative fixture regressions. `openapi:check` now reports route-table (64 known missing live
-  operations on the frozen baseline), request-schema (51 pinned), and response-schema (30 pinned)
-  gates separately.
-- Verification: OpenAPI fixture suite 14 passed; typecheck pass; lint 0 errors/298 warnings; build
-  pass; full backend suite 99 files / 912 passed / 2 skipped at `4f0734d`. Repeated owner review
-  remains required; final OpenAPI regeneration and CI wiring are deferred until #379/#358/#393.
