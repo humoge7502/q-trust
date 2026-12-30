@@ -1,4 +1,4 @@
--- Migration 016: canonical reorg reconstruction (QT-57 review).
+-- Migration 019: canonical reorg reconstruction (QT-57 review).
 -- Append-only. Applied by the versioned PostgreSQL migration runner (QT-85);
 -- initSchema/schema.sql intentionally does not mount it.
 --

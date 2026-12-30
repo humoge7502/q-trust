@@ -713,7 +713,7 @@ export async function startIndexer(): Promise<void> {
       }
     } catch (err) {
       console.warn(
-        "Indexer disabled: created_block_number columns are missing or partial; apply migration 016_indexer_reorg_reconstruction.sql (QT-57). API reads will use direct RPC:",
+        "Indexer disabled: created_block_number columns are missing or partial; apply migration 019_indexer_reorg_reconstruction.sql (QT-57). API reads will use direct RPC:",
         err,
       );
       started = false;

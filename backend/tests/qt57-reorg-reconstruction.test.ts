@@ -64,10 +64,10 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
     indexer = await import("../src/services/indexer.js");
     await indexer.initSchema();
     // QT-57 review: the created_block_number columns are migration-owned
-    // (016), not part of schema.sql; apply it the way the versioned runner does.
+    // (019), not part of schema.sql; apply it the way the versioned runner does.
     await db.query(
       await readFile(
-        new URL("../src/db/migrations/016_indexer_reorg_reconstruction.sql", import.meta.url),
+        new URL("../src/db/migrations/019_indexer_reorg_reconstruction.sql", import.meta.url),
         "utf-8",
       ),
     );
