@@ -149,6 +149,10 @@ services:
       # login-refresh path failed.
       - ./backend/src/db/migrations/003_enterprise_auth.sql:/docker-entrypoint-initdb.d/03_enterprise_auth.sql:ro
       - ./backend/src/db/migrations/004_enterprise_roles_expansion.sql:/docker-entrypoint-initdb.d/04_enterprise_roles_expansion.sql:ro
+      # 018_indexer_dead_letters is deliberately NOT mounted here: initdb runs
+      # before the one-shot migrate service, and extra indexer-owned tables on a
+      # fresh volume would no longer match the frozen legacy baseline that the
+      # QT-85 runner adopts. The runner adopts schema+001-004 then applies 018.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qtrust} -d ${POSTGRES_DB:-qtrust}"]
       interval: 5s
