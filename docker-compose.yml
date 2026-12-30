@@ -147,7 +147,6 @@ services:
       # insert/claim fails and deliveries fall back to non-durable inline
       # sends. Existing databases: the owner applies the same file manually
       # (docs/production/DEPLOYMENT_GUIDE.md §4) — runtime DDL stays disabled.
-      - ./backend/src/db/migrations/015_webhook_outbox_leases.sql:/docker-entrypoint-initdb.d/15_webhook_outbox_leases.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qtrust} -d ${POSTGRES_DB:-qtrust}"]
       interval: 5s
