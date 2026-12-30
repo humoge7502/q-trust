@@ -22,9 +22,14 @@ mismatch in that window becomes the fork point. Rows whose latest event is at
 or after the fork are purged, but each row retains its `created_block_number`;
 every stream rewinds to the minimum of the fork and the earliest affected
 creation block so canonical registration and updates are replayed in order,
-including correct ownership. Existing rows backfilled at upgrade time use
-their last observed block because older creation history is not recoverable;
-rows created after upgrade retain the exact creation block.
+including correct ownership. Rows created after upgrade retain the exact
+creation block. Existing rows are left with `created_block_number = NULL` by
+the migration because their original creation block is not recoverable from
+the old schema. If a reorg purge touches any such unknown row, the purge
+transaction rolls back, stream cursors stay unchanged, and the indexer
+disables itself (readers use direct RPC) until an operator performs a canonical
+read-model rebuild. Guessing from the last observed block would under-rewind
+the replay and reintroduce the data-loss bug.
 
 Every read service checks Postgres first and falls back to direct RPC reads
 when the DB is absent/unavailable — the API degrades in capability (no deep
