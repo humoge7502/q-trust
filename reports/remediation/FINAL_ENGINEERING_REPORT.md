@@ -57,7 +57,7 @@ dated tracker snapshot still lists those two rows as `PR_OPEN`.
   in review).
 - **Indexer / webhooks / evidence:** event owner resolution for revocation/retirement/verification
   webhooks and BigInt-safe payload serialization (`#352`, `#329`), leased/restarted/signed outbox
-  (`#354` in review), reorg reconstruction (`#392` + migration 016 in review), leased leader
+  (`#354` in review), reorg reconstruction (`#392` + migration 019, renumbered from 016, in review), leased leader
   failover (`#385` + migration 017 in review), readiness-aware fallbacks with per-stream cursors
   (`#369` in review), poison-event dead letters/confirmation depth (`#398` in review), evidence
   anchoring job and historical anchor verification (`#378` in review), Redis-durable subscription
@@ -158,7 +158,7 @@ Each merged fix carries at least one revert-proven regression test recorded in
 this continuation session:
 
 - `#392` (QT-57): `backend/tests/indexer.test.ts` fail-closed test when reorg migration columns are
-  missing; `backend/tests/qt57-reorg-reconstruction.test.ts` applies migration 016 like the runner.
+  missing; `backend/tests/qt57-reorg-reconstruction.test.ts` applies migration 019 like the runner.
 - `#385` (QT-58): `backend/tests/indexer.test.ts` fail-closed test when `indexer_leader_lease` is
   missing; `backend/tests/qt58-indexer-leader.test.ts` applies migration 017.
 - `#398` (QT-84, **not pushed** — superseded by concurrent commit `f60b5a8`): confirmation-depth
@@ -191,8 +191,9 @@ this continuation session:
   Migrations added by open PRs: 005 (tenant snapshots), 006 (KMS), 007 (audit hash version),
   008 (security events), 009 (indexer readiness), 010 (scanner proxy), 011 (billing inbox),
   012 (tenant key lifecycle), 013 (checkout), 014 (session family), 015 (outbox leases),
-  016 (reorg created-block), 017 (leader lease), 018 (indexer resilience).
-- New in this continuation: `016_indexer_reorg_reconstruction.sql` (`#392`) and
+  016 (evidence org_id, `#389`), 017 (leader lease), 018 (indexer resilience), 019 (reorg created-block, `#392`).
+- New in this continuation: `019_indexer_reorg_reconstruction.sql` (`#392`, renumbered from 016 in
+  `f8420da` after `#389` claimed `016_evidence_org_id.sql` on `#377`) and
   `017_indexer_leader_lease.sql` (`#385`), both append-only, idempotent, applied only by the runner;
   startup guards disable the indexer with a clear warning when they are absent.
 
@@ -242,10 +243,10 @@ this continuation session:
 
 | Command (worktree) | Result |
 |---|---|
-| `npm --prefix backend test -- tests/indexer.test.ts` (wt-392, after migration 016 + guard + new fail-closed test) | **13 passed** (1 file) |
-| `QTRUST_TEST_POSTGRES_URL=postgresql://qtrust:***@127.0.0.1:55432/qt57_test npm --prefix backend test -- tests/qt57-reorg-reconstruction.test.ts` | **1 passed** (real PostgreSQL 16, migration 016 applied) |
+| `npm --prefix backend test -- tests/indexer.test.ts` (wt-392, after migration 019 + guard + new fail-closed test) | **13 passed** (1 file) |
+| `QTRUST_TEST_POSTGRES_URL=postgresql://qtrust:***@127.0.0.1:55432/qt57_test npm --prefix backend test -- tests/qt57-reorg-reconstruction.test.ts` | **1 passed** (real PostgreSQL 16, migration 019 applied) |
 | `npm --prefix backend run typecheck` (wt-392) | **passed** (`tsc -p tsconfig.json --noEmit`) |
-| psql: apply `016_indexer_reorg_reconstruction.sql` twice to a base-schema DB + backfill check | idempotent; `0xbackfill|77|77` backfill verified |
+| psql: apply `019_indexer_reorg_reconstruction.sql` twice to a base-schema DB + backfill check | idempotent; `0xbackfill|77|77` backfill verified |
 | `npm --prefix backend test -- tests/indexer.test.ts` (wt-385, after migration 017 + guard + new fail-closed test) | **14 passed** |
 | `QTRUST_TEST_PG_URL=postgresql://qtrust:***@127.0.0.1:55432/postgres npm --prefix backend test -- tests/qt58-indexer-leader.test.ts` | **1 passed** (multi-replica failover on real PostgreSQL) |
 | `npm --prefix backend run typecheck` (wt-385) | **passed** |
@@ -264,7 +265,8 @@ this continuation session:
 
 - Merged `#349`, `#371`, `#333`, `#394`, `#405`, `#406`, `#403`, `#390`: required checks passed before
   merge (owner squash merges).
-- `#392` at `72abcb0`: **41 success, 3 skipped, 1 neutral, 0 failed**.
+- `#392` at `72abcb0`: **41 success, 3 skipped, 1 neutral, 0 failed**; migration renumber at
+  `f8420da` keeps CI re-running (no schema/behaviour change).
 - `#354` at `2f731b1`: **42 success, 3 skipped, 1 neutral, 0 failed** (gitleaks failure from
   `0f6d0c7` fixed by `5abd003` + `c12fb19`).
 - `#385`, `#373`, `#397` had queued/pending contexts at snapshot after concurrent pushes; `#397`'s
@@ -290,7 +292,7 @@ this continuation session:
 | PR | Branch | Commit(s) | Summary |
 |---|---|---|---|
 | `#354` | `fix/qt56-webhook-outbox` | `5abd003`, `c12fb19`, `f08b88f` | Value-scoped gitleaks allowlist for the historical test fixture; replaced the literal with a runtime-composed non-secret value; merged concurrent branch commits |
-| `#392` | `fix/qt57-reorg-reconstruction` | `72abcb0` | Migration 016 for `created_block_number`, revert schema.sql DDL, fail-closed startup guard, updated real-PG test, new missing-migration regression |
+| `#392` | `fix/qt57-reorg-reconstruction` | `72abcb0`, `f8420da` | Migration 019 (renumbered from 016 to avoid `#389` collision) for `created_block_number`, revert schema.sql DDL, fail-closed startup guard, updated real-PG test, new missing-migration regression |
 | `#385` | `fix/qt58-indexer-leader-failover` | `04eb9a7` | Migration 017 for `indexer_leader_lease`, revert schema.sql DDL, fail-closed startup guard, real-PG test applies migration, new missing-migration regression |
 | `#373` | `fix/qt98-normalized-hydration` | `47c7e6a`, `0932a45` | Merged advancing parent `#377` branch twice, resolved `.env.example`/`DEPLOYMENT_GUIDE.md`/`docker-compose.yml`/`qt85-migration-runner.test.ts` conflicts preserving restricted-role guidance |
 | `#379` | `fix/qt75-rpc-read-freshness` | `a783ad0` | Merged advancing parent `#369` branch, resolved `verify.ts` snapshot-read conflict keeping block-pinned reads |
