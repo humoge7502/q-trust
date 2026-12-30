@@ -81,6 +81,7 @@ describe.skipIf(!PG_TEST_URL)(
         QTRUST_MIGRATION_REGISTRY_ADDRESS: "0x3333333333333333333333333333333333333333",
         QTRUST_AUDIT_REGISTRY_ADDRESS: "0x4444444444444444444444444444444444444444",
         QTRUST_INDEXER_FROM_BLOCK: "100",
+        QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
         QTRUST_INDEXER_POLL_MS: "120",
         QTRUST_INDEXER_LEASE_TTL_MS: "900",
         QTRUST_INDEXER_HEARTBEAT_MS: "150",
@@ -120,11 +121,13 @@ describe.skipIf(!PG_TEST_URL)(
       const adminUrl = new URL(PG_TEST_URL);
       adminUrl.pathname = "/postgres";
       adminPool = new pg.Pool({ connectionString: adminUrl.toString() });
+      adminPool.on("error", () => undefined);
       await adminPool.query(`CREATE DATABASE "${databaseName}"`);
 
       const testUrl = new URL(PG_TEST_URL);
       testUrl.pathname = `/${databaseName}`;
       databasePool = new pg.Pool({ connectionString: testUrl.toString() });
+      databasePool.on("error", () => undefined);
 
       // Existing deployment: frozen baseline + pre-existing processed blocks.
       await databasePool.query(
@@ -163,6 +166,18 @@ describe.skipIf(!PG_TEST_URL)(
       };
       await applyMigration();
       await applyMigration();
+      for (const migration of [
+        "009_indexer_readiness.sql",
+        "018_indexer_dead_letters.sql",
+        "019_indexer_reorg_reconstruction.sql",
+      ]) {
+        await databasePool.query(
+          await readFile(
+            new URL(`../src/db/migrations/${migration}`, import.meta.url),
+            "utf-8",
+          ),
+        );
+      }
 
       const existing = await databasePool.query(
         "SELECT block_number::text AS block_number, block_hash FROM processed_blocks ORDER BY block_number",
@@ -224,6 +239,9 @@ describe.skipIf(!PG_TEST_URL)(
       runtimeUrl.password = rolePassword;
       restrictedUrl = runtimeUrl.toString();
       runtimePool = new pg.Pool({ connectionString: restrictedUrl });
+      // DROP DATABASE ... WITH (FORCE) during teardown can otherwise surface
+      // an unhandled idle-client 57P01 from this fixture pool.
+      runtimePool.on("error", () => undefined);
       const currentUser = await runtimePool.query("SELECT current_user AS role");
       expect(currentUser.rows[0]?.role).toBe(roleName);
 

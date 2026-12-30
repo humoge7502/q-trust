@@ -39,6 +39,7 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
       NODE_ENV: "test",
       QTRUST_PG_URL: databaseUrl,
       QTRUST_INDEXER_FROM_BLOCK: "100",
+      QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
       QTRUST_INDEXER_POLL_MS: "250",
       QTRUST_INDEXER_LEASE_TTL_MS: "600",
       QTRUST_INDEXER_HEARTBEAT_MS: "120",
@@ -82,22 +83,34 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
     const adminUrl = new URL(PG_TEST_URL);
     adminUrl.pathname = "/postgres";
     adminPool = new pg.Pool({ connectionString: adminUrl.toString() });
+    // Teardown drops the disposable database with FORCE. Idle clients can emit
+    // FATAL 57P01 while the pool is being closed; handle it in the fixture so
+    // Vitest does not report a green test as an unhandled process error.
+    adminPool.on("error", () => undefined);
     await adminPool.query(`CREATE DATABASE "${databaseName}"`);
     const testUrl = new URL(PG_TEST_URL);
     testUrl.pathname = `/${databaseName}`;
     databaseUrl = testUrl.toString();
     databasePool = new pg.Pool({ connectionString: databaseUrl });
+    databasePool.on("error", () => undefined);
 
     // QT-58 review: schema is owner-applied; the runtime never executes DDL.
     await databasePool.query(
       await readFile(new URL("../src/db/schema.sql", import.meta.url), "utf-8"),
     );
-    await databasePool.query(
-      await readFile(
-        new URL("../src/db/migrations/017_indexer_leader_leases.sql", import.meta.url),
-        "utf-8",
-      ),
-    );
+    for (const migration of [
+      "009_indexer_readiness.sql",
+      "017_indexer_leader_leases.sql",
+      "018_indexer_dead_letters.sql",
+      "019_indexer_reorg_reconstruction.sql",
+    ]) {
+      await databasePool.query(
+        await readFile(
+          new URL(`../src/db/migrations/${migration}`, import.meta.url),
+          "utf-8",
+        ),
+      );
+    }
 
     const leaderA = await loadReplica();
     await leaderA.startIndexer();

@@ -6,6 +6,12 @@ const PG_URL = process.env.QTRUST_TEST_POSTGRES_URL?.trim();
 const describePostgres = PG_URL ? describe : describe.skip;
 
 const ORG_ADDRESS = "0x1111111111111111111111111111111111111111";
+const INDEXER_MIGRATIONS = [
+  "009_indexer_readiness.sql",
+  "017_indexer_leader_leases.sql",
+  "018_indexer_dead_letters.sql",
+  "019_indexer_reorg_reconstruction.sql",
+] as const;
 
 const hoisted = vi.hoisted(() => ({
   head: 200n,
@@ -53,6 +59,7 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       QTRUST_PG_URL: PG_URL,
       QTRUST_INDEXER_FROM_BLOCK: "100",
       QTRUST_INDEXER_POLL_MS: "50",
+      QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
       QTRUST_INDEXER_REORG_DEPTH: "12",
       QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS: "1000",
       QTRUST_ASSET_REGISTRY_ADDRESS: "0x1111111111111111111111111111111111111111",
@@ -61,30 +68,33 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       QTRUST_AUDIT_REGISTRY_ADDRESS: "0x4444444444444444444444444444444444444444",
     };
     db = new Pool({ connectionString: PG_URL });
+    await db.query(
+      await readFile(new URL("../src/db/schema.sql", import.meta.url), "utf-8"),
+    );
+    for (const migration of INDEXER_MIGRATIONS) {
+      await db.query(
+        await readFile(
+          new URL(`../src/db/migrations/${migration}`, import.meta.url),
+          "utf-8",
+        ),
+      );
+    }
     indexer = await import("../src/services/indexer.js");
     await indexer.initSchema();
-    // QT-57 review: the created_block_number columns are migration-owned
-    // (019), not part of schema.sql; apply it the way the versioned runner does.
     await db.query(
-      await readFile(
-        new URL("../src/db/migrations/019_indexer_reorg_reconstruction.sql", import.meta.url),
-        "utf-8",
-      ),
-    );
-    await db.query(
-      "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state",
+      "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state, indexer_events, indexer_dead_letters, indexer_leader_lease",
     );
   });
 
-  afterEach(() => {
-    indexer?.stopIndexer();
+  afterEach(async () => {
+    await indexer?.stopIndexer();
     hoisted.blockHashes.clear();
     hoisted.logsByEvent = {};
     hoisted.head = 200n;
   });
 
   afterAll(async () => {
-    indexer?.stopIndexer();
+    await indexer?.stopIndexer();
     process.env = originalEnv;
     await db?.end();
   });
@@ -99,24 +109,18 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
     }
   }
 
-  /** Wait until the failed indexer start has actually released the leader lock. */
-  async function waitForLeaderLockRelease(timeoutMs = 5000): Promise<void> {
+  /** Wait until the failed indexer start has actually released the cluster lease. */
+  async function waitForLeaderLeaseRelease(timeoutMs = 5000): Promise<void> {
     const start = Date.now();
     for (;;) {
-      const client = await db.connect();
-      try {
-        const res = await client.query(
-          "SELECT pg_try_advisory_lock(7326010::bigint) AS locked",
-        );
-        if (res.rows[0]?.locked === true) {
-          await client.query("SELECT pg_advisory_unlock(7326010::bigint)");
-          return;
-        }
-      } finally {
-        client.release();
+      const res = await db.query(
+        "SELECT (expires_at > now()) AS active FROM indexer_leader_lease WHERE lease_name = 'primary'",
+      );
+      if (!res.rowCount || res.rows[0]?.active !== true) {
+        return;
       }
       if (Date.now() - start > timeoutMs) {
-        throw new Error("indexer leader lock was not released");
+        throw new Error("indexer leader lease was not released");
       }
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -224,7 +228,7 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
 
   it("leaves pre-migration rows unknown, fails closed on reorg, and stays disabled across an immediate retry", async () => {
     await db.query(
-      "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state",
+      "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state, indexer_events, indexer_dead_letters, indexer_leader_lease",
     );
     for (const table of ["assets", "attestations", "migrations", "audits"]) {
       await db.query(`ALTER TABLE ${table} DROP COLUMN IF EXISTS created_block_number`);
@@ -284,7 +288,7 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
     // Retry immediately, well inside the reorg-check interval. The failed
     // start must have released the leader lock so this attempt really reaches
     // reorg validation; the explicit start must re-check before any polling.
-    await waitForLeaderLockRelease();
+    await waitForLeaderLeaseRelease();
     await indexer.startIndexer();
 
     expect(indexer.getIndexerStatus()).toMatchObject({ running: false, leader: false });
