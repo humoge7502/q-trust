@@ -473,6 +473,42 @@ describe("QT-69 relayer write reconciliation", () => {
     expect(waitForTransactionReceipt).toHaveBeenCalledTimes(1);
   });
 
+  it("runs the caller beforeBroadcast fence after preflight and again inside fenced signing", async () => {
+    let fenceCalls = 0;
+    const beforeBroadcast = vi.fn(async () => {
+      fenceCalls += 1;
+      if (fenceCalls === 2) throw new Error("evidence anchor lease lost");
+    });
+    writeContract.mockImplementationOnce(async (config: unknown) => {
+      const { account } = config as {
+        account?: { signTransaction: (tx: unknown, options?: unknown) => Promise<unknown> };
+      };
+      expect(account).toBeDefined();
+      await account!.signTransaction({}, {});
+      return TX_HASH;
+    });
+
+    await expect(
+      withRelayerContractWrite(
+        "0x" + "11".repeat(20) as `0x${string}`,
+        [],
+        "registerEvidence",
+        [],
+        { budgetScope: "system:evidence-anchor", beforeBroadcast },
+      ),
+    ).rejects.toThrow(/evidence anchor lease lost/);
+    expect(beforeBroadcast).toHaveBeenCalledTimes(2);
+    expect(writeContract).toHaveBeenCalledTimes(1);
+
+    // Pre-broadcast failure released the durable budget hold; retry fits the cap.
+    await expect(
+      registerCBOM(
+        { cbomHash: CBOM_HASH, metadataURI: "ipfs://fence-retry" },
+        { budgetScope: "org:tenant-b" },
+      ),
+    ).resolves.toEqual({ txHash: TX_HASH });
+  });
+
   it("fails closed when the lease is lost before broadcast, releases the budget hold, and records no spend", async () => {
     let resumeBalance!: () => void;
     const balanceGate = new Promise<void>((resolve) => {

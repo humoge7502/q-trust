@@ -127,13 +127,17 @@ function unwrapRelayerLeaseLost(err: unknown): unknown {
  * preparation and immediately before submission, so a lease lost mid-prep
  * fails closed instead of broadcasting.
  */
-function leaseFencedAccount(lease: RelayerLease | undefined): PrivateKeyAccount | null {
-  if (!lease) return null;
+function leaseFencedAccount(
+  lease: RelayerLease | undefined,
+  beforeBroadcast?: () => Promise<void>,
+): PrivateKeyAccount | null {
+  if (!lease && !beforeBroadcast) return null;
   const account = getRelayerAccount();
   const fenced: PrivateKeyAccount = {
     ...account,
     signTransaction: async (transaction, options) => {
-      await lease.assertHeld();
+      if (lease) await lease.assertHeld();
+      await beforeBroadcast?.();
       return account.signTransaction(transaction, options);
     },
   };
@@ -141,8 +145,11 @@ function leaseFencedAccount(lease: RelayerLease | undefined): PrivateKeyAccount 
 }
 
 /** Extra writeContract options carrying the lease-fenced account. */
-function leaseWriteOptions(lease: RelayerLease | undefined): { account?: PrivateKeyAccount } {
-  const account = leaseFencedAccount(lease);
+function leaseWriteOptions(
+  lease: RelayerLease | undefined,
+  beforeBroadcast?: () => Promise<void>,
+): { account?: PrivateKeyAccount } {
+  const account = leaseFencedAccount(lease, beforeBroadcast);
   return account ? { account } : {};
 }
 
@@ -496,6 +503,12 @@ export interface RelayerWriteOptions {
 
 export interface RelayerContractWriteOptions extends RelayerWriteOptions {
   operation?: string;
+  /**
+   * Async ownership fence invoked after the queue and financial preflight, and
+   * again inside the fenced signing step after viem's nonce/gas/fee RPC
+   * preparation. Use this for caller-owned distributed leases.
+   */
+  beforeBroadcast?: () => Promise<void>;
 }
 
 /**
@@ -517,15 +530,17 @@ export async function withRelayerContractWrite(
   const write = await withRelayerQueue((lease) =>
     withFinancialGuard(
       scope,
-      () =>
-        getWalletClient().writeContract({
+      async () => {
+        await options.beforeBroadcast?.();
+        return getWalletClient().writeContract({
           address,
           abi,
           functionName,
           args,
-          ...leaseWriteOptions(lease),
+          ...leaseWriteOptions(lease, options.beforeBroadcast),
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } as any),
+        } as any);
+      },
       lease,
     ),
   );
