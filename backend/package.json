@@ -9,7 +9,7 @@
     "node": ">=22.15.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/copy-db-assets.mjs",
     "start": "node dist/server.js",
     "dev": "tsx src/server.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -20,12 +20,14 @@
     "certify:issuer": "tsx scripts/issuer-identity.ts",
     "certify:fixture": "tsx scripts/make-certification-fixture.ts",
     "certify:bench": "tsx scripts/bench-certification.ts",
+    "migrate": "tsx src/db/migrate.ts",
+    "migrate:prod": "node dist/db/migrate.js",
     "test:mutation": "stryker run"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.1",
-    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/rate-limit": "^11.3.1",
     "@fastify/swagger": "^9.9.5",
     "@fastify/swagger-ui": "^6.1.5",
     "@fastify/type-provider-typebox": "^6.3.1",
