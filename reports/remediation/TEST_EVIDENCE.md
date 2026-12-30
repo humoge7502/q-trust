@@ -1,6 +1,6 @@
 # Remediation Test Evidence
 
-**Recorded:** 2026-12-27 12:50 UTC; updated 2026-12-30 09:45 UTC (post-merge snapshot; CI_VERIFIED evidence index extended)
+**Recorded:** 2026-12-27 12:50 UTC; updated 2026-12-30 13:00 UTC (post-merge snapshot; CI_VERIFIED evidence index extended)
 **Scope:** local and GitHub CI evidence for the round-1 fixes, the round-2 QT-67 fix, the
 review-response fixes (#332/#337/#338/#334), the QT-55 (#352) fix, the merged-fix evidence
 index and the 2026-12-29 post-merge snapshot. No production deployment or testnet transaction is claimed.

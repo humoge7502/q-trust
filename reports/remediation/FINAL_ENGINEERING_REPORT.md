@@ -1,9 +1,9 @@
 # Q-Trust — Final Engineering Report
 
-**Snapshot:** 2026-12-29 20:37 UTC; live refresh 2026-12-30 09:05 UTC: `#377` migration runner merged (`aae0c28`), `#413` test isolation merged (`56591a5`), all four Dependabot PRs merged. Open issues are **30** (parent `#227` + 29 QT findings) and open PRs are **32** (29 issue PRs + `#415` integration PR + this docs PR `#412` + Dependabot `#414`).
+**Snapshot:** 2026-12-29 20:37 UTC; live refresh 2026-12-30 13:00 UTC: `#377` migration runner merged (`aae0c28`), `#413` test isolation merged (`56591a5`), backend minimatch `#414` merged (`210dde6`). Open issues are **30** (parent `#227` + 29 QT findings) and open PRs are **32** (29 issue PRs + `#415` integration PR + this docs PR `#412` + frontend dependency `#416`).
 **Repository:** https://github.com/humoge7502/q-trust
-**Main at snapshot:** `56591a5` (`test(backend): isolate evidence ledger files across test runs (#413)`) — `6561566` at the 04:35 UTC refresh, `0fe9665` at the 20:37 UTC snapshot
-**Authoritative live tracker:** [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md) (dated snapshot; this report carries the later 20:37 UTC inventory)
+**Main at snapshot:** `210dde6` (`chore(deps): bump minimatch from 11.0.13 to 11.0.31 in /backend (#414)`) — `56591a5` at the 09:45 refresh, `6561566` at the 04:35 refresh, `0fe9665` at the 20:37 snapshot
+**Authoritative live tracker:** [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md) (dated snapshot; this report carries the later 13:00 UTC inventory)
 **Evidence index:** [TEST_EVIDENCE.md](TEST_EVIDENCE.md) · **Round log:** [EXECUTION_LOG.md](EXECUTION_LOG.md)
 
 > **Scope of claims.** This report distinguishes what was merged, what is locally tested, what is

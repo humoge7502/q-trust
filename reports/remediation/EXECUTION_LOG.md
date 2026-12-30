@@ -173,3 +173,10 @@
   warnings (`5952832`). #373's post-#377 tree passed 22 real-PG tests. #415 combined
   QT-84/QT-102 indexer tests passed 66 targeted tests.
 - No PR was merged, closed, force-pushed, or deleted by this round.
+
+## Continuation round — 2026-12-30 13:00 UTC (main `210dde6`)
+
+- Backend minimatch #414 merged as `210dde6`; frontend dependency #416 remains open.
+- PR #412's tracker table, parent-audit evidence count, and 37-row merged-fix evidence index
+  were refreshed and pushed through `351863b`.
+- No PR was merged, closed, force-pushed, or deleted by this round.
