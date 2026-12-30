@@ -160,3 +160,4 @@
 - Next actions: owner review/merge of the 30 remediation PRs (migration runner #377 first),
   Dependabot #407–#410 review, staging migration + restricted-role rollout, external validation.
 - Post-snapshot merge: Dependabot PR #407 merged as `3fa0b86` (20:4x UTC); #408–#410 remain open. The final report records this post-snapshot note; no technical content changed.
+- Post-snapshot merges (2026-12-30 04:35 UTC): Dependabot PRs #408 (`6561566`), #409 (`e46acce`), #410 (`7e01412`) merged (with #407 `3fa0b86`); 162 merged PRs, 31 open PRs (30 remediation + docs report PR #412), 31 open issues. Also renumbered the QT-57 migration to 019 at `f8420da` to avoid #389's 016.
