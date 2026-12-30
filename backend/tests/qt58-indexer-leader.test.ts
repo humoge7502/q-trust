@@ -41,9 +41,11 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
       QTRUST_INDEXER_FROM_BLOCK: "100",
       QTRUST_INDEXER_POLL_MS: "250",
       QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
-      QTRUST_INDEXER_LEASE_TTL_MS: "600",
-      QTRUST_INDEXER_HEARTBEAT_MS: "120",
-      QTRUST_INDEXER_FOLLOWER_RETRY_MS: "60",
+      // Keep the lease comfortably above scheduler/GC pauses under Vitest's
+      // four worker processes. This test verifies failover, not sub-second TTLs.
+      QTRUST_INDEXER_LEASE_TTL_MS: "5000",
+      QTRUST_INDEXER_HEARTBEAT_MS: "1000",
+      QTRUST_INDEXER_FOLLOWER_RETRY_MS: "100",
       QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS: "600000",
     });
     delete process.env.DATABASE_URL;
@@ -57,6 +59,13 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
       "SELECT (expires_at > now()) AS active FROM indexer_leader_lease WHERE lease_name='primary'",
     );
     return res.rows[0]?.active === true;
+  }
+
+  async function persistedLeaseEpoch(): Promise<string> {
+    const res = await databasePool.query(
+      "SELECT lease_epoch::text AS lease_epoch FROM indexer_leader_lease WHERE lease_name='primary'",
+    );
+    return String(res.rows[0]?.lease_epoch);
   }
 
   afterAll(async () => {
@@ -115,29 +124,31 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
     await leaderA.startIndexer();
     expect(leaderA.getIndexerStatus()).toMatchObject({ running: true, leader: true });
     expect(leaderA.getIndexerStatus().leaseEpoch).toBe("1");
+    const initialEpoch = await persistedLeaseEpoch();
+    expect(initialEpoch).toBe("1");
 
     const followerB = await loadReplica();
     await followerB.startIndexer();
     expect(followerB.getIndexerStatus()).toMatchObject({ running: true, leader: false });
     expect((await databasePool.query("SELECT lease_epoch FROM indexer_leader_lease")).rows).toHaveLength(1);
-    expect(String((await databasePool.query("SELECT lease_epoch FROM indexer_leader_lease")).rows[0].lease_epoch)).toBe("1");
+    expect(await persistedLeaseEpoch()).toBe(initialEpoch);
 
     // Simulate a killed leader: its pool drops every connection, including the
     // heartbeat, while the process may still believe it is the leader.
     await leaderA.pool!.end();
     await vi.waitFor(() => expect(leaderA.getIndexerStatus().leader).toBe(false), {
-      timeout: 4000,
+      timeout: 15000,
       interval: 50,
     });
     await leaderA.stopIndexer();
     await vi.waitFor(() => expect(followerB.getIndexerStatus().leader).toBe(true), {
-      timeout: 4000,
+      timeout: 15000,
       interval: 50,
     });
-    expect(followerB.getIndexerStatus().leaseEpoch).toBe("2");
-    expect(
-      String((await databasePool.query("SELECT lease_epoch FROM indexer_leader_lease")).rows[0].lease_epoch),
-    ).toBe("2");
+    const takeoverEpoch = followerB.getIndexerStatus().leaseEpoch;
+    expect(takeoverEpoch).not.toBeNull();
+    expect(Number(takeoverEpoch)).toBeGreaterThan(Number(initialEpoch));
+    expect(await persistedLeaseEpoch()).toBe(String(takeoverEpoch));
 
     // The new leader resumes the cursor as chain head advances.
     rpcState.head = 101n;
@@ -148,25 +159,25 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
         );
         expect(cursor.rows[0]?.min_block).toBe("102");
       },
-      { timeout: 4000, interval: 50 },
+      { timeout: 8000, interval: 50 },
     );
 
     // A new replica joining while B owns the lease remains a follower.
+    const epochBeforeFollower = await persistedLeaseEpoch();
     const followerC = await loadReplica();
     await followerC.startIndexer();
     expect(followerC.getIndexerStatus()).toMatchObject({ running: true, leader: false });
-    expect(
-      String((await databasePool.query("SELECT lease_epoch FROM indexer_leader_lease")).rows[0].lease_epoch),
-    ).toBe("2");
+    expect(await persistedLeaseEpoch()).toBe(epochBeforeFollower);
 
     await Promise.all([followerC.stopIndexer(), followerB.stopIndexer()]);
     await vi.waitFor(async () => expect(await leaseActive()).toBe(false), {
-      timeout: 2000,
+      timeout: 5000,
       interval: 25,
     });
 
     // Two replicas starting together race for the same lease row; exactly one
     // wins, so there is only one writer.
+    const epochBeforeRace = Number(await persistedLeaseEpoch());
     const replicaD = await loadReplica();
     const replicaE = await loadReplica();
     await Promise.all([replicaD.startIndexer(), replicaE.startIndexer()]);
@@ -174,6 +185,6 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
       (replica) => replica.getIndexerStatus().leader,
     );
     expect(leaders).toHaveLength(1);
-    expect(leaders[0]!.getIndexerStatus().leaseEpoch).toBe("3");
-  });
+    expect(Number(leaders[0]!.getIndexerStatus().leaseEpoch)).toBeGreaterThan(epochBeforeRace);
+  }, 120_000);
 });

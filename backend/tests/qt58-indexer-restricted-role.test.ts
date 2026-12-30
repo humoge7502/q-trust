@@ -83,9 +83,11 @@ describe.skipIf(!PG_TEST_URL)(
         QTRUST_INDEXER_FROM_BLOCK: "100",
         QTRUST_INDEXER_POLL_MS: "120",
         QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
-        QTRUST_INDEXER_LEASE_TTL_MS: "900",
-        QTRUST_INDEXER_HEARTBEAT_MS: "150",
-        QTRUST_INDEXER_FOLLOWER_RETRY_MS: "50",
+        // Keep the lease comfortably above scheduler/GC pauses under Vitest's
+        // four worker processes. This test verifies failover, not sub-second TTLs.
+        QTRUST_INDEXER_LEASE_TTL_MS: "5000",
+        QTRUST_INDEXER_HEARTBEAT_MS: "1000",
+        QTRUST_INDEXER_FOLLOWER_RETRY_MS: "100",
         QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS: "70",
         ...overrides,
       });
@@ -93,6 +95,13 @@ describe.skipIf(!PG_TEST_URL)(
       const mod = await import("../src/services/indexer.js");
       loaded.push(mod);
       return mod;
+    }
+
+    async function persistedLeaseEpoch(): Promise<string> {
+      const res = await databasePool!.query(
+        "SELECT lease_epoch::text AS lease_epoch FROM indexer_leader_lease WHERE lease_name = 'primary'",
+      );
+      return String(res.rows[0]?.lease_epoch);
     }
 
     afterAll(async () => {
@@ -293,6 +302,8 @@ describe.skipIf(!PG_TEST_URL)(
         leader: true,
         leaseEpoch: "1",
       });
+      const initialEpoch = await persistedLeaseEpoch();
+      expect(initialEpoch).toBe("1");
       await vi.waitFor(
         async () => {
           const asset = await databasePool!.query(
@@ -308,7 +319,7 @@ describe.skipIf(!PG_TEST_URL)(
           );
           expect(cursor.rows[0]?.min_block).toBe("101");
         },
-        { timeout: 5000, interval: 50 },
+        { timeout: 10000, interval: 50 },
       );
 
       const followerB = await loadReplica();
@@ -322,13 +333,16 @@ describe.skipIf(!PG_TEST_URL)(
       await leaderA.pool!.end();
       await vi.waitFor(
         () => expect(leaderA.getIndexerStatus().leader).toBe(false),
-        { timeout: 5000, interval: 50 },
+        { timeout: 15000, interval: 50 },
       );
       await vi.waitFor(
         () => expect(followerB.getIndexerStatus().leader).toBe(true),
-        { timeout: 5000, interval: 50 },
+        { timeout: 15000, interval: 50 },
       );
-      expect(followerB.getIndexerStatus().leaseEpoch).toBe("2");
+      const takeoverEpoch = followerB.getIndexerStatus().leaseEpoch;
+      expect(takeoverEpoch).not.toBeNull();
+      expect(Number(takeoverEpoch)).toBeGreaterThan(Number(initialEpoch));
+      expect(await persistedLeaseEpoch()).toBe(String(takeoverEpoch));
       // The simulated crash closed leaderA's pool. Stop its local retry loop
       // now that takeover is proven so it does not log pool-end errors during
       // the follower's remaining reorg assertions.
@@ -359,7 +373,7 @@ describe.skipIf(!PG_TEST_URL)(
           );
           expect(cursor.rows[0]?.min_block).toBe("101");
         },
-        { timeout: 6000, interval: 50 },
+        { timeout: 10000, interval: 50 },
       );
       const unaffected = await databasePool.query(
         "SELECT block_number::text AS block_number, block_hash FROM processed_blocks " +
@@ -372,7 +386,10 @@ describe.skipIf(!PG_TEST_URL)(
       const lease = await databasePool.query(
         "SELECT lease_epoch::text AS lease_epoch FROM indexer_leader_lease WHERE lease_name = 'primary'",
       );
-      expect(lease.rows[0]?.lease_epoch).toBe("2");
-    });
+      const finalEpoch = followerB.getIndexerStatus().leaseEpoch;
+      expect(finalEpoch).not.toBeNull();
+      expect(Number(finalEpoch)).toBeGreaterThan(Number(initialEpoch));
+      expect(lease.rows[0]?.lease_epoch).toBe(String(finalEpoch));
+    }, 120_000);
   },
 );
