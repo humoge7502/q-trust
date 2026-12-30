@@ -163,6 +163,12 @@ curl -s http://localhost:3001/v1/assurance/report \
 
 Ledger is persisted as append-only JSONL at `/var/lib/qtrust` (Docker volume `qtrust-postgres-data` sibling); `GET /v1/evidence/verify` fails closed on tamper (Hypothesis property tests in `sdk/tests`).
 
+**Evidence quota scope:** `QTRUST_EVIDENCE_ORG_QUOTA` (`org_total`) counts lifetime accepted entries on both backends. PostgreSQL counts every durable row; the JSONL fallback rebuilds per-org totals from every valid persisted line on load and tracks them independently of the evictable in-memory window (`MAX_EVIDENCE_CHAIN_LENGTH`). `QTRUST_EVIDENCE_ORG_DAILY_QUOTA` and `QTRUST_EVIDENCE_MAX_CHAIN_ENTRIES` are likewise authoritative on both backends.
+
+`POST /v1/evidence/verify` reports `chainLength`, `snapshotThroughIndex`, and `verifiedThroughIndex`. Each pass captures one terminal chain index before reading keyset-paginated batches and verifies only through that fixed bound; concurrent appends beyond it remain for the next pass, and an entry outside the verified snapshot fails closed with `entry_outside_verified_snapshot`.
+
+**Cross-PR sequencing:** PR #378 (QT-59 historical anchors) also changes the anchor comparison in this route. When it lands, anchor lookup must be bounded by the fixed verified snapshot (`verifiedThroughIndex`), not a live head read: an anchor ahead of the snapshot fails closed and is retried on the next pass, while historical anchors at or below the snapshot must still match an entry inside the verified range.
+
 ### Roadmap
 
 | Method | Path | Description | Auth |

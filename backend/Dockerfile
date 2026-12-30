@@ -111,6 +111,9 @@ COPY --from=build /app/dist ./dist
 COPY backend/assets/planner/ ./assets/planner/
 # tsc only emits .js; the indexer reads schema.sql at runtime from dist/db.
 COPY backend/src/db/schema.sql ./dist/db/schema.sql
+# Append-only migrations are shipped for the deployment migration runner;
+# the API runtime itself never executes DDL for indexer-owned tables.
+COPY backend/src/db/migrations ./dist/db/migrations
 COPY --from=build /app/package.json ./package.json
 # Audit QT-06: run_assurance.py and run_archive_scan.py are resolved at runtime
 # from `new URL("../../scripts/…", import.meta.url)` (i.e. /app/scripts/…) and
