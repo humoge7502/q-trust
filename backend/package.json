@@ -9,7 +9,7 @@
     "node": ">=22.15.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/copy-db-assets.mjs",
     "start": "node dist/server.js",
     "dev": "tsx src/server.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
@@ -23,6 +23,8 @@
     "certify:issuer": "tsx scripts/issuer-identity.ts",
     "certify:fixture": "tsx scripts/make-certification-fixture.ts",
     "certify:bench": "tsx scripts/bench-certification.ts",
+    "migrate": "tsx src/db/migrate.ts",
+    "migrate:prod": "node dist/db/migrate.js",
     "test:mutation": "stryker run"
   },
   "dependencies": {
