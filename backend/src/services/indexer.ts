@@ -73,7 +73,6 @@ export type IndexerCompletenessReason =
 export interface IndexerStatus {
   running: boolean;
   leader: boolean;
-  leaseEpoch: string | null;
   cursorBlock: string | null;
   /** Blocks between the observed raw chain head and the next unscanned block. */
   lagBlocks: number | null;
@@ -419,17 +418,19 @@ export async function setCursor(
   block: bigint,
   blockHash = "",
   scanComplete = false,
-  client?: Pick<pg.PoolClient, "query">,
 ): Promise<void> {
-  const db = client ?? pool;
-  if (!db) return;
-  await db.query(
-    `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
-     VALUES ($1,$2,$3,$4,$5,now())
-     ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash,
-       chain_id=EXCLUDED.chain_id, scan_complete=EXCLUDED.scan_complete, updated_at=now()`,
-    [key, block.toString(), blockHash, CHAIN_ID, scanComplete],
-  );
+  if (!pool) return;
+  // QT-58 integration: cursor writes are shared read-model state and must
+  // run under the leader lease fence, never as an unfenced autocommit write.
+  await withLeaderLease(async (client) => {
+    await client.query(
+      `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+       VALUES ($1,$2,$3,$4,$5,now())
+       ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash,
+         chain_id=EXCLUDED.chain_id, scan_complete=EXCLUDED.scan_complete, updated_at=now()`,
+      [key, block.toString(), blockHash, CHAIN_ID, scanComplete],
+    );
+  });
 }
 
 // ------------------------------------------------------------------
@@ -453,16 +454,23 @@ async function recordProcessedBlock(
   );
 }
 
+class ReorgUnknownCreationError extends Error {
+  constructor(table: string) {
+    super(
+      `reorg purge touched ${table} rows with unknown created_block_number; a canonical rebuild is required`,
+    );
+    this.name = "ReorgUnknownCreationError";
+  }
+}
+
 /** Claim the right to fan out one canonical event; replays return false. */
 async function claimIndexerEvent(
   spec: EventSpec,
   log: Log,
-  client?: Pick<pg.PoolClient, "query">,
+  client: pg.PoolClient,
 ): Promise<boolean> {
-  const db = client ?? pool;
-  if (!db) return false;
   if (log.blockNumber == null || !log.blockHash || !log.transactionHash) return false;
-  const res = await db.query(
+  const res = await client.query(
     `INSERT INTO indexer_events (spec_key, block_hash, tx_hash, log_index, block_number)
      VALUES ($1,$2,$3,$4,$5)
      ON CONFLICT (spec_key, tx_hash, log_index) DO NOTHING
@@ -488,10 +496,8 @@ async function recordApplyFailure(
   spec: EventSpec,
   log: Log,
   err: unknown,
-  client?: Pick<pg.PoolClient, "query">,
+  client: pg.PoolClient,
 ): Promise<{ attempts: number; deadLettered: boolean }> {
-  const db = client ?? pool;
-  if (!db) return { attempts: 0, deadLettered: false };
   const rawArgs = (log as unknown as { args?: unknown }).args;
   const payload = JSON.stringify({
     spec: spec.key,
@@ -502,7 +508,7 @@ async function recordApplyFailure(
     args: normalizeWebhookValue(rawArgs && typeof rawArgs === "object" ? rawArgs : {}),
   });
   const message = err instanceof Error ? err.message : String(err);
-  const res = await db.query(
+  const res = await client.query(
     `INSERT INTO indexer_dead_letters
        (spec_key, block_hash, tx_hash, log_index, block_number, payload, error, attempts, status, last_seen)
      VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,1,'retrying',now())
@@ -570,11 +576,10 @@ async function loadOutstandingFailures(): Promise<Map<string, OutstandingFailure
 async function clearApplyFailure(
   spec: EventSpec,
   log: Log,
-  client?: Pick<pg.PoolClient, "query">,
+  client: pg.PoolClient,
 ): Promise<void> {
-  const db = client ?? pool;
-  if (!db || !log.transactionHash) return;
-  await db.query(
+  if (!log.transactionHash) return;
+  await client.query(
     `DELETE FROM indexer_dead_letters
       WHERE spec_key = $1 AND lower(tx_hash) = lower($2) AND log_index = $3`,
     [spec.key, String(log.transactionHash).toLowerCase(), String(log.logIndex ?? 0)],
@@ -627,15 +632,6 @@ function publishIndexerCompleteness(
   lastReason = reason;
 }
 
-class ReorgUnknownCreationError extends Error {
-  constructor(table: string) {
-    super(
-      `reorg purge touched ${table} rows with unknown created_block_number; a canonical rebuild is required`,
-    );
-    this.name = "ReorgUnknownCreationError";
-  }
-}
-
 /**
  * Verify the last REORG_CHECK_DEPTH processed blocks against the canonical
  * chain. On a hash mismatch (reorg), delete all indexed rows from the forked
@@ -671,18 +667,21 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
     }
   }
   if (forkBlock === null) return null;
+  const fork = forkBlock;
   console.warn(
-    `Indexer: reorg detected at block ${forkBlock} (stored ${forkStoredHash}, canonical ${forkCanonicalHash}) — rewinding ${spec.key}`,
+    `Indexer: reorg detected at block ${fork} (stored ${forkStoredHash}, canonical ${forkCanonicalHash}) — rewinding ${spec.key}`,
   );
-  let rewindTo = forkBlock;
-  // QT-58: fence the purge on the leader lease. The lease row lock serializes
-  // takeover against this transaction and rejects a stale leader before it can
-  // delete canonical rows.
-  await withLeaderLease(async (client) => {
+  // QT-58 integration: the purge, the processed-block removal and every
+  // stream cursor rewind are shared read-model mutations. Run them in one
+  // transaction under the leader lease fence: the lease row lock serializes
+  // a takeover against this transaction, and the epoch check rejects a stale
+  // leader before it can delete canonical rows or rewind cursors.
+  const rewindTo = await withLeaderLease(async (client) => {
+    let target = fork;
     for (const table of ["assets", "attestations", "migrations", "audits"]) {
       const purged = await client.query(
         `DELETE FROM ${table} WHERE block_number >= $1 RETURNING created_block_number`,
-        [forkBlock],
+        [fork],
       );
       for (const purgedRow of purged.rows) {
         const rawCreated = purgedRow.created_block_number;
@@ -691,29 +690,30 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
         }
         const created = BigInt(rawCreated);
         if (created <= 0n) throw new ReorgUnknownCreationError(table);
-        if (created < rewindTo) rewindTo = created;
+        if (created < target) target = created;
       }
     }
-    await client.query("DELETE FROM processed_blocks WHERE block_number >= $1", [forkBlock]);
-    // Retry/dead-letter state for orphaned blocks belongs to the fork and must
-    // not keep readiness blocked after the canonical replay.
-    await client.query("DELETE FROM indexer_dead_letters WHERE block_number >= $1", [forkBlock]);
+    await client.query("DELETE FROM processed_blocks WHERE block_number >= $1", [fork]);
+    // QT-84/QT-57 integration: retry/dead-letter state for orphaned blocks
+    // belongs to the fork and must not block reads after the canonical replay.
+    await client.query("DELETE FROM indexer_dead_letters WHERE block_number >= $1", [fork]);
     // B-6 remediation: the purge above wipes every spec's data, so every
     // spec cursor must rewind to the fork point — not just the caller's.
-    // Otherwise the other streams resume past the fork and permanently
-    // miss the re-executed events.
+    // QT-102: a rewind also clears scan_complete so rewritten history is
+    // never reported as a completed scan until replay catches up again.
     for (const s of EVENTS as unknown as EventSpec[]) {
       await client.query(
         `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
          VALUES ($1, $2, '', $3, FALSE, now())
          ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '',
            chain_id = EXCLUDED.chain_id, scan_complete = FALSE, updated_at = now()`,
-        [s.key, rewindTo.toString(), CHAIN_ID],
+        [s.key, target.toString(), CHAIN_ID],
       );
     }
+    return target;
   });
-  console.warn(`Indexer: reorg purge complete — rewound all streams to block ${rewindTo}`);
   lastCursorBlock = rewindTo;
+  console.warn(`Indexer: reorg purge complete — rewound all streams to block ${rewindTo}`);
   return rewindTo;
 }
 
@@ -1007,11 +1007,19 @@ async function getUnifiedCursor(): Promise<{ cursor: bigint; hasStored: boolean 
 
 async function setAllCursors(
   block: bigint,
-  scanComplete = false,
-  client?: pg.PoolClient,
+  scanComplete: boolean,
+  client: pg.PoolClient,
 ): Promise<void> {
+  // Must run on the caller's lease-fenced transaction client; never an
+  // unfenced pool autocommit write.
   for (const s of EVENTS as unknown as EventSpec[]) {
-    await setCursor(s.key, block, "", scanComplete, client);
+    await client.query(
+      `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+       VALUES ($1,$2,$3,$4,$5,now())
+       ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash,
+         chain_id=EXCLUDED.chain_id, scan_complete=EXCLUDED.scan_complete, updated_at=now()`,
+      [s.key, block.toString(), "", CHAIN_ID, scanComplete],
+    );
   }
 }
 
@@ -1031,16 +1039,18 @@ const REBUILD_READ_MODEL_TABLES = [
  */
 async function rebuildReadModelFrom(fromBlock: bigint): Promise<void> {
   if (!pool) return;
-  // Drop any completeness claim before the destructive repair. If the
-  // transaction below fails or the DB connection drops, every read model must
-  // stay non-authoritative until a later retry successfully rebuilds it.
-  await pool.query(
-    "UPDATE indexer_state SET scan_complete=FALSE WHERE key = ANY($1::text[])",
-    [(EVENTS as unknown as EventSpec[]).map((spec) => spec.key)],
-  );
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
+  // QT-58 integration: the destructive rebuild is a read-model mutation, so it
+  // must run under the same leader lease fence as every other indexer write.
+  // Drop any completeness claim first, in its own fenced transaction: if the
+  // rebuild transaction below fails or the leader loses its lease, every read
+  // model must stay non-authoritative until a later retry rebuilds it.
+  await withLeaderLease(async (client) => {
+    await client.query(
+      "UPDATE indexer_state SET scan_complete=FALSE WHERE key = ANY($1::text[])",
+      [(EVENTS as unknown as EventSpec[]).map((spec) => spec.key)],
+    );
+  });
+  await withLeaderLease(async (client) => {
     for (const table of REBUILD_READ_MODEL_TABLES) {
       await client.query(`DELETE FROM ${table} WHERE block_number >= $1`, [
         fromBlock.toString(),
@@ -1055,13 +1065,7 @@ async function rebuildReadModelFrom(fromBlock: bigint): Promise<void> {
         [spec.key, fromBlock.toString(), CHAIN_ID],
       );
     }
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
   lastCursorBlock = fromBlock;
 }
 
@@ -1127,10 +1131,10 @@ async function applyOrderedChunk(
   ordered: SpecLog[],
   startCursor: bigint,
   chunkEnd: bigint,
-  gen: number,
-  outstanding: Map<string, OutstandingFailure>,
   safeHead: bigint,
   liveFanOutFrom: bigint,
+  outstanding: Map<string, OutstandingFailure>,
+  gen: number,
 ): Promise<{
   failed: boolean;
   cursor: bigint;
@@ -1146,71 +1150,77 @@ async function applyOrderedChunk(
       if (gen !== indexerGeneration || !started || !leaderHeld) {
         throw new LostIndexerLeaseError();
       }
-      const key = failureKey(
-        entry.spec.key,
-        entry.log.transactionHash,
-        entry.log.logIndex ?? 0,
-      );
+      const { spec, log } = entry;
       await client.query("SAVEPOINT qt_indexer_log");
+      let phase: "apply" | "bookkeeping" = "apply";
       try {
-        await applyLog(entry.spec, entry.log, client);
-        if (entry.log.blockNumber && entry.log.blockHash) {
-          await recordProcessedBlock(entry.log.blockNumber, entry.log.blockHash, client);
+        await applyLog(spec, log, client);
+        phase = "bookkeeping";
+        // A retry succeeded: clear its retry/dead-letter row and completeness gap.
+        const key = failureKey(spec.key, log.transactionHash, log.logIndex ?? 0);
+        if (outstanding.has(key)) {
+          await clearApplyFailure(spec, log, client);
+          outstanding.delete(key);
         }
-        const hadOutstanding = outstanding.has(key);
-        if (hadOutstanding) {
-          await clearApplyFailure(entry.spec, entry.log, client);
+        if (log.blockNumber != null && log.blockHash) {
+          await recordProcessedBlock(log.blockNumber, log.blockHash, client);
         }
-        const claimed =
-          entry.log.blockNumber != null
-            ? await claimIndexerEvent(entry.spec, entry.log, client)
-            : false;
+        lastGoodBlock = log.blockNumber ?? lastGoodBlock;
+        let fanOut = false;
+        if (log.blockNumber != null) {
+          const claimed = await claimIndexerEvent(spec, log, client);
+          fanOut = claimed && log.blockNumber >= liveFanOutFrom;
+        }
+        const logArgs = (log as unknown as { args?: Record<string, unknown> }).args ?? {};
+        const orgDid = fanOut && log.blockNumber != null
+          ? await resolveEventOwner(spec.key, logArgs, client)
+          : null;
         await client.query("RELEASE SAVEPOINT qt_indexer_log");
-        if (hadOutstanding) outstanding.delete(key);
-        lastGoodBlock = entry.log.blockNumber ?? lastGoodBlock;
-        if (
-          claimed &&
-          entry.log.blockNumber != null &&
-          entry.log.blockNumber >= liveFanOutFrom
-        ) {
-          const logArgs = (entry.log as unknown as { args?: Record<string, unknown> }).args ?? {};
-          const orgDid = await resolveEventOwner(entry.spec.key, logArgs, client);
-          applied.push({ ...entry, orgDid });
-        }
+        if (fanOut) applied.push({ ...entry, orgDid });
       } catch (err) {
         await client.query("ROLLBACK TO SAVEPOINT qt_indexer_log");
         await client.query("RELEASE SAVEPOINT qt_indexer_log");
+        if (phase === "apply") {
+          console.error("Indexer applyLog failed for", spec.key, "at block", log.blockNumber, ":", err);
+          let outcome = { attempts: 0, deadLettered: false };
+          await client.query("SAVEPOINT qt_indexer_dead_letter");
+          try {
+            outcome = await recordApplyFailure(spec, log, err, client);
+            await client.query("RELEASE SAVEPOINT qt_indexer_dead_letter");
+          } catch (deadLetterErr) {
+            await client.query("ROLLBACK TO SAVEPOINT qt_indexer_dead_letter");
+            await client.query("RELEASE SAVEPOINT qt_indexer_dead_letter");
+            console.error("Indexer: failed to persist dead-letter attempt:", deadLetterErr);
+          }
+          if (outcome.attempts > 0) {
+            outstanding.set(failureKey(spec.key, log.transactionHash, log.logIndex ?? 0), {
+              specKey: spec.key,
+              txHash: String(log.transactionHash ?? "").toLowerCase(),
+              logIndex: String(log.logIndex ?? 0),
+              blockNumber: log.blockNumber ?? null,
+              status: outcome.deadLettered ? "dead_lettered" : "retrying",
+            });
+          }
+          if (outcome.deadLettered) {
+            incrementIndexerDeadLetters(spec.key);
+            console.error(
+              `Indexer: dead-lettered poison event ${spec.key} at block ${log.blockNumber?.toString() ?? "?"} (tx ${log.transactionHash ?? "?"}, log ${log.logIndex ?? 0}) after ${outcome.attempts} attempts`,
+            );
+            continue;
+          }
+          failedAtBlock = log.blockNumber ?? null;
+          failed = true;
+          break;
+        }
         console.error(
-          "Indexer applyLog failed for",
-          entry.spec.key,
+          "Indexer bookkeeping failed for",
+          spec.key,
           "at block",
-          entry.log.blockNumber,
+          log.blockNumber,
           ":",
           err,
         );
-        let outcome = { attempts: 0, deadLettered: false };
-        try {
-          outcome = await recordApplyFailure(entry.spec, entry.log, err, client);
-        } catch (deadLetterErr) {
-          console.error("Indexer: failed to persist dead-letter attempt:", deadLetterErr);
-        }
-        if (outcome.attempts > 0) {
-          outstanding.set(key, {
-            specKey: entry.spec.key,
-            txHash: String(entry.log.transactionHash ?? "").toLowerCase(),
-            logIndex: String(entry.log.logIndex ?? 0),
-            blockNumber: entry.log.blockNumber ?? null,
-            status: outcome.deadLettered ? "dead_lettered" : "retrying",
-          });
-        }
-        if (outcome.deadLettered) {
-          incrementIndexerDeadLetters(entry.spec.key);
-          console.error(
-            `Indexer: dead-lettered poison event ${entry.spec.key} at block ${entry.log.blockNumber?.toString() ?? "?"} (tx ${entry.log.transactionHash ?? "?"}, log ${entry.log.logIndex ?? 0}) after ${outcome.attempts} attempts`,
-          );
-          continue;
-        }
-        failedAtBlock = entry.log.blockNumber ?? null;
+        failedAtBlock = log.blockNumber ?? null;
         failed = true;
         break;
       }
@@ -1218,6 +1228,9 @@ async function applyOrderedChunk(
     let nextCursor: bigint;
     if (failed) {
       nextCursor = lastGoodBlock ?? startCursor;
+      // A failed batch is never authoritative, even when the cursor did not
+      // move. Clear scan_complete so a later equal-head/freshness check cannot
+      // treat a previously completed scan as current.
       await setAllCursors(nextCursor, false, client);
     } else {
       nextCursor = chunkEnd + 1n;
@@ -1338,6 +1351,7 @@ async function runPollIteration(gen: number): Promise<void> {
       await detectAndHandleReorg(firstSpec);
       await pruneProcessedBlocks(head);
     } catch (err) {
+      if (err instanceof LostIndexerLeaseError) throw err;
       if (err instanceof ReorgUnknownCreationError) {
         console.error(
           `Indexer disabled: ${err.message}. Rebuild the indexed read model before restarting; API reads will use direct RPC.`,
@@ -1345,7 +1359,6 @@ async function runPollIteration(gen: number): Promise<void> {
         await stopIndexer();
         return;
       }
-      if (err instanceof LostIndexerLeaseError) throw err;
       console.warn("Indexer: reorg check failed:", err);
     }
   }
@@ -1382,11 +1395,10 @@ async function runPollIteration(gen: number): Promise<void> {
     for (const spec of EVENTS as unknown as EventSpec[]) {
       const logs = await fetchSpecLogs(spec, cursor, chunkEnd);
       for (const log of logs) merged.push({ spec, log });
-      if (gen !== indexerGeneration || !started) {
+      if (gen !== indexerGeneration || !started || !leaderHeld) {
         publishIndexerCompleteness(cursor, safeHead, outstanding, null);
         return;
       }
-      if (!leaderHeld) throw new LostIndexerLeaseError();
     }
     const byLog = new Map<Log, SpecLog>();
     for (const item of merged) byLog.set(item.log, item);
@@ -1398,10 +1410,10 @@ async function runPollIteration(gen: number): Promise<void> {
       ordered,
       cursor,
       chunkEnd,
-      gen,
-      outstanding,
       safeHead,
       liveFanOutFrom,
+      outstanding,
+      gen,
     );
     lastCursorBlock = outcome.cursor;
     if (outcome.failed) {
@@ -1467,12 +1479,13 @@ async function indexerLoop(gen: number, waitBeforeFirstPoll = false): Promise<vo
 }
 
 /** Observable indexer state for /ready (QT-16). */
-export function getIndexerStatus(): IndexerStatus {
+export function getIndexerStatus(): IndexerStatus & { leaseEpoch: string | null } {
   return {
     running: started,
     leader: leaderHeld,
     cursorBlock: lastCursorBlock !== null ? lastCursorBlock.toString() : null,
     lagBlocks: lastLagBlocks,
+    leaseEpoch: leaseEpoch !== null ? leaseEpoch.toString() : null,
     observedHeadBlock: lastObservedHead !== null ? lastObservedHead.toString() : null,
     safeHeadBlock: lastSafeHead !== null && lastSafeHead >= 0n ? lastSafeHead.toString() : null,
     completeThroughBlock:
@@ -1480,7 +1493,6 @@ export function getIndexerStatus(): IndexerStatus {
     confirmationDepth: lastConfirmationDepth,
     complete: lastComplete,
     reason: lastReason,
-    leaseEpoch: leaseEpoch !== null ? leaseEpoch.toString() : null,
   };
 }
 
@@ -1510,19 +1522,32 @@ export async function startIndexer(): Promise<void> {
       }
       throw err;
     }
-    // QT-84/QT-102/QT-57 integration: required tables, readiness columns and
-    // reorg creation-block columns are migration-owned. Fail closed until all
-    // required migrations have been applied.
+    // QT-84/QT-102/QT-57 integration: required tables and readiness columns
+    // are migration-owned (009 readiness, 018 dead letters, 019 reorg columns).
+    // Fail closed until every migration has been applied by the owner.
     try {
       await pool.query("SELECT key, chain_id, scan_complete FROM indexer_state LIMIT 0");
       await pool.query("SELECT spec_key FROM indexer_events LIMIT 0");
       await pool.query("SELECT spec_key FROM indexer_dead_letters LIMIT 0");
+    } catch (err) {
+      console.warn(
+        "Indexer disabled: required schema migration(s) missing (009_indexer_readiness.sql / 018_indexer_dead_letters.sql); API reads will use direct RPC:",
+        err,
+      );
+      started = false;
+      return;
+    }
+    // QT-57 review: created_block_number lives in an append-only migration
+    // applied by the versioned runner (QT-85). A legacy or partially migrated
+    // volume must not resume indexing with the old schema; disable the indexer
+    // here and let readers use direct RPC instead.
+    try {
       for (const table of ["assets", "attestations", "migrations", "audits"]) {
         await pool.query(`SELECT created_block_number FROM ${table} LIMIT 0`);
       }
     } catch (err) {
       console.warn(
-        "Indexer disabled: required schema migration(s) missing or partial (009_indexer_readiness.sql / 018_indexer_dead_letters.sql / 019_indexer_reorg_reconstruction.sql); API reads will use direct RPC:",
+        "Indexer disabled: created_block_number columns are missing or partial; apply migration 019_indexer_reorg_reconstruction.sql (QT-57). API reads will use direct RPC:",
         err,
       );
       started = false;

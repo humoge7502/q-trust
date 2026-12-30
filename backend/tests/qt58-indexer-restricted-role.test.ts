@@ -81,8 +81,8 @@ describe.skipIf(!PG_TEST_URL)(
         QTRUST_MIGRATION_REGISTRY_ADDRESS: "0x3333333333333333333333333333333333333333",
         QTRUST_AUDIT_REGISTRY_ADDRESS: "0x4444444444444444444444444444444444444444",
         QTRUST_INDEXER_FROM_BLOCK: "100",
-        QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
         QTRUST_INDEXER_POLL_MS: "120",
+        QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
         QTRUST_INDEXER_LEASE_TTL_MS: "900",
         QTRUST_INDEXER_HEARTBEAT_MS: "150",
         QTRUST_INDEXER_FOLLOWER_RETRY_MS: "50",
@@ -139,22 +139,33 @@ describe.skipIf(!PG_TEST_URL)(
         "CREATE INDEX idx_processed_blocks_number ON processed_blocks (block_number)",
       );
 
-      const migrationSql = await readFile(
-        new URL("../src/db/migrations/017_indexer_leader_leases.sql", import.meta.url),
-        "utf-8",
-      );
-      // Match the QT-85 runner: strip outer BEGIN/COMMIT lines and wrap the
-      // migration + version record in the runner's own transaction.
-      const stripped = migrationSql
-        .replace(/^[ \t]*(?:BEGIN|COMMIT)[ \t]*;[ \t]*$/gim, "")
-        .trim();
-      expect(stripped).not.toMatch(/^[ \t]*(?:BEGIN|COMMIT)[ \t]*;/im);
-      const applyMigration = async () => {
+      // Match the QT-85 runner: strip outer BEGIN/COMMIT lines and wrap each
+      // migration in the runner's own transaction. The merged indexer's
+      // runtime probes require all three additive migrations; applying the
+      // set twice proves the existing-volume upgrade is idempotent and
+      // preserves pre-existing rows.
+      const migrationNames = [
+        "009_indexer_readiness.sql",
+        "017_indexer_leader_leases.sql",
+        "018_indexer_dead_letters.sql",
+        "019_indexer_reorg_reconstruction.sql",
+      ];
+      const applyMigrationSet = async () => {
         const client = await databasePool!.connect();
         try {
-          await client.query("BEGIN");
-          await client.query(stripped);
-          await client.query("COMMIT");
+          for (const name of migrationNames) {
+            const raw = await readFile(
+              new URL(`../src/db/migrations/${name}`, import.meta.url),
+              "utf-8",
+            );
+            const stripped = raw
+              .replace(/^[ \t]*(?:BEGIN|COMMIT)[ \t]*;[ \t]*$/gim, "")
+              .trim();
+            expect(stripped).not.toMatch(/^[ \t]*(?:BEGIN|COMMIT)[ \t]*;/im);
+            await client.query("BEGIN");
+            await client.query(stripped);
+            await client.query("COMMIT");
+          }
         } catch (err) {
           await client.query("ROLLBACK").catch(() => undefined);
           throw err;
@@ -162,21 +173,9 @@ describe.skipIf(!PG_TEST_URL)(
           client.release();
         }
       };
-      await applyMigration();
-      await applyMigration();
+      await applyMigrationSet();
+      await applyMigrationSet();
 
-      // The integrated indexer also probes the readiness (009), dead-letter
-      // (018) and reorg (019) migrations, so the owner applies them here too
-      // (all idempotent, same files the versioned migration runner owns).
-      for (const file of [
-        "009_indexer_readiness.sql",
-        "018_indexer_dead_letters.sql",
-        "019_indexer_reorg_reconstruction.sql",
-      ]) {
-        await databasePool.query(
-          await readFile(new URL(`../src/db/migrations/${file}`, import.meta.url), "utf-8"),
-        );
-      }
       const existing = await databasePool.query(
         "SELECT block_number::text AS block_number, block_hash FROM processed_blocks ORDER BY block_number",
       );

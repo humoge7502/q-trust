@@ -39,8 +39,8 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
       NODE_ENV: "test",
       QTRUST_PG_URL: databaseUrl,
       QTRUST_INDEXER_FROM_BLOCK: "100",
-      QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
       QTRUST_INDEXER_POLL_MS: "250",
+      QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
       QTRUST_INDEXER_LEASE_TTL_MS: "600",
       QTRUST_INDEXER_HEARTBEAT_MS: "120",
       QTRUST_INDEXER_FOLLOWER_RETRY_MS: "60",
@@ -90,23 +90,19 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
     databasePool = new pg.Pool({ connectionString: databaseUrl });
 
     // QT-58 review: schema is owner-applied; the runtime never executes DDL.
-    // The integrated indexer also probes the readiness (009), dead-letter
-    // (018) and reorg (019) migrations, so apply the full set on this fresh
-    // database the way the versioned migration runner does.
     await databasePool.query(
       await readFile(new URL("../src/db/schema.sql", import.meta.url), "utf-8"),
     );
-    for (const migration of [
+    // QT-58 integration: the merged indexer requires every migration-owned
+    // column (009 readiness, 017 lease, 019 reorg reconstruction) as well.
+    for (const name of [
       "009_indexer_readiness.sql",
       "017_indexer_leader_leases.sql",
       "018_indexer_dead_letters.sql",
       "019_indexer_reorg_reconstruction.sql",
     ]) {
       await databasePool.query(
-        await readFile(
-          new URL(`../src/db/migrations/${migration}`, import.meta.url),
-          "utf-8",
-        ),
+        await readFile(new URL(`../src/db/migrations/${name}`, import.meta.url), "utf-8"),
       );
     }
 

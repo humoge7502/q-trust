@@ -162,6 +162,8 @@ export async function registerHealthRoutes(
       indexer: {
         status: indexerStatus,
         lag_blocks: indexer.lagBlocks,
+        leader_here: indexer.leader,
+        cluster_lease_active: indexerRequired ? leaderLeaseAlive : null,
         complete: indexer.complete ?? null,
         reason: indexer.reason ?? null,
         cursor_block: indexer.cursorBlock ?? null,
@@ -169,8 +171,6 @@ export async function registerHealthRoutes(
         safe_head_block: indexer.safeHeadBlock ?? null,
         complete_through_block: indexer.completeThroughBlock ?? null,
         confirmation_depth: indexer.confirmationDepth ?? null,
-        leader_here: indexer.leader,
-        cluster_lease_active: indexerRequired ? leaderLeaseAlive : null,
       },
       relayer: { status: relayerStatus },
     };

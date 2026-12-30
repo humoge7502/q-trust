@@ -2,7 +2,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 
-const PG_URL = process.env.QTRUST_TEST_POSTGRES_URL?.trim();
+const PG_URL = (
+  process.env.QTRUST_TEST_PG_URL ?? process.env.QTRUST_TEST_POSTGRES_URL ?? ""
+).trim();
 const describePostgres = PG_URL ? describe : describe.skip;
 
 const ORG_ADDRESS = "0x1111111111111111111111111111111111111111";
@@ -52,10 +54,8 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       ...originalEnv,
       QTRUST_PG_URL: PG_URL,
       QTRUST_INDEXER_FROM_BLOCK: "100",
-      // QT-102 confirmation depth lands with the integration; these QT-57/QT-58
-      // suites assert on the raw head, so index up to it directly.
-      QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
       QTRUST_INDEXER_POLL_MS: "50",
+      QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
       QTRUST_INDEXER_REORG_DEPTH: "12",
       QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS: "1000",
       QTRUST_ASSET_REGISTRY_ADDRESS: "0x1111111111111111111111111111111111111111",
@@ -64,43 +64,39 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       QTRUST_AUDIT_REGISTRY_ADDRESS: "0x4444444444444444444444444444444444444444",
     };
     db = new Pool({ connectionString: PG_URL });
-    indexer = await import("../src/services/indexer.js");
-    // The integrated indexer treats the schema as owner-applied: initSchema()
-    // only probes it and never runs DDL. Provision the frozen baseline plus
-    // the migrations this stack needs (all idempotent), the way the versioned
-    // runner does; the upgrade case below drops and re-applies 019 itself.
+    // QT-58 integration: the runtime is DML-only and probe-validates the
+    // migration-owned schema. Seed the frozen baseline, then apply every
+    // migration the merged indexer requires (009 readiness, 017 lease,
+    // 019 created_block_number) as the owner, in version order.
     await db.query(
       await readFile(new URL("../src/db/schema.sql", import.meta.url), "utf-8"),
     );
-    for (const migration of [
+    for (const name of [
       "009_indexer_readiness.sql",
       "017_indexer_leader_leases.sql",
       "018_indexer_dead_letters.sql",
       "019_indexer_reorg_reconstruction.sql",
     ]) {
       await db.query(
-        await readFile(
-          new URL(`../src/db/migrations/${migration}`, import.meta.url),
-          "utf-8",
-        ),
+        await readFile(new URL(`../src/db/migrations/${name}`, import.meta.url), "utf-8"),
       );
     }
+    indexer = await import("../src/services/indexer.js");
     await indexer.initSchema();
     await db.query(
-      "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state, " +
-        "indexer_events, indexer_dead_letters, indexer_leader_lease",
+      "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state",
     );
   });
 
-  afterEach(() => {
-    indexer?.stopIndexer();
+  afterEach(async () => {
+    await indexer?.stopIndexer();
     hoisted.blockHashes.clear();
     hoisted.logsByEvent = {};
     hoisted.head = 200n;
   });
 
   afterAll(async () => {
-    indexer?.stopIndexer();
+    await indexer?.stopIndexer();
     process.env = originalEnv;
     await db?.end();
   });
@@ -296,6 +292,8 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       "SELECT COUNT(*)::int AS n FROM processed_blocks WHERE block_number >= 200",
     );
     expect(processed.rows[0].n).toBe(1);
+    // The failed purge transaction rolled back as a unit: the fenced cursor
+    // rewind must not have committed either (indexer_state was truncated).
 
     // Retry immediately, well inside the reorg-check interval. The failed
     // start must have released the leader lock so this attempt really reaches

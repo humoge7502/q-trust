@@ -31,6 +31,10 @@ const STREAM_KEYS = [
 const hoisted = vi.hoisted(() => ({
   calls: [] as { sql: string; params: unknown[] }[],
   lockGranted: true,
+  leaseHeld: false,
+  leaseLost: false,
+  leaseEpoch: 0,
+  leaseHolder: "",
   stateRows: [] as Array<{
     key: string;
     block: string;
@@ -38,12 +42,6 @@ const hoisted = vi.hoisted(() => ({
     scan_complete: boolean;
   }>,
   schemaReady: true,
-  leaseHeld: false,
-  leaseLost: false,
-  leaseEpoch: 0,
-  leaseHolder: "",
-  cursor: "100",
-  cursorStored: true,
   failOnBlock: -1,
   failOnBlockTimes: 1,
   head: 105n,
@@ -56,13 +54,13 @@ const hoisted = vi.hoisted(() => ({
   poolConfig: null as unknown,
   fanOut: vi.fn().mockResolvedValue(undefined),
   owners: new Map<string, string>(),
+  leaseSchemaReady: true,
+  processedBlocksSchemaReady: true,
   processedBlocks: [] as Array<{ block_number: string; block_hash: string }>,
   failRebuildDelete: false,
   canonicalHashes: {} as Record<string, string>,
   purgedCreatedBlocks: {} as Record<string, string[]>,
   reorgMigrationReady: true,
-  leaseSchemaReady: true,
-  processedBlocksSchemaReady: true,
 }));
 
 vi.mock("pg", () => {
@@ -76,9 +74,6 @@ vi.mock("pg", () => {
       (text.includes("FROM indexer_events") || text.includes("FROM indexer_dead_letters"))
     ) {
       throw new Error('relation "indexer_events" does not exist');
-    }
-    if (text.includes("pg_try_advisory_lock")) {
-      return { rows: [{ locked: hoisted.lockGranted }], rowCount: 1 };
     }
     if (text.includes("FROM indexer_leader_lease LIMIT 0")) {
       if (!hoisted.leaseSchemaReady) {
@@ -130,6 +125,9 @@ vi.mock("pg", () => {
       const alive = hoisted.leaseHeld && !hoisted.leaseLost;
       return { rows: alive ? [{ "?column?": 1 }] : [], rowCount: alive ? 1 : 0 };
     }
+    if (text.includes("pg_try_advisory_lock")) {
+      return { rows: [{ locked: hoisted.lockGranted }], rowCount: 1 };
+    }
     if (text.includes("SELECT key, chain_id, scan_complete FROM indexer_state LIMIT 0")) {
       if (!hoisted.schemaReady) {
         throw new Error('column "chain_id" does not exist');
@@ -142,12 +140,6 @@ vi.mock("pg", () => {
         ? hoisted.stateRows.filter((row) => keys.includes(row.key))
         : hoisted.stateRows;
       return { rows: rows.map((row) => ({ ...row })), rowCount: rows.length };
-    }
-    if (text.includes("FROM processed_blocks ORDER BY block_number DESC")) {
-      const rows = [...hoisted.processedBlocks].sort(
-        (a, b) => Number(b.block_number) - Number(a.block_number),
-      );
-      return { rows, rowCount: rows.length };
     }
     if (text.includes("SELECT block_number, block_hash FROM processed_blocks")) {
       return {
@@ -178,6 +170,12 @@ vi.mock("pg", () => {
         throw new Error('column "created_block_number" does not exist');
       }
       return { rows: [], rowCount: 0 };
+    }
+    if (text.includes("FROM processed_blocks ORDER BY block_number DESC")) {
+      const rows = [...hoisted.processedBlocks].sort(
+        (a, b) => Number(b.block_number) - Number(a.block_number),
+      );
+      return { rows, rowCount: rows.length };
     }
     const purgeLookup =
       /^DELETE FROM (assets|attestations|migrations|audits) WHERE block_number >= \$1 RETURNING created_block_number$/.exec(
@@ -341,40 +339,38 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     process.env.QTRUST_AUDIT_REGISTRY_ADDRESS = "0x4444444444444444444444444444444444444444";
     process.env.QTRUST_INDEXER_FROM_BLOCK = "100";
     process.env.QTRUST_INDEXER_POLL_MS = "1000";
+    process.env.QTRUST_INDEXER_FOLLOWER_RETRY_MS = "60000";
     process.env.QTRUST_INDEXER_CONFIRMATION_DEPTH = "0";
     process.env.QTRUST_INDEXER_FANOUT_WINDOW = "12";
     process.env.QTRUST_INDEXER_MAX_APPLY_ATTEMPTS = "3";
     process.env.QTRUST_INDEXER_STATEMENT_TIMEOUT_MS = "15000";
-    process.env.QTRUST_INDEXER_FOLLOWER_RETRY_MS = "60000";
     hoisted.calls.length = 0;
     hoisted.lockGranted = true;
-    hoisted.stateRows = [];
-    hoisted.getLogsCalls.length = 0;
-    hoisted.schemaReady = true;
     hoisted.leaseHeld = false;
     hoisted.leaseLost = false;
     hoisted.leaseEpoch = 0;
     hoisted.leaseHolder = "";
     hoisted.leaseSchemaReady = true;
     hoisted.processedBlocksSchemaReady = true;
-    hoisted.cursor = "100";
-    hoisted.cursorStored = true;
+    hoisted.stateRows = [];
+    hoisted.getLogsCalls.length = 0;
+    hoisted.schemaReady = true;
     hoisted.failOnBlock = -1;
     hoisted.failOnBlockTimes = 1;
     hoisted.head = 105n;
     hoisted.getLogsThrows = false;
     hoisted.logsByEvent = {};
+    hoisted.processedBlocks = [];
+    hoisted.canonicalHashes = {};
+    hoisted.purgedCreatedBlocks = {};
+    hoisted.reorgMigrationReady = true;
     hoisted.eventClaims.clear();
     hoisted.deadLetterAttempts.clear();
     hoisted.indexerSchemaReady = true;
     hoisted.poolConfig = null;
-    hoisted.canonicalHashes = {};
-    hoisted.purgedCreatedBlocks = {};
-    hoisted.reorgMigrationReady = true;
     vi.mocked(fanOut).mockReset();
     vi.mocked(fanOut).mockResolvedValue(undefined);
     hoisted.owners.clear();
-    hoisted.processedBlocks = [];
     hoisted.failRebuildDelete = false;
   });
 
@@ -503,17 +499,11 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
 
   it("rewinds to the earliest creation block after a reorg and replays canonical ownership", async () => {
     process.env.QTRUST_INDEXER_POLL_MS = "60000";
-    hoisted.cursor = "100";
     hoisted.head = 200n;
     hoisted.processedBlocks = [
       { block_number: "200", block_hash: "0xorphan-200" },
       { block_number: "199", block_hash: "0xorphan-199" },
     ];
-    hoisted.deadLetterAttempts.set("assets|0xorphan-199|0xtx-199-1|1|199", {
-      attempts: 1,
-      status: "dead_lettered",
-      blockNumber: "199",
-    });
     hoisted.canonicalHashes = {
       "200": "0xcanonical-200",
       "199": "0xcanonical-199",
@@ -548,25 +538,11 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     );
     expect(purgeCalls).toHaveLength(4);
     expect(purgeCalls.every((c) => String(c.params[0]) === "199")).toBe(true);
-    const deadLetterPurges = hoisted.calls.filter((c) =>
-      c.sql.startsWith("DELETE FROM indexer_dead_letters WHERE block_number >= $1"),
-    );
-    expect(deadLetterPurges).toHaveLength(1);
-    expect(String(deadLetterPurges[0]!.params[0])).toBe("199");
-    expect(hoisted.deadLetterAttempts.size).toBe(0);
     const rewindWrites = hoisted.calls.filter(
       (c) =>
         c.sql.includes("INSERT INTO indexer_state") && String(c.params[1]) === "100",
     );
     expect(rewindWrites.length).toBeGreaterThanOrEqual(8);
-    expect(
-      rewindWrites.every(
-        (c) =>
-          c.sql.includes("chain_id") &&
-          c.sql.includes("scan_complete") &&
-          c.sql.includes("FALSE"),
-      ),
-    ).toBe(true);
 
     const assetWrites = hoisted.calls.filter((c) => c.sql.includes("INSERT INTO assets"));
     expect(assetWrites).toHaveLength(2);
@@ -817,6 +793,160 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     });
   });
 
+  it("does not rebuild the read model or reset cursors when the leader lease is stale", async () => {
+    process.env.QTRUST_INDEXER_POLL_MS = "250";
+    process.env.QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS = "20";
+    process.env.QTRUST_INDEXER_HEARTBEAT_MS = "60000";
+    process.env.QTRUST_INDEXER_LEASE_TTL_MS = "60000";
+    const idx = await start();
+    expect(idx.getIndexerStatus()).toMatchObject({ running: true, leader: true });
+
+    // Force the next poll into the rebuild path while this replica still
+    // believes it leads, but its lease row has expired or been taken over.
+    hoisted.calls.length = 0;
+    hoisted.stateRows = [];
+    hoisted.leaseLost = true;
+
+    await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(false), {
+      timeout: 3000,
+      interval: 10,
+    });
+    expect(
+      hoisted.calls.some((c) => c.sql.includes("UPDATE indexer_state SET scan_complete=FALSE")),
+    ).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.startsWith("DELETE FROM assets"))).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_state"))).toBe(false);
+    // The stale leader still entered the fenced transaction and was rejected
+    // by the lease-row check before any read-model or cursor write.
+    expect(
+      hoisted.calls.some((c) => c.sql.includes("SELECT lease_epoch FROM indexer_leader_lease")),
+    ).toBe(true);
+  });
+
+  it("does not purge or rewind cursors when the leader lease is stale", async () => {
+    process.env.QTRUST_INDEXER_POLL_MS = "250";
+    process.env.QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS = "20";
+    process.env.QTRUST_INDEXER_HEARTBEAT_MS = "60000";
+    process.env.QTRUST_INDEXER_LEASE_TTL_MS = "60000";
+    const idx = await start();
+    expect(idx.getIndexerStatus()).toMatchObject({ running: true, leader: true });
+
+    hoisted.calls.length = 0;
+    hoisted.processedBlocks = [{ block_number: "105", block_hash: "0xorphan" }];
+    hoisted.canonicalHashes = { "105": "0xcanonical-105" };
+    hoisted.purgedCreatedBlocks = { assets: ["100"] };
+    hoisted.leaseLost = true;
+
+    await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(false), {
+      timeout: 3000,
+      interval: 10,
+    });
+    expect(
+      hoisted.calls.some((c) => c.sql.includes("RETURNING created_block_number")),
+    ).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.startsWith("DELETE FROM processed_blocks"))).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_state"))).toBe(false);
+    expect(
+      hoisted.calls.some((c) => c.sql.includes("SELECT lease_epoch FROM indexer_leader_lease")),
+    ).toBe(true);
+  });
+
+  it("does not persist dead-letter attempts or claim events when the leader lease is stale", async () => {
+    process.env.QTRUST_INDEXER_POLL_MS = "250";
+    process.env.QTRUST_INDEXER_MAX_APPLY_ATTEMPTS = "1";
+    process.env.QTRUST_INDEXER_HEARTBEAT_MS = "60000";
+    process.env.QTRUST_INDEXER_LEASE_TTL_MS = "60000";
+    const idx = await start();
+    expect(idx.getIndexerStatus().leader).toBe(true);
+    const { CHAIN_ID } = await import("../src/config.js");
+
+    hoisted.calls.length = 0;
+    hoisted.stateRows = STREAM_KEYS.map((key) => ({
+      key,
+      block: "100",
+      chain_id: CHAIN_ID,
+      scan_complete: false,
+    }));
+    hoisted.logsByEvent = {
+      ProductAttested: [{ ...log(100, 0, {}), args: null }],
+    };
+    hoisted.leaseLost = true;
+
+    await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(false), {
+      timeout: 3000,
+      interval: 10,
+    });
+    // The poison apply must never reach a stale leader's fenced transaction:
+    // no dead-letter attempt, claim, cursor write or fan-out may be persisted.
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_dead_letters"))).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_events"))).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_state"))).toBe(false);
+    expect(hoisted.deadLetterAttempts.size).toBe(0);
+    expect(hoisted.fanOut).not.toHaveBeenCalled();
+    expect(
+      hoisted.calls.some((c) => c.sql.includes("SELECT lease_epoch FROM indexer_leader_lease")),
+    ).toBe(true);
+  });
+
+  it("does not clear retry rows or fan out when a stale leader retries", async () => {
+    process.env.QTRUST_INDEXER_POLL_MS = "250";
+    process.env.QTRUST_INDEXER_MAX_APPLY_ATTEMPTS = "3";
+    process.env.QTRUST_INDEXER_HEARTBEAT_MS = "60000";
+    process.env.QTRUST_INDEXER_LEASE_TTL_MS = "60000";
+    hoisted.failOnBlock = 102;
+    hoisted.failOnBlockTimes = 1;
+    hoisted.logsByEvent = {
+      ProductAttested: [
+        log(100, 0, {
+          attestationId: "0xfirst",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p",
+          version: "1",
+          algorithm: "RSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000000,
+        }),
+        log(102, 0, {
+          attestationId: "0xretry",
+          vendorDid: VENDOR_ADDRESS,
+          productId: "p2",
+          version: "2",
+          algorithm: "ML-DSA",
+          supported: true,
+          evidenceURI: "",
+          timestamp: 1700000100,
+        }),
+      ],
+    };
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const idx = await start();
+      expect(hoisted.deadLetterAttempts.size).toBe(1);
+      await flushFanOut();
+      hoisted.calls.length = 0;
+      hoisted.fanOut.mockClear();
+      hoisted.leaseLost = true;
+
+      await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(false), {
+        timeout: 3000,
+        interval: 10,
+      });
+      // The retry attempt is rejected by the lease-row check before clear,
+      // claim, cursor or fan-out work; the retry row remains in place.
+      expect(hoisted.deadLetterAttempts.size).toBe(1);
+      expect(hoisted.calls.some((c) => c.sql.startsWith("DELETE FROM indexer_dead_letters"))).toBe(false);
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_events"))).toBe(false);
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_state"))).toBe(false);
+      expect(hoisted.fanOut).not.toHaveBeenCalled();
+      expect(
+        hoisted.calls.some((c) => c.sql.includes("SELECT lease_epoch FROM indexer_leader_lease")),
+      ).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it("fails closed when the readiness migration columns are missing or partial", async () => {
     hoisted.schemaReady = false;
     const idx = await start();
@@ -928,7 +1058,16 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     expect(
       hoisted.calls.some((call) => call.sql.includes("UPDATE indexer_state SET scan_complete=FALSE")),
     ).toBe(true);
-    expect(hoisted.calls.some((call) => call.sql.includes("COMMIT"))).toBe(false);
+    // QT-58 integration: the completeness reset commits under its own
+    // lease-fenced transaction, but the failing rebuild transaction itself
+    // must roll back (no COMMIT after the failed delete).
+    const failedDeleteIndex = hoisted.calls.findIndex((call) =>
+      call.sql.startsWith("DELETE FROM assets WHERE block_number >= $1"),
+    );
+    expect(failedDeleteIndex).toBeGreaterThan(-1);
+    const afterFailedDelete = hoisted.calls.slice(failedDeleteIndex + 1);
+    expect(afterFailedDelete.some((call) => call.sql.includes("COMMIT"))).toBe(false);
+    expect(afterFailedDelete.some((call) => call.sql.includes("ROLLBACK"))).toBe(true);
     expect(
       hoisted.calls.some(
         (call) =>

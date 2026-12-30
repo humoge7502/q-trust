@@ -29,9 +29,12 @@ the old schema. If a reorg purge touches any such unknown row, the purge
 transaction rolls back, stream cursors stay unchanged, and the indexer
 disables itself (readers use direct RPC) until an operator performs a canonical
 read-model rebuild. Guessing from the last observed block would under-rewind
-the replay and reintroduce the data-loss bug. Live events wait N confirmations
-before being applied. The confirmation depth and historical fan-out cutoff are
-configurable (`QTRUST_INDEXER_CONFIRMATION_DEPTH` and `QTRUST_INDEXER_FANOUT_WINDOW`).
+the replay and reintroduce the data-loss bug. Dead-letter and retry state at
+or after the fork is purged in the same transaction.
+
+Live events wait N confirmations before being applied.
+The confirmation depth and historical fan-out cutoff are configurable
+(`QTRUST_INDEXER_CONFIRMATION_DEPTH` and `QTRUST_INDEXER_FANOUT_WINDOW`).
 Each canonical event claim is durable in `indexer_events`, keyed by the stable
 `(txHash, logIndex)` identity, so boundary rescans do not re-notify. Poison
 events are retried and then retained in `indexer_dead_letters` with their full
@@ -41,6 +44,9 @@ row, and a reorg purge removes retry/dead-letter state at or after the fork.
 While any unresolved retry/dead-letter row exists, indexed query helpers return
 no authoritative model and verification falls back to direct RPC reads, so
 skipping a poison event cannot make an incomplete read model look current.
+All shared indexer mutations (claims, dead letters, read-model rows, cursors
+and purges) run under the leader lease fence (QT-58): a stale leader or
+follower cannot write.
 
 **Safe-head completeness.** With confirmation depth `D`, the indexer never
 applies blocks above `safeHead = head - D`. Its cursor is the next safe block
