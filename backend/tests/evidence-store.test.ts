@@ -173,6 +173,12 @@ describe("evidence store (JSONL fallback)", () => {
 
     await app.close();
   });
+
+  it("closes JSONL stores safely and idempotently", async () => {
+    const store = createEvidenceStore("");
+    await store.close();
+    await Promise.all([store.close(), store.close()]);
+  });
 });
 
 describe.skipIf(!PG_TEST_URL)("evidence store (Postgres, cross-instance)", () => {

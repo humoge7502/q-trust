@@ -7,6 +7,7 @@ import {
   CURRENT_LEDGER_VERSION,
   GENESIS_HASH,
   computeIntegrityHash,
+  type EvidenceStore,
   createEvidenceStore,
 } from "../src/services/evidence-store.js";
 import { evidenceMigrationSql } from "./helpers/evidence-migration.js";
@@ -99,6 +100,15 @@ interface TestDatabase {
   runtimeUrl: string;
   runtimeRole: string;
   dbName: string;
+  openStore: (connectionString: string) => EvidenceStore;
+}
+
+async function closeEvidenceStores(stores: EvidenceStore[]): Promise<void> {
+  const results = await Promise.allSettled(stores.map((store) => store.close()));
+  const failure = results.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  if (failure) throw failure.reason;
 }
 
 async function withTestDatabase<T>(fn: (database: TestDatabase) => Promise<T>): Promise<T> {
@@ -109,15 +119,14 @@ async function withTestDatabase<T>(fn: (database: TestDatabase) => Promise<T>): 
   const ownerPassword = `owner_${suffix}`;
   const runtimePassword = `runtime_${suffix}`;
   const admin = new pg.Pool({ connectionString: adminUrl, max: 2 });
-  // The ephemeral container is removed immediately after the assertions. Idle
-  // pg clients can emit FATAL 57P01 during that teardown; without an error
-  // listener Vitest reports it as an unhandled exception even though all tests
-  // passed. The production evidence pool has its own handler.
-  admin.on("error", () => undefined);
+  const stores: EvidenceStore[] = [];
   let owner: Pool | undefined;
   let ownerCreated = false;
   let runtimeCreated = false;
   let databaseCreated = false;
+  let result: T | undefined;
+  let testFailure: unknown;
+  let testFailed = false;
   try {
     await admin.query(
       `CREATE ROLE ${ownerRole} LOGIN PASSWORD '${ownerPassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
@@ -132,21 +141,56 @@ async function withTestDatabase<T>(fn: (database: TestDatabase) => Promise<T>): 
     const ownerUrl = connectionFor(adminUrl, ownerRole, ownerPassword, dbName);
     const runtimeUrl = connectionFor(adminUrl, runtimeRole, runtimePassword, dbName);
     owner = new pg.Pool({ connectionString: ownerUrl, max: 2 });
-    owner.on("error", () => undefined);
-    return await fn({ admin, owner, runtimeUrl, runtimeRole, dbName });
-  } finally {
-    if (owner) await owner.end().catch(() => undefined);
-    if (databaseCreated) {
-      await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => undefined);
-    }
-    if (runtimeCreated) {
-      await admin.query(`DROP ROLE IF EXISTS ${runtimeRole}`).catch(() => undefined);
-    }
-    if (ownerCreated) {
-      await admin.query(`DROP ROLE IF EXISTS ${ownerRole}`).catch(() => undefined);
-    }
-    await admin.end().catch(() => undefined);
+    const openStore = (connectionString: string): EvidenceStore => {
+      const store = createEvidenceStore(connectionString);
+      stores.push(store);
+      return store;
+    };
+    result = await fn({ admin, owner, runtimeUrl, runtimeRole, dbName, openStore });
+  } catch (err) {
+    testFailed = true;
+    testFailure = err;
   }
+
+  const cleanupErrors: unknown[] = [];
+  async function cleanup(step: () => Promise<unknown>): Promise<void> {
+    try {
+      await step();
+    } catch (err) {
+      cleanupErrors.push(err);
+    }
+  }
+
+  // Drain every store-owned pool before dropping. No `WITH (FORCE)`: a
+  // remaining session must fail this cleanup visibly instead of being killed.
+  await cleanup(() => closeEvidenceStores(stores));
+  if (owner) {
+    const ownerPool = owner;
+    await cleanup(() => ownerPool.end());
+  }
+  if (databaseCreated) {
+    await cleanup(() => admin.query(`DROP DATABASE IF EXISTS ${dbName}`));
+  }
+  if (runtimeCreated) {
+    await cleanup(() => admin.query(`DROP ROLE IF EXISTS ${runtimeRole}`));
+  }
+  if (ownerCreated) {
+    await cleanup(() => admin.query(`DROP ROLE IF EXISTS ${ownerRole}`));
+  }
+  await cleanup(() => admin.end());
+
+  if (testFailed && cleanupErrors.length > 0) {
+    throw new AggregateError(
+      [testFailure, ...cleanupErrors],
+      "ephemeral database test and cleanup both failed",
+    );
+  }
+  if (testFailed) throw testFailure;
+  if (cleanupErrors.length === 1) throw cleanupErrors[0];
+  if (cleanupErrors.length > 1) {
+    throw new AggregateError(cleanupErrors, "ephemeral database cleanup failed");
+  }
+  return result as T;
 }
 
 function makeLegacyEntries() {
@@ -322,7 +366,7 @@ describe.skipIf(!DOCKER_AVAILABLE)(
     }, 60_000);
 
     it("lets a restricted DML-only role read/append/verify and fails closed without org_id", async () => {
-      await withTestDatabase(async ({ admin, owner, runtimeUrl, runtimeRole, dbName }) => {
+      await withTestDatabase(async ({ admin, owner, runtimeUrl, runtimeRole, dbName, openStore }) => {
         const role = await admin.query<{
           rolsuper: boolean;
           rolcreatedb: boolean;
@@ -363,7 +407,7 @@ describe.skipIf(!DOCKER_AVAILABLE)(
           `GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON evidence_chain TO ${runtimeRole}`,
         );
 
-        const store = createEvidenceStore(runtimeUrl);
+        const store = openStore(runtimeUrl);
         expect(store.mode).toBe("postgres");
         expect(await store.count()).toBe(3);
         expect((await store.list()).map((entry) => entry.chainIndex)).toEqual([0, 1, 2]);
@@ -411,7 +455,7 @@ describe.skipIf(!DOCKER_AVAILABLE)(
         }
 
         await owner.query(`ALTER TABLE evidence_chain DROP COLUMN org_id`);
-        const outdated = createEvidenceStore(runtimeUrl);
+        const outdated = openStore(runtimeUrl);
         await expect(outdated.list()).rejects.toMatchObject({
           code: "EVIDENCE_SCHEMA_OUTDATED",
         });
@@ -423,13 +467,33 @@ describe.skipIf(!DOCKER_AVAILABLE)(
           `SELECT COUNT(*)::int AS n FROM evidence_chain`,
         );
         expect(rows.rows[0]?.n).toBe(4);
-
-        // Close store-owned pools before the harness drops the database;
-        // DROP DATABASE ... WITH (FORCE) terminates backends with 57P01 and a
-        // checked-out client without a listener surfaces as an unhandled error.
-        await store.close?.();
-        await outdated.close?.();
       });
+    }, 60_000);
+
+    it("closes Postgres evidence stores idempotently before dropping the database", async () => {
+      await withTestDatabase(async ({ openStore, runtimeUrl }) => {
+        const store = openStore(runtimeUrl);
+        // Open a pooled session before closing; the non-force DROP in
+        // withTestDatabase will fail if close leaves that session behind.
+        await expect(store.count()).rejects.toMatchObject({
+          code: "EVIDENCE_SCHEMA_OUTDATED",
+        });
+        await Promise.all([store.close(), store.close()]);
+        await store.close();
+      });
+    }, 60_000);
+
+    it("closes store pools when the test body throws", async () => {
+      const failure = new Error("intentional failure-path teardown check");
+      await expect(
+        withTestDatabase(async ({ openStore, runtimeUrl }) => {
+          const store = openStore(runtimeUrl);
+          await expect(store.count()).rejects.toMatchObject({
+            code: "EVIDENCE_SCHEMA_OUTDATED",
+          });
+          throw failure;
+        }),
+      ).rejects.toBe(failure);
     }, 60_000);
   },
 );

@@ -153,8 +153,11 @@ export interface BatchedVerification extends ChainVerification {
 
 export interface EvidenceStore {
   readonly mode: EvidenceStoreMode;
-  /** Release store-owned resources (the Postgres pool) on shutdown/tests. */
-  close?(): Promise<void>;
+  /**
+   * Release store-owned resources (the Postgres pool) on shutdown/tests.
+   * Must be safe to call more than once; JSONL owns no external handle.
+   */
+  close(): Promise<void>;
   append(data: unknown, options?: { orgId?: string | null }): Promise<LedgerEntry>;
   list(): Promise<LedgerEntry[]>;
   /** Tail entries in ascending chain order (QT-05: paginated reads). */
@@ -616,8 +619,11 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
     connectionTimeoutMillis: 10_000,
     keepAlive: true,
   });
+  let closePromise: Promise<void> | null = null;
   pool.on("error", (err) => {
-    console.error(`[pg] evidence pool recycled an idle client: ${err.message}`);
+    if (!closePromise) {
+      console.error(`[pg] evidence pool recycled an idle client: ${err.message}`);
+    }
   });
 
   let schemaReady: Promise<void> | null = null;
@@ -697,7 +703,8 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
     mode: "postgres",
 
     async close() {
-      await pool.end();
+      if (!closePromise) closePromise = pool.end();
+      await closePromise;
     },
 
     async append(data, options) {
@@ -1005,6 +1012,9 @@ function createJsonlStore(): EvidenceStore {
 
   return {
     mode: "jsonl",
+    async close() {
+      // JSONL appends are synchronous; there is no owned handle to release.
+    },
     async append(data, options) {
       const limits = evidenceLimitsFromEnv();
       assertEvidencePayloadBounds(data, limits);
