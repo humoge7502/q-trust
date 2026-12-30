@@ -81,6 +81,7 @@ describe.skipIf(!PG_TEST_URL)(
         QTRUST_MIGRATION_REGISTRY_ADDRESS: "0x3333333333333333333333333333333333333333",
         QTRUST_AUDIT_REGISTRY_ADDRESS: "0x4444444444444444444444444444444444444444",
         QTRUST_INDEXER_FROM_BLOCK: "100",
+        QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
         QTRUST_INDEXER_POLL_MS: "120",
         QTRUST_INDEXER_LEASE_TTL_MS: "900",
         QTRUST_INDEXER_HEARTBEAT_MS: "150",
@@ -164,6 +165,18 @@ describe.skipIf(!PG_TEST_URL)(
       await applyMigration();
       await applyMigration();
 
+      // The integrated indexer also probes the readiness (009), dead-letter
+      // (018) and reorg (019) migrations, so the owner applies them here too
+      // (all idempotent, same files the versioned migration runner owns).
+      for (const file of [
+        "009_indexer_readiness.sql",
+        "018_indexer_dead_letters.sql",
+        "019_indexer_reorg_reconstruction.sql",
+      ]) {
+        await databasePool.query(
+          await readFile(new URL(`../src/db/migrations/${file}`, import.meta.url), "utf-8"),
+        );
+      }
       const existing = await databasePool.query(
         "SELECT block_number::text AS block_number, block_hash FROM processed_blocks ORDER BY block_number",
       );

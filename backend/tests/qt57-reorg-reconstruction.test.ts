@@ -52,6 +52,9 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
       ...originalEnv,
       QTRUST_PG_URL: PG_URL,
       QTRUST_INDEXER_FROM_BLOCK: "100",
+      // QT-102 confirmation depth lands with the integration; these QT-57/QT-58
+      // suites assert on the raw head, so index up to it directly.
+      QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
       QTRUST_INDEXER_POLL_MS: "50",
       QTRUST_INDEXER_REORG_DEPTH: "12",
       QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS: "1000",
@@ -62,17 +65,30 @@ describePostgres("QT-57 canonical reorg reconstruction on real PostgreSQL", () =
     };
     db = new Pool({ connectionString: PG_URL });
     indexer = await import("../src/services/indexer.js");
-    await indexer.initSchema();
-    // QT-57 review: the created_block_number columns are migration-owned
-    // (019), not part of schema.sql; apply it the way the versioned runner does.
+    // The integrated indexer treats the schema as owner-applied: initSchema()
+    // only probes it and never runs DDL. Provision the frozen baseline plus
+    // the migrations this stack needs (all idempotent), the way the versioned
+    // runner does; the upgrade case below drops and re-applies 019 itself.
     await db.query(
-      await readFile(
-        new URL("../src/db/migrations/019_indexer_reorg_reconstruction.sql", import.meta.url),
-        "utf-8",
-      ),
+      await readFile(new URL("../src/db/schema.sql", import.meta.url), "utf-8"),
     );
+    for (const migration of [
+      "009_indexer_readiness.sql",
+      "017_indexer_leader_leases.sql",
+      "018_indexer_dead_letters.sql",
+      "019_indexer_reorg_reconstruction.sql",
+    ]) {
+      await db.query(
+        await readFile(
+          new URL(`../src/db/migrations/${migration}`, import.meta.url),
+          "utf-8",
+        ),
+      );
+    }
+    await indexer.initSchema();
     await db.query(
-      "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state",
+      "TRUNCATE assets, attestations, migrations, audits, processed_blocks, indexer_state, " +
+        "indexer_events, indexer_dead_letters, indexer_leader_lease",
     );
   });
 
