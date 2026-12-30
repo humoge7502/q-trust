@@ -1,8 +1,8 @@
 # Q-Trust — Final Engineering Report
 
-**Snapshot:** 2026-12-29 20:37 UTC; live refresh 2026-12-30 04:35 UTC: all four Dependabot PRs `#407–#410` are merged (`3fa0b86`, `e46acce`, `7e01412`, `6561566`). Open PRs are now **31** = 30 remediation PRs + this docs PR `#412`.
+**Snapshot:** 2026-12-29 20:37 UTC; live refresh 2026-12-30 09:05 UTC: `#377` migration runner merged (`aae0c28`), `#413` test isolation merged (`56591a5`), all four Dependabot PRs merged. Open issues are **30** (parent `#227` + 29 QT findings) and open PRs are **32** (29 issue PRs + `#415` integration PR + this docs PR `#412` + Dependabot `#414`).
 **Repository:** https://github.com/humoge7502/q-trust
-**Main at snapshot:** `6561566` (`chore(deps): bump actions/setup-python in /.github/actions/qtrust-scan (#408)`) — `0fe9665` at the 20:37 UTC snapshot, followed by Dependabot merges `#407–#410`
+**Main at snapshot:** `56591a5` (`test(backend): isolate evidence ledger files across test runs (#413)`) — `6561566` at the 04:35 UTC refresh, `0fe9665` at the 20:37 UTC snapshot
 **Authoritative live tracker:** [MASTER_REMEDIATION_TRACKER.md](MASTER_REMEDIATION_TRACKER.md) (dated snapshot; this report carries the later 20:37 UTC inventory)
 **Evidence index:** [TEST_EVIDENCE.md](TEST_EVIDENCE.md) · **Round log:** [EXECUTION_LOG.md](EXECUTION_LOG.md)
 
@@ -31,21 +31,22 @@
 
 | Metric | Value |
 |---|---|
-| Open issues | **31** (parent `#227` + **30** QT child findings) |
-| Open pull requests | **31** at 2026-12-30 04:35 UTC (**30** remediation PRs + this docs PR `#412`); 34 at the 20:37 snapshot including the 4 Dependabot PRs since merged |
-| Merged pull requests (repository total) | **162** |
-| Closed issues (repository total) | **46** |
-| Tracked-finding disposition (67 rows) | **36 `CI_VERIFIED` · 30 `PR_OPEN` · 1 `INVESTIGATING` · 0 `NOT_STARTED`** |
-| Remediation PR ↔ open issue mapping | exact **1:1** for all 30 open findings |
+| Open issues | **30** (parent `#227` + **29** QT child findings; QT-85 `#269` closed by the `#377` merge) |
+| Open pull requests | **32** at 2026-12-30 09:05 UTC (**29** issue PRs + `#415` integration PR + this docs PR `#412` + Dependabot `#414`); 34 at the 20:37 snapshot including the 4 Dependabot PRs since merged |
+| Merged pull requests (repository total) | **164** |
+| Closed issues (repository total) | **47** |
+| Tracked-finding disposition (67 rows) | **37 `CI_VERIFIED` · 29 `PR_OPEN` · 1 `INVESTIGATING` · 0 `NOT_STARTED`** |
+| Remediation PR ↔ open issue mapping | exact **1:1** for all 29 open findings |
 
 `CI_VERIFIED` here means the fixing PR is merged into `main` and its regression evidence is recorded
 in [TEST_EVIDENCE.md](TEST_EVIDENCE.md); it does **not** mean production-deployed.
 
-Merges that landed after the 17:36 UTC tracker snapshot (all reflected in the 04:35 UTC counts above; the 20:37 snapshot counts are noted separately in the inventory row):
+Merges that landed after the 17:36 UTC tracker snapshot (all reflected in the 09:05 UTC counts above; earlier snapshot counts are noted in the inventory row):
 `#349` (QT-77 `#261`), `#371` (QT-103 `#282`), `#333` (canonical tracker docs), `#394`
 (engineering quality-gate guidance), `#405` (Dependabot coverage), `#406` (Windows Git Bash test
-parity), `#407`–`#410` (Dependabot bumps, `3fa0b86`/`e46acce`/`7e01412`/`6561566`), plus
-`#390`/`#403` dependency updates. `#333` merged after `#349`/`#371`, which is why the
+parity), `#407`–`#410` (Dependabot bumps, `3fa0b86`/`e46acce`/`7e01412`/`6561566`), `#377`
+(QT-85 migration runner, `aae0c28`; closes `#269`), `#413` (test evidence-ledger isolation,
+`56591a5`), plus `#390`/`#403` dependency updates. `#333` merged after `#349`/`#371`, which is why the
 dated tracker snapshot still lists those two rows as `PR_OPEN`.
 
 ### Major improvements
@@ -54,7 +55,7 @@ dated tracker snapshot still lists those two rows as `PR_OPEN`.
   closed (`#316`), last-owner invariants (`#318`), session issuer rotation (`#319`), membership
   revalidation (`#322`), audit hash chain canonicalization (`#321` in review), normalized tenant
   isolation and restricted app roles (`#373` in review), versioned boot-time migration runner
-  (`#377` in review, the dependency for most schema-changing PRs), bounded persistence work (`#402`
+  (`#377` merged as `aae0c28`, the dependency for most schema-changing PRs), bounded persistence work (`#402`
   in review).
 - **Indexer / webhooks / evidence:** event owner resolution for revocation/retirement/verification
   webhooks and BigInt-safe payload serialization (`#352`, `#329`), leased/restarted/signed outbox
@@ -76,8 +77,9 @@ dated tracker snapshot still lists those two rows as `PR_OPEN`.
 
 ### Remaining limitations
 
-- **30 remediation PRs are open** awaiting reviewer re-review and owner merge. They include every
-  remaining open QT issue; several are stacked on the migration runner `#377` and on each other.
+- **29 issue PRs plus the `#415` integration PR are open** awaiting reviewer re-review and owner
+  merge. They include every remaining open QT issue; several were stacked on the migration runner
+  `#377` (now merged) and on each other, so re-verification against merged `main` is in progress.
 - **No production deployment, staging run, live payment-provider traffic, real webhook delivery, or
   testnet chain transaction** was executed in this remediation. All on-chain/DB evidence is
   unit/mocked, disposable-Postgres, or CI-service-container based.
@@ -102,14 +104,14 @@ Every open QT issue has exactly one open remediation PR; no duplicate PRs were c
 session. Closed findings were closed by merged fixes (the tracker records the merge commit per row).
 `#388` was closed as a duplicate reporting path; `#320`/`#327` are superseded historical docs.
 
-### Open pull requests (30 remediation + docs PR #412)
+### Open pull requests (29 issue PRs + integration #415 + docs #412 + Dependabot #414)
 
-All 30 remediation PRs are `MERGEABLE` with 0 failing check contexts at the last scan, but are
+All open remediation PRs are `MERGEABLE` with 0 failing check contexts at the last scan, but are
 blocked by review state and/or sequencing:
 
 - `CHANGES_REQUESTED` / review-held (owner or reviewer requested follow-up or integration):
   `#321`, `#340`, `#343`, `#346`, `#354`, `#355`, `#358`, `#360`, `#363`, `#368`, `#370`, `#373`,
-  `#376`, `#377`, `#378`, `#379`, `#381`, `#382`, `#385`, `#386`, `#387`, `#389`, `#392`, `#393`,
+  `#376`, `#378`, `#379`, `#381`, `#382`, `#385`, `#386`, `#387`, `#389`, `#392`, `#393`,
   `#395`, `#397`, `#398`, `#399`, `#402`.
 - `REVIEW_REQUIRED` / blocked on owner code-owner approval: `#369` (parent indexer readiness PR).
 - `#373` had pending check contexts at snapshot; `#385` and `#397` had queued/ pending check
@@ -125,7 +127,7 @@ with owner authority. No PR was closed or force-pushed by this continuation sess
 
 | Category | PRs | Blocking dependency |
 |---|---|---|
-| Migration-owned schemas / persistence foundation | `#377` (runner), `#373`, `#321`, `#343`, `#346`, `#360`, `#363`, `#382`, `#389`, `#395`, `#397`, `#398`, `#402` | `#377` must land first; then stacked PRs retarget to `main` and rerun real-PG restricted-role tests. Migration numbers are unique across open branches: 016 is owned by `#389` (`016_evidence_org_id.sql`); `#392` was renumbered from 016 to 019 in `f8420da` to remove the duplicate-`016` collision. |
+| Migration-owned schemas / persistence foundation | `#373`, `#321`, `#343`, `#346`, `#360`, `#363`, `#382`, `#389`, `#395`, `#397`, `#398`, `#402`, `#340` | `#377` has landed (`aae0c28`); remaining stacked PRs must retarget/verify on merged `main` and rerun real-PG restricted-role tests. Migration numbers are unique across open branches: 016 is owned by `#389` (`016_evidence_org_id.sql`); `#392` was renumbered from 016 to 019 in `f8420da`; `#340` uses 020. |
 | Indexer integration | `#369` (foundation), `#385`, `#392`, `#398`, `#379` | `#369` → `#385`/`#392`/`#398` sequencing; reconcile cursor readiness, leases, reorg reconstruction, dead letters on the combined branch |
 | Webhooks | `#354` (outbox), `#393` (hardening), `#371` (merged) | `#371` landed; `#393` must preserve `#354` lease and `#371` version-fenced mutation semantics |
 | Billing | `#376` (checkout), `#382` (inbox), `#399` (Stripe lifecycle) | `#382` → `#376` → `#399` stacking after migration rollout |
@@ -143,7 +145,7 @@ evidence for every row are recorded in the canonical tracker; representative out
 |---|---|---|
 | Cross-tenant access / tenant identity from untrusted bodies | QT-51, QT-98, QT-48 | QT-51 merged (`#316`); QT-98 fixed in open PR `#373` (explicit `WHERE org_id` predicates, RLS+FORCE RLS role checks, restricted `qtrust_app` role), QT-48 in open PR `#402` |
 | Authentication / session / membership lifecycle | QT-49, QT-50, QT-52, QT-63, QT-72, QT-73, QT-90, QT-97, QT-108 | QT-49/50/52/97 merged; QT-63/72/73/90/108 in open PRs (`#368`, `#363`, `#370`, `#346`, `#360`) |
-| Persistence durability / lost acknowledged writes | QT-47, QT-53, QT-85, QT-91, QT-100, QT-99 | QT-47 merged (`#303`), QT-53 `#321`, QT-85 `#377`, QT-91 `#343`, QT-100 `#382`, QT-99 `#376` open; migration runner is the common prerequisite |
+| Persistence durability / lost acknowledged writes | QT-47, QT-53, QT-85, QT-91, QT-100, QT-99 | QT-47 merged (`#303`), QT-85 merged (`#377`); QT-53 `#321`, QT-91 `#343`, QT-100 `#382`, QT-99 `#376` in open PRs |
 | Audit / logging / error exposure | QT-53, QT-68, QT-91 | QT-68 merged (`#341`), QT-53/91 in review |
 | Blockchain indexer / reorg / readiness | QT-57, QT-58, QT-84, QT-102, QT-75, QT-74 | All in open PRs: QT-74 `#358`, QT-102 `#369`, QT-57 `#392`, QT-58 `#385`, QT-84 `#398`, QT-75 `#379` |
 | Evidence / certification / verifiable credentials | QT-54, QT-55, QT-59, QT-66, QT-89, QT-106, QT-107 | QT-54/55/66/89/106/107 merged; QT-59 in open PR `#378` |
@@ -171,8 +173,8 @@ this continuation session:
 ### Residual risks (explicit)
 
 - Open PRs are **not merged**; their fixes do not protect `main` until the owner merges them.
-  In particular the schema-migration foundation `#377` and the tenant-runner isolation `#373` are
-  prerequisites, so `main` should not be deployed as "fixed" without them.
+  The schema-migration foundation `#377` has landed, but the tenant-runner isolation `#373` and the
+  remaining schema/indexer PRs are still open, so `main` should not be deployed as "fixed" without them.
 - Tests relying on disposable PostgreSQL prove SQL/constraint behavior, not production topology
   (managed Postgres, connection poolers, RLS role provisioning at scale).
 - No independent penetration test, fuzzing campaign, or formal verification was performed in this
@@ -187,7 +189,7 @@ this continuation session:
 ### Backend (Fastify 5 / TypeScript)
 - Build/typecheck/lint verified per PR by their authors and reviewers; full backend suites recorded
   for merged fixes range ~690–928 tests depending on the PR era, 0 failures on final runs.
-- Migration runner (`#377`): `backend/src/db/migrate.ts`, checksummed append-only migrations
+- Migration runner (`#377`, merged as `aae0c28`): `backend/src/db/migrate.ts`, checksummed append-only migrations
   `000_baseline` + numbered files, advisory lock, boot migration via `QTRUST_MIGRATION_DB_URL`.
   Migrations added by open PRs: 005 (tenant snapshots), 006 (KMS), 007 (audit hash version),
   008 (security events), 009 (indexer readiness), 010 (scanner proxy), 011 (billing inbox),
@@ -337,8 +339,8 @@ declaration.
 
 Only actions that genuinely require the owner:
 
-1. **Review and merge the 30 open remediation PRs** (or request further changes). Suggested order:
-   `#377` (migration runner) → `#373`/`#321`/`#360`/`#382`/`#371`(merged)/`#385`/`#392`/`#398`/`#369`
+1. **Review and merge the 29 open issue PRs plus the `#415` integration PR** (or request further changes). `#377` (migration runner) is merged; suggested order:
+   `#369` (indexer readiness) → `#373`/`#321`/`#360`/`#382`/`#385`/`#392`/`#398`/`#389`/`#340`
    (DB/indexer foundation) → webhook/billing/relayer PRs → docs/tooling. Merge authority is the
    owner's per `AGENTS.md`; the agents did not merge anything.
 2. **Dependabot:** all four PRs (`#407–#410`) were merged by the owner; only future Dependabot
