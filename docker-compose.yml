@@ -142,6 +142,9 @@ services:
       # login-refresh path failed.
       - ./backend/src/db/migrations/003_enterprise_auth.sql:/docker-entrypoint-initdb.d/03_enterprise_auth.sql:ro
       - ./backend/src/db/migrations/004_enterprise_roles_expansion.sql:/docker-entrypoint-initdb.d/04_enterprise_roles_expansion.sql:ro
+      # Migration 018 is applied by the one-shot migrate service, not initdb:
+      # initdb runs first, and applying it here would make a fresh volume
+      # diverge from the immutable legacy baseline used by the #377 runner.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qtrust} -d ${POSTGRES_DB:-qtrust}"]
       interval: 5s

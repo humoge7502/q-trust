@@ -20,3 +20,26 @@ describe("QT-84 indexer schema ownership", () => {
     expect(migration).toMatch(/\bBEGIN;[\s\S]*\bCOMMIT;\s*$/);
   });
 });
+
+describe("QT-84 deployment wiring", () => {
+  it("leaves migration 018 to the versioned migration runner", async () => {
+    const [compose, guide] = await Promise.all([
+      readFile(new URL("../../docker-compose.yml", import.meta.url), "utf-8"),
+      readFile(
+        new URL("../../docs/production/DEPLOYMENT_GUIDE.md", import.meta.url),
+        "utf-8",
+      ),
+    ]);
+
+    // initdb runs before the migrate service. Mounting 018 there would make a
+    // fresh volume differ from the frozen legacy baseline and make the runner
+    // refuse to adopt it.
+    expect(compose).not.toContain(
+      "018_indexer_dead_letters.sql:/docker-entrypoint-initdb.d",
+    );
+    expect(compose).toContain("dist/db/migrate.js");
+    expect(guide).toContain("018_indexer_dead_letters.sql");
+    expect(guide).toMatch(/migration runner/i);
+    expect(guide).not.toContain("All 6 files are mounted");
+  });
+});

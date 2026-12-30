@@ -50,9 +50,14 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
-6. `backend/src/db/migrations/018_indexer_dead_letters.sql` (QT-84 indexer event claims and dead-letter storage; apply before enabling the indexer)
 
-All 6 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances. Existing volumes must apply migration 018 before starting the indexer; it fails closed and API reads use direct RPC until the indexer-owned tables exist.
+All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+`018_indexer_dead_letters.sql` (QT-84 indexer event claims and dead-letter storage) is intentionally
+**not** mounted into initdb: the versioned migration runner (below) adopts the baseline schema +
+001–004 and then applies migration 018 at boot, so a fresh Compose volume stays compatible with the
+frozen legacy baseline used for adoption. Existing volumes must run the migration runner before
+starting the indexer; it fails closed and API reads use direct RPC until the indexer-owned tables
+exist.
 
 ### Versioned Migration Runner (QT-85)
 
