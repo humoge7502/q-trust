@@ -42,6 +42,14 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
 
+When chain contracts are configured, `GET /ready` also requires at least one
+replica to hold a live indexer leader lease. Followers retry automatically and
+take over after `QTRUST_INDEXER_LEASE_TTL_MS` (default 15000 ms); tune with
+`QTRUST_INDEXER_HEARTBEAT_MS` (default 5000 ms) and
+`QTRUST_INDEXER_FOLLOWER_RETRY_MS` (default 2000 ms). Write transactions are
+fenced to the current lease epoch, so a disconnected or paused former leader
+cannot race the new leader.
+
 ## 4. Database Migrations & Backup / Restore
 
 ### Applying Migrations (Idempotent Order)
@@ -51,7 +59,19 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
 
-All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+The first five files remain available to `/docker-entrypoint-initdb.d/` for
+fresh instances. `009_indexer_readiness.sql`, `017_indexer_leader_leases.sql`,
+`018_indexer_dead_letters.sql`, and `019_indexer_reorg_reconstruction.sql` are
+intentionally **not** mounted into initdb: initdb runs before the one-shot
+migrate service, and pre-applying indexer DDL would make a fresh volume diverge
+from the frozen legacy baseline. The versioned migration runner (below) owns all
+upgrades: it adopts the baseline schema + 001–004 and then applies pending
+numbered migrations with the owner/service role before the API starts, on fresh
+and existing databases. Migration 017 preserves existing `processed_blocks` rows;
+migration 019 adds the nullable `created_block_number` columns used for canonical
+reorg replay. The indexer runtime role is DML-only and must not execute schema
+DDL; a missing or outdated schema disables indexing and falls back to direct RPC
+reads.
 
 ### Versioned Migration Runner (QT-85)
 

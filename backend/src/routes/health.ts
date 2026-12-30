@@ -1,7 +1,14 @@
 import type { FastifyInstance } from "fastify";
-import { CHAIN_ID, PACKAGE_VERSION, PG_URL, publicClient } from "../config.js";
+import {
+  CHAIN_ID,
+  CONTRACTS,
+  PACKAGE_VERSION,
+  PG_URL,
+  isZeroAddress,
+  publicClient,
+} from "../config.js";
 import { relayerAddress, relayerConfigured } from "../services/attestation.js";
-import { getIndexerStatus, pool } from "../services/indexer.js";
+import { checkIndexerLeaseAlive, getIndexerStatus, pool } from "../services/indexer.js";
 import { configuredSharedRedisUrl, getSharedRedis } from "../services/shared-redis.js";
 
 /**
@@ -20,7 +27,20 @@ export interface ReadinessDeps {
   checkPostgres: () => Promise<DepStatus>;
   checkRedis: () => Promise<DepStatus>;
   checkRpc: () => Promise<number | null>;
-  indexerStatus: () => { running: boolean; lagBlocks: number | null };
+  indexerStatus: () => {
+    running: boolean;
+    leader?: boolean;
+    lagBlocks: number | null;
+    complete?: boolean;
+    reason?: string;
+    cursorBlock?: string | null;
+    observedHeadBlock?: string | null;
+    safeHeadBlock?: string | null;
+    completeThroughBlock?: string | null;
+    confirmationDepth?: number;
+  };
+  indexerRequired?: () => boolean;
+  checkIndexerLease?: () => Promise<boolean>;
   relayerConfigured: () => boolean;
 }
 
@@ -56,6 +76,13 @@ const defaultDeps: ReadinessDeps = {
     return withTimeout(publicClient.getChainId(), 3000);
   },
   indexerStatus: () => getIndexerStatus(),
+  indexerRequired: () =>
+    Object.values(CONTRACTS).some((address) => !isZeroAddress(address)),
+  async checkIndexerLease() {
+    if (!pool) return false;
+    const alive = await withTimeout(checkIndexerLeaseAlive(), 2000);
+    return alive === true;
+  },
   relayerConfigured: () => relayerConfigured(),
 };
 
@@ -97,17 +124,28 @@ export async function registerHealthRoutes(
   let readyInFlight: Promise<{ code: number; body: unknown }> | null = null;
 
   const computeReadiness = async (): Promise<{ code: number; body: unknown }> => {
-    const [postgres, redis, rpcChainId] = await Promise.all([
+    const indexerRequired = deps.indexerRequired?.() ?? false;
+    const [postgres, redis, rpcChainId, leaderLeaseAlive] = await Promise.all([
       deps.checkPostgres().catch(() => "down" as DepStatus),
       deps.checkRedis().catch(() => "down" as DepStatus),
       deps.checkRpc().catch(() => null),
+      indexerRequired
+        ? (deps.checkIndexerLease?.().catch(() => false) ?? Promise.resolve(false))
+        : Promise.resolve(true),
     ]);
     const indexer = deps.indexerStatus();
     const maxLag = indexerMaxLagBlocks();
-    const indexerStatus: DepStatus =
-      !indexer.running
+    const indexerExcessiveLag =
+      indexer.lagBlocks !== null && indexer.lagBlocks > maxLag;
+    const indexerStatus: DepStatus = !indexerRequired
+      ? !indexer.running
         ? "disabled"
-        : indexer.lagBlocks !== null && indexer.lagBlocks > maxLag
+        : indexerExcessiveLag
+          ? "down"
+          : "ok"
+      : !leaderLeaseAlive
+        ? "down"
+        : indexer.leader === true && indexerExcessiveLag
           ? "down"
           : "ok";
     const relayerOk = deps.relayerConfigured();
@@ -121,7 +159,19 @@ export async function registerHealthRoutes(
         chain_id: rpcChainId,
         expected_chain_id: CHAIN_ID,
       },
-      indexer: { status: indexerStatus, lag_blocks: indexer.lagBlocks },
+      indexer: {
+        status: indexerStatus,
+        lag_blocks: indexer.lagBlocks,
+        complete: indexer.complete ?? null,
+        reason: indexer.reason ?? null,
+        cursor_block: indexer.cursorBlock ?? null,
+        observed_head_block: indexer.observedHeadBlock ?? null,
+        safe_head_block: indexer.safeHeadBlock ?? null,
+        complete_through_block: indexer.completeThroughBlock ?? null,
+        confirmation_depth: indexer.confirmationDepth ?? null,
+        leader_here: indexer.leader,
+        cluster_lease_active: indexerRequired ? leaderLeaseAlive : null,
+      },
       relayer: { status: relayerStatus },
     };
 
