@@ -170,3 +170,13 @@ or testnet transaction is claimed.
 | #296 | [#297](https://github.com/humoge7502/q-trust/pull/297) | `739b54b` (2026-12-28) | inspector/tests/schemas/bom-1.7.schema.json, inspector/tests/schemas/cryptography-defs.schema.json, inspector/tests/test_cyclonedx_conformance.py. Unique evidence retained from closed duplicate #388: [PR #297 revert-test evidence comment](https://github.com/humoge7502/q-trust/pull/297#issuecomment-8116800747) (revert-proven CBOM key-size precedence and vendored-model parity tests; commits `a138c7c`, `54aff98`; inspector suite at that checkpoint 375 collected, 0 failed, 13 skipped). |
 | #301 | [#302](https://github.com/humoge7502/q-trust/pull/302) | `3ad7394` (2026-12-27) | No test file listed in the linked PR diff; verify acceptance before merge. |
 | #317 | [#331](https://github.com/humoge7502/q-trust/pull/331) | `68482d4` (2026-12-28) | PR #331: test-harness environment assertion; combined listener suites ran with zero 'Server listening' lines; full suite repeated twice. |
+
+## QT-93 review-response evidence (2026-12-30 05:25 UTC)
+
+- Worktree: `C:/Users/shubh/Qtrust/.audit-tmp/wt-qt83-aad/backend`.
+- Concurrent schema-gate commit `7f03bc0`; CI follow-up `4f0734d`; response-schema follow-up `b604a36`; current branch also merged main through `6561566` in `ff7a93f`.
+- `npm test -- --run tests/openapi-drift.test.ts` — **PASS** (14 tests, including negative request/response schema, `$ref`, baseline pinning/stale, and undocumented response regressions).
+- `npm run typecheck` (production + tests) — **PASS**; `npm run lint` — **PASS** (0 errors, 298/298 warnings); `npm run build` — **PASS**.
+- `npm run openapi:check` at `b604a36` — request-schema contract matches with 51 baseline-pinned gaps, response-schema contract matches with 30 baseline-pinned gaps; route-table gate intentionally reports the 64 known missing live operations against the frozen baseline (exit 1).
+- Full backend suite at `4f0734d` (later main merges were dependency-only): **99 files, 912 passed, 2 skipped** with isolated data/evidence paths.
+- No production API behavior was changed by the schema-gate extension; CI verification on `b604a36` is pending and no live database/chain integration is claimed.
