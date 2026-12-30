@@ -34,6 +34,7 @@ const hoisted = vi.hoisted(() => ({
   fanOut: vi.fn().mockResolvedValue(undefined),
   owners: new Map<string, string>(),
   leaseSchemaReady: true,
+  processedBlocksSchemaReady: true,
 }));
 
 vi.mock("pg", () => {
@@ -44,6 +45,12 @@ vi.mock("pg", () => {
     if (text.includes("FROM indexer_leader_lease LIMIT 0")) {
       if (!hoisted.leaseSchemaReady) {
         throw new Error('relation "indexer_leader_lease" does not exist');
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (text.includes("FROM processed_blocks LIMIT 0")) {
+      if (!hoisted.processedBlocksSchemaReady) {
+        throw new Error('relation "processed_blocks" does not exist');
       }
       return { rows: [], rowCount: 0 };
     }
@@ -172,6 +179,7 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     hoisted.leaseEpoch = 0;
     hoisted.leaseHolder = "";
     hoisted.leaseSchemaReady = true;
+    hoisted.processedBlocksSchemaReady = true;
     hoisted.cursor = "100";
     hoisted.cursorStored = true;
     hoisted.failOnBlock = -1;
@@ -479,11 +487,45 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
 
   it("fails closed when the leader lease migration table is missing", async () => {
     hoisted.leaseSchemaReady = false;
-    const idx = await start();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const idx = await start();
 
-    expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
-    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO assets"))).toBe(false);
-    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_leader_lease"))).toBe(false);
+      expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO assets"))).toBe(false);
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_leader_lease"))).toBe(false);
+      expect(
+        warn.mock.calls.map((args) => args.map(String).join(" ")).join("\n"),
+      ).toContain("017_indexer_leader_leases.sql");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("fails closed when the processed-block migration table is missing", async () => {
+    hoisted.processedBlocksSchemaReady = false;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const idx = await start();
+
+      expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO assets"))).toBe(false);
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO processed_blocks"))).toBe(false);
+      expect(
+        warn.mock.calls.map((args) => args.map(String).join(" ")).join("\n"),
+      ).toContain("017_indexer_leader_leases.sql");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("never executes schema DDL while starting the indexer", async () => {
+    await start();
+
+    const ddl = hoisted.calls.filter((call) =>
+      /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|SCHEMA)\b/i.test(call.sql),
+    );
+    expect(ddl).toEqual([]);
   });
 
   it("demotes a leader whose lease heartbeat is lost and reacquires it", async () => {

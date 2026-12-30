@@ -67,29 +67,74 @@ pool?.on("error", (err) => {
   console.error(`[pg] idle client error, recycled by the pool: ${err.message}`);
 });
 
-/** Transaction-scoped lock serializing idempotent schema DDL across replicas. */
-const INDEXER_SCHEMA_LOCK_KEY = 7_326_011;
+/**
+ * Migration-owned indexer objects required by the runtime. Probes use
+ * `LIMIT 0` so they validate table/column visibility without reading rows.
+ */
+const INDEXER_SCHEMA_PROBES: ReadonlyArray<{ name: string; sql: string }> = [
+  {
+    name: "assets",
+    sql: "SELECT asset_id, org_did, cbom_hash, metadata_uri, timestamp, last_updated, active, tx_hash, block_number, log_index FROM assets LIMIT 0",
+  },
+  {
+    name: "attestations",
+    sql: "SELECT attestation_id, vendor_did, product_id, version, algorithm, supported, evidence_uri, timestamp, revoked, tx_hash, block_number, log_index FROM attestations LIMIT 0",
+  },
+  {
+    name: "migrations",
+    sql: "SELECT migration_id, asset_id, org_did, from_algorithm, to_algorithm, evidence_hash, evidence_uri, timestamp, verified, tx_hash, block_number, log_index FROM migrations LIMIT 0",
+  },
+  {
+    name: "audits",
+    sql: "SELECT audit_id, org_did, auditor_did, result, assets_reviewed, assets_migrated, report_hash, report_uri, timestamp, tx_hash, block_number, log_index FROM audits LIMIT 0",
+  },
+  {
+    name: "indexer_state",
+    sql: "SELECT key, block, block_hash, updated_at FROM indexer_state LIMIT 0",
+  },
+  {
+    name: "processed_blocks",
+    sql: "SELECT block_number, block_hash, first_seen FROM processed_blocks LIMIT 0",
+  },
+  {
+    name: "indexer_leader_lease",
+    sql: "SELECT lease_name, holder_id, lease_epoch, expires_at, updated_at FROM indexer_leader_lease LIMIT 0",
+  },
+];
 
+export class IndexerSchemaError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IndexerSchemaError";
+  }
+}
+
+/**
+ * Validate that the migration-owned indexer schema is ready to use.
+ *
+ * QT-58 review: the runtime role is DML-only and must never execute schema
+ * DDL. Schema creation and upgrades happen in the owner-run migration runner;
+ * a missing or stale schema disables indexing (fail closed) until the owner
+ * applies the migrations through 017_indexer_leader_leases.sql.
+ */
 export async function initSchema(): Promise<void> {
   if (!pool) return;
-  const sql = await import("node:fs/promises").then((fs) =>
-    fs.readFile(new URL("../db/schema.sql", import.meta.url), "utf-8"),
-  );
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    // Concurrent initSchema() calls otherwise deadlock on ALTER TABLE /
-    // CREATE INDEX locks when multiple replicas boot at once.
-    await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
-      INDEXER_SCHEMA_LOCK_KEY,
-    ]);
-    await client.query(sql);
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw err;
-  } finally {
-    client.release();
+  const failures: string[] = [];
+  for (const probe of INDEXER_SCHEMA_PROBES) {
+    try {
+      await pool.query(probe.sql);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      failures.push(`${probe.name}: ${message}`);
+    }
+  }
+  if (failures.length > 0) {
+    throw new IndexerSchemaError(
+      "Indexer schema is missing, outdated, or not accessible: " +
+        failures.join("; ") +
+        ". Apply the owner-run database migrations through " +
+        "017_indexer_leader_leases.sql (QT-58) before starting the indexer.",
+    );
   }
 }
 
@@ -971,22 +1016,17 @@ export async function startIndexer(): Promise<void> {
   started = true;
   const gen = ++indexerGeneration;
   try {
-    await initSchema();
-    // QT-58 review: the leader lease table lives in an append-only migration
-    // applied by the versioned runner (QT-85). A legacy or partially migrated
-    // volume must not resume indexing without it; disable the indexer here and
-    // let readers fall back to direct RPC.
     try {
-      await pool.query(
-        "SELECT lease_name, holder_id, lease_epoch, expires_at FROM indexer_leader_lease LIMIT 0",
-      );
+      await initSchema();
     } catch (err) {
-      console.warn(
-        "Indexer disabled: indexer_leader_lease table is missing; apply migration 017_indexer_leader_lease.sql (QT-58). API reads will use direct RPC:",
-        err,
-      );
-      started = false;
-      return;
+      if (err instanceof IndexerSchemaError) {
+        console.warn(
+          `Indexer disabled: ${err.message} API reads will use direct RPC.`,
+        );
+        started = false;
+        return;
+      }
+      throw err;
     }
     const { hasStored } = await getUnifiedCursor();
     // QT-08: in production a fresh indexer must declare its start block —

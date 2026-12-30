@@ -88,10 +88,13 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
     databaseUrl = testUrl.toString();
     databasePool = new pg.Pool({ connectionString: databaseUrl });
 
-    // QT-58 review: the lease table is migration-owned (017), not schema.sql.
+    // QT-58 review: schema is owner-applied; the runtime never executes DDL.
+    await databasePool.query(
+      await readFile(new URL("../src/db/schema.sql", import.meta.url), "utf-8"),
+    );
     await databasePool.query(
       await readFile(
-        new URL("../src/db/migrations/017_indexer_leader_lease.sql", import.meta.url),
+        new URL("../src/db/migrations/017_indexer_leader_leases.sql", import.meta.url),
         "utf-8",
       ),
     );

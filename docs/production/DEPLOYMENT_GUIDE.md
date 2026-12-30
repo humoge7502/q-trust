@@ -57,8 +57,17 @@ cannot race the new leader.
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
+6. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
 
-All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+The first five files are mounted into `/docker-entrypoint-initdb.d/` in
+`docker-compose.yml` for fresh instances. Until the versioned migration runner
+(#377) is integrated, apply `017_indexer_leader_leases.sql` with the
+owner/service role after the baseline migrations on both fresh and existing
+databases. The indexer runtime role is DML-only and must not execute schema
+DDL; a missing or outdated schema disables indexing and falls back to direct
+RPC reads. Migration 017 preserves existing `processed_blocks` rows and leaves
+#369's indexer readiness/cursor columns and #392's reorg-reconstruction
+columns in their own numbered migrations.
 
 ### Backup & Restore Verification Procedure
 ```bash
