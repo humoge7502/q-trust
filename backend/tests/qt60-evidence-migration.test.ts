@@ -109,6 +109,11 @@ async function withTestDatabase<T>(fn: (database: TestDatabase) => Promise<T>): 
   const ownerPassword = `owner_${suffix}`;
   const runtimePassword = `runtime_${suffix}`;
   const admin = new pg.Pool({ connectionString: adminUrl, max: 2 });
+  // The ephemeral container is removed immediately after the assertions. Idle
+  // pg clients can emit FATAL 57P01 during that teardown; without an error
+  // listener Vitest reports it as an unhandled exception even though all tests
+  // passed. The production evidence pool has its own handler.
+  admin.on("error", () => undefined);
   let owner: Pool | undefined;
   let ownerCreated = false;
   let runtimeCreated = false;
@@ -127,6 +132,7 @@ async function withTestDatabase<T>(fn: (database: TestDatabase) => Promise<T>): 
     const ownerUrl = connectionFor(adminUrl, ownerRole, ownerPassword, dbName);
     const runtimeUrl = connectionFor(adminUrl, runtimeRole, runtimePassword, dbName);
     owner = new pg.Pool({ connectionString: ownerUrl, max: 2 });
+    owner.on("error", () => undefined);
     return await fn({ admin, owner, runtimeUrl, runtimeRole, dbName });
   } finally {
     if (owner) await owner.end().catch(() => undefined);
