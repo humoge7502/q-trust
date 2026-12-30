@@ -68,6 +68,9 @@ export function runtimeConfigIssues(env: NodeJS.ProcessEnv = process.env): strin
   integerIssue(env, issues, "QTRUST_INDEXER_REORG_DEPTH", 1, 100_000);
   integerIssue(env, issues, "QTRUST_INDEXER_REORG_CHECK_INTERVAL_MS", 1, 86_400_000);
   integerIssue(env, issues, "QTRUST_INDEXER_POLL_MS", 1, 86_400_000);
+  integerIssue(env, issues, "QTRUST_INDEXER_LEASE_TTL_MS", 500, 300_000);
+  integerIssue(env, issues, "QTRUST_INDEXER_HEARTBEAT_MS", 50, 100_000);
+  integerIssue(env, issues, "QTRUST_INDEXER_FOLLOWER_RETRY_MS", 25, 60_000);
   integerIssue(env, issues, "QTRUST_RELAYER_MAX_QUEUE", 1, 10_000);
   integerIssue(env, issues, "QTRUST_RELAYER_QUEUE_TIMEOUT_MS", 100, 3_600_000);
   integerIssue(env, issues, "QTRUST_RELAYER_LOCK_TTL_MS", 1_000, 3_600_000);
