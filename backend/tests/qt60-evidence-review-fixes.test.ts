@@ -6,9 +6,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 /**
  * QT-60 review regressions (PR #389, CodeRabbit threads on the JSONL store):
  * cached chainLength on failure, global cap vs next index, rolling daily usage
- * independent of the retained window, the documented retained-window-only
- * `org_total` contract of the local JSONL fallback, store-owned append
- * timestamps, and persisted options.orgId ownership.
+ * and lifetime `org_total` independent of the retained window, store-owned
+ * append timestamps, and persisted options.orgId ownership.
  */
 
 const TEST_DIR = mkdtempSync(path.join(tmpdir(), "qtrust-qt60-review-"));
@@ -154,7 +153,7 @@ describe("QT-60 evidence-store review regressions", () => {
     ).rejects.toMatchObject({ scope: "org_daily", limit: 1 });
   });
 
-  it("keeps rolling daily usage after a tenant's entries are evicted from the memory window", async () => {
+  it("keeps rolling daily usage and org_total after a tenant's entries are evicted from the memory window", async () => {
     process.env.QTRUST_EVIDENCE_ORG_QUOTA = "100";
     process.env.QTRUST_EVIDENCE_ORG_DAILY_QUOTA = "1";
     const org = "did:qtrust:org:qt60-evicted";
@@ -178,7 +177,7 @@ describe("QT-60 evidence-store review regressions", () => {
       // and carries no payload orgDid/timestamp; only the persisted store
       // metadata still attributes it.
       expect(await store.count()).toBe(10_000);
-      expect(await store.countForOrg(org)).toBe(0);
+      expect(await store.countForOrg(org)).toBe(1);
       await expect(
         store.append({ scanTarget: "after-eviction" }, { orgId: org }),
       ).rejects.toMatchObject({ scope: "org_daily", limit: 1 });
@@ -187,11 +186,11 @@ describe("QT-60 evidence-store review regressions", () => {
     }
   });
 
-  it("defines JSONL org_total as a retained-window quota (local-dev contract)", async () => {
-    process.env.QTRUST_EVIDENCE_ORG_QUOTA = "1";
+  it("counts JSONL org_total across retained-window eviction and reload", async () => {
+    process.env.QTRUST_EVIDENCE_ORG_QUOTA = "2";
     process.env.QTRUST_EVIDENCE_ORG_DAILY_QUOTA = "100";
-    const org = "did:qtrust:org:qt60-retained-total";
-    const file = path.join(TEST_DIR, "org-total-retained.jsonl");
+    const org = "did:qtrust:org:qt60-lifetime-total";
+    const file = path.join(TEST_DIR, "org-total-lifetime.jsonl");
     const entries = makeChain(0, 10_001);
     const lines = entries.map((entry, i) =>
       JSON.stringify(i === 0 ? { ...entry, meta: { orgId: org } } : entry),
@@ -203,19 +202,27 @@ describe("QT-60 evidence-store review regressions", () => {
     try {
       const store = createEvidenceStore("");
       expect(await store.count()).toBe(10_000);
-      // The only entry owned by `org` (index 0) was evicted from the retained
-      // window; the local JSONL fallback counts retained entries only, so the
-      // quota starts from zero here (documented local-dev-only behaviour).
-      expect(await store.countForOrg(org)).toBe(0);
+      // Index 0 is outside the retained window but still counts toward the
+      // tenant's lifetime quota.
+      expect(await store.countForOrg(org)).toBe(1);
       const appended = await store.append(
-        { scanTarget: "retained-window" },
+        { scanTarget: "second-lifetime-entry" },
         { orgId: org },
       );
       expect(appended.chainIndex).toBe(10_001);
-      // The newly retained entry now counts against the same quota.
+      expect(await store.countForOrg(org)).toBe(2);
       await expect(
-        store.append({ scanTarget: "retained-window-2" }, { orgId: org }),
-      ).rejects.toMatchObject({ scope: "org_total", limit: 1 });
+        store.append({ scanTarget: "third-lifetime-entry" }, { orgId: org }),
+      ).rejects.toMatchObject({ scope: "org_total", limit: 2 });
+
+      // Reloading must reconstruct the same lifetime total from every valid
+      // persisted line, including the entry evicted from the memory window.
+      const reloaded = createEvidenceStore("");
+      expect(await reloaded.count()).toBe(10_000);
+      expect(await reloaded.countForOrg(org)).toBe(2);
+      await expect(
+        reloaded.append({ scanTarget: "after-reload" }, { orgId: org }),
+      ).rejects.toMatchObject({ scope: "org_total", limit: 2 });
     } finally {
       warn.mockRestore();
     }

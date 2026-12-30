@@ -46,10 +46,9 @@ const MAX_EVIDENCE_CHAIN_LENGTH = 10_000;
 export interface EvidenceLimits {
   maxDataBytes: number;
   /**
-   * Per-tenant retained-entry cap (`org_total`). PostgreSQL counts the full
-   * durable chain; the local-dev JSONL fallback enforces it over the retained
-   * in-memory window only — entries evicted past MAX_EVIDENCE_CHAIN_LENGTH
-   * remain in the JSONL file but no longer count toward this quota.
+   * Per-tenant entry cap (`org_total`). PostgreSQL counts every durable row;
+   * JSONL rebuilds lifetime totals from every valid persisted line and keeps
+   * counting accepted appends independently of the evictable memory window.
    */
   maxOrgEntries: number;
   /** Per-tenant appends per rolling 24h (`org_daily`), authoritative on both stores. */
@@ -163,8 +162,8 @@ export interface EvidenceStore {
   find(chainIndex: number): Promise<LedgerEntry | null>;
   /**
    * Entries attributed to an org in the store's counted view. PostgreSQL counts
-   * the full durable chain; the local-dev JSONL fallback counts only its
-   * retained in-memory window (see `EvidenceLimits.maxOrgEntries`).
+   * every durable row; JSONL counts every accepted append, reconstructed from
+   * the full persisted log on load (see `EvidenceLimits.maxOrgEntries`).
    */
   countForOrg(orgId: string): Promise<number>;
   /** Verify the chain through a fixed snapshot with keyset-paginated reads. */
@@ -872,7 +871,10 @@ function createJsonlStore(): EvidenceStore {
     path.join(process.env.QTRUST_DATA_DIR || "/var/lib/qtrust", "evidence_chain.jsonl");
 
   const chain: LedgerEntry[] = [];
-  const orgIds = new Map<number, string>();
+  // Lifetime accepted entries per org, rebuilt from the full persisted JSONL
+  // log on load. Independent of the retained memory window, so eviction can
+  // never reset `org_total`.
+  const orgTotals = new Map<string, number>();
   // Rolling daily append usage per org, keyed by store-owned append time.
   // Independent of the retained (evictable) memory window; rebuilt from the
   // append log on load and expired by time on each quota check.
@@ -894,15 +896,17 @@ function createJsonlStore(): EvidenceStore {
     else dailyAppends.set(orgId, [at]);
   }
 
-  function push(entry: LedgerEntry, orgId?: string): void {
+  function recordOrgTotal(orgId: string): void {
+    orgTotals.set(orgId, (orgTotals.get(orgId) ?? 0) + 1);
+  }
+
+  function push(entry: LedgerEntry): void {
     chain.push(entry);
-    if (orgId) orgIds.set(entry.chainIndex, orgId);
     if (chain.length > MAX_EVIDENCE_CHAIN_LENGTH) {
       console.warn(
         `Evidence chain exceeded ${MAX_EVIDENCE_CHAIN_LENGTH} entries — oldest entry evicted from memory (file log retains full history)`,
       );
-      const evicted = chain.shift();
-      if (evicted) orgIds.delete(evicted.chainIndex);
+      chain.shift();
     }
   }
 
@@ -945,8 +949,9 @@ function createJsonlStore(): EvidenceStore {
         };
         const meta = parseJsonlEntryMeta(persisted.meta);
         const orgId = meta.orgId ?? orgIdFromData(entry.data) ?? undefined;
-        push(entry, orgId);
+        push(entry);
         if (orgId) {
+          recordOrgTotal(orgId);
           // Lines written before store metadata existed fall back to their
           // payload timestamp; new lines always carry the store-owned time.
           const appendedAt = meta.appendedAt ?? payloadTimestampMs(entry.data);
@@ -1008,18 +1013,9 @@ function createJsonlStore(): EvidenceStore {
       }
       const appendedAt = Date.now();
       if (orgId) {
-        // Local-dev JSONL contract (QT-60 review): `org_total` is a
-        // retained-window quota. Entries evicted past MAX_EVIDENCE_CHAIN_LENGTH
-        // stay in the append-only file but no longer count here; the durable
-        // full-chain count is enforced by the PostgreSQL backend. `global`
-        // (next chain index) and `org_daily` (append log) remain authoritative
-        // on this backend.
-        let total = 0;
-        for (const existing of chain) {
-          const owner = orgIds.get(existing.chainIndex) ?? orgIdFromData(existing.data);
-          if (owner === orgId) total += 1;
-        }
-        if (total >= limits.maxOrgEntries) {
+        // Lifetime per-org usage is tracked independently of the evictable
+        // retained window, matching PostgreSQL's full-chain `org_total`.
+        if ((orgTotals.get(orgId) ?? 0) >= limits.maxOrgEntries) {
           throw new EvidenceQuotaExceededError("org_total", limits.maxOrgEntries);
         }
         // QT-60 review: daily usage comes from the store-owned rolling append
@@ -1035,8 +1031,11 @@ function createJsonlStore(): EvidenceStore {
         chainIndex: nextChainIndex,
       };
       const full: LedgerEntry = { ...entry, integrityHash: computeIntegrityHash(entry) };
-      push(full, orgId ?? undefined);
-      if (orgId) recordDailyAppend(orgId, appendedAt);
+      push(full);
+      if (orgId) {
+        recordOrgTotal(orgId);
+        recordDailyAppend(orgId, appendedAt);
+      }
       persist(full, { ...(orgId ? { orgId } : {}), appendedAt });
       return full;
     },
@@ -1054,9 +1053,7 @@ function createJsonlStore(): EvidenceStore {
       return chain.find((entry) => entry.chainIndex === chainIndex) ?? null;
     },
     async countForOrg(orgId) {
-      return chain.filter(
-        (entry) => (orgIds.get(entry.chainIndex) ?? orgIdFromData(entry.data)) === orgId,
-      ).length;
+      return orgTotals.get(orgId) ?? 0;
     },
     async verifyBatched(options = {}) {
       const explicitBound = normalizeThroughChainIndex(options.throughChainIndex);

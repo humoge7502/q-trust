@@ -163,7 +163,7 @@ curl -s http://localhost:3001/v1/assurance/report \
 
 Ledger is persisted as append-only JSONL at `/var/lib/qtrust` (Docker volume `qtrust-postgres-data` sibling); `GET /v1/evidence/verify` fails closed on tamper (Hypothesis property tests in `sdk/tests`).
 
-**Evidence quota scope:** `QTRUST_EVIDENCE_ORG_QUOTA` (`org_total`) is a durable full-chain count on PostgreSQL. On the local-dev JSONL fallback it is enforced over the retained in-memory window only (`MAX_EVIDENCE_CHAIN_LENGTH`; older lines remain in the append-only file but are not counted), so it is a local-only approximation — `QTRUST_EVIDENCE_ORG_DAILY_QUOTA` and `QTRUST_EVIDENCE_MAX_CHAIN_ENTRIES` stay authoritative on both backends.
+**Evidence quota scope:** `QTRUST_EVIDENCE_ORG_QUOTA` (`org_total`) counts lifetime accepted entries on both backends. PostgreSQL counts every durable row; the JSONL fallback rebuilds per-org totals from every valid persisted line on load and tracks them independently of the evictable in-memory window (`MAX_EVIDENCE_CHAIN_LENGTH`). `QTRUST_EVIDENCE_ORG_DAILY_QUOTA` and `QTRUST_EVIDENCE_MAX_CHAIN_ENTRIES` are likewise authoritative on both backends.
 
 `POST /v1/evidence/verify` reports `chainLength`, `snapshotThroughIndex`, and `verifiedThroughIndex`. Each pass captures one terminal chain index before reading keyset-paginated batches and verifies only through that fixed bound; concurrent appends beyond it remain for the next pass, and an entry outside the verified snapshot fails closed with `entry_outside_verified_snapshot`.
 
