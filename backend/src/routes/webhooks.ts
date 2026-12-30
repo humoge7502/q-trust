@@ -361,7 +361,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
       url,
       address,
       secret: encryptSecret(secret ?? "", () =>
-        app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED"),
+        app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set â€” webhook secrets are stored UNENCRYPTED"),
       ),
     });
     const additions = eventList.map((event) => ({
@@ -435,7 +435,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return {
       subscribed: true,
       storage: redisConfigured() ? "redis" : "memory",
-      subscriber: { address, url, events: eventList, secret: secret ? "•••" : "" },
+      subscriber: { address, url, events: eventList, secret: secret ? "â€¢â€¢â€¢" : "" },
     };
   });
 
@@ -456,7 +456,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     // A subscription is stored under one key per event (`subscribers:<event>`),
     // so an unsubscribe that omits `events` must sweep every bucket. Touching
     // only the wildcard key left the real subscription behind and returned
-    // 200 with removed=0 — a silent no-op for any caller that did not echo the
+    // 200 with removed=0 â€” a silent no-op for any caller that did not echo the
     // exact event list back.
     let removed = 0;
     try {
@@ -581,7 +581,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
           if (eventAddress && typeof parsed.address === "string" && parsed.address.toLowerCase() !== eventAddress) continue;
           seen.add(`${parsed.address ?? ""}|${parsed.url}`);
           let secret: string | undefined;
-          try { secret = parsed.secret ? decryptSecret(parsed.secret) : undefined; } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret — delivery refused`); }
+          try { secret = parsed.secret ? decryptSecret(parsed.secret) : undefined; } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret â€” delivery refused`); }
           out.push({ url: parsed.url, secret });
         } catch { continue; }
       }
