@@ -117,18 +117,3 @@
   #242, #243, #244, #245, #246, #247, #253, #278, #281, #283, #284. Do not duplicate existing open
   PRs #297, #302, #303, #316, #318, #319, #321, #322, #328, #329, #330, #331, #332, #334, #336,
   #337, #338, #342, #343, #344, #345, #346, #347, #349, #352.
-
-## QT-84 review response (2026-12-29 20:06 UTC)
-
-- Addressed the owner review on **PR #398 / QT-84 (#266)** without touching unreviewed sibling PRs.
-  Commit `f60b5a8` makes successful retries delete their retry rows, gates indexed query helpers
-  when unresolved failures leave the read model incomplete, purges dead-letter rows at/after a reorg
-  fork, exposes safe-head/complete-through/completeness in indexer status and `/ready`, and moves
-  `indexer_events`/`indexer_dead_letters` into append-only migration `018_indexer_dead_letters.sql`
-  with a startup fail-closed check. The branch was merged with current main through `3c1ddf8`.
-- Verification: focused merged-head QT-84/health/QT-77/migration tests 32 passed; ten unrelated
-  suites that hit host-contention timeouts in an earlier full run passed on isolated rerun (79
-  tests); clean full backend 98 files / 908 passed / 2 skipped; typecheck pass; lint 0 errors.
-- Remaining blockers: owner re-review/merge; runtime migration runner #377 and combined integration
-  tests with #369 (safe-head readiness), #385 (fenced leader writes), and #392 (reorg reconstruction)
-  await those unmerged PRs. No merge, closure, production deployment, or testnet action was taken.

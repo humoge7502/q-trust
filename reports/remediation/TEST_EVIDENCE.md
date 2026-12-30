@@ -170,15 +170,3 @@ or testnet transaction is claimed.
 | #296 | [#297](https://github.com/humoge7502/q-trust/pull/297) | `739b54b` (2026-12-28) | inspector/tests/schemas/bom-1.7.schema.json, inspector/tests/schemas/cryptography-defs.schema.json, inspector/tests/test_cyclonedx_conformance.py. Unique evidence retained from closed duplicate #388: [PR #297 revert-test evidence comment](https://github.com/humoge7502/q-trust/pull/297#issuecomment-8116800747) (revert-proven CBOM key-size precedence and vendored-model parity tests; commits `a138c7c`, `54aff98`; inspector suite at that checkpoint 375 collected, 0 failed, 13 skipped). |
 | #301 | [#302](https://github.com/humoge7502/q-trust/pull/302) | `3ad7394` (2026-12-27) | No test file listed in the linked PR diff; verify acceptance before merge. |
 | #317 | [#331](https://github.com/humoge7502/q-trust/pull/331) | `68482d4` (2026-12-28) | PR #331: test-harness environment assertion; combined listener suites ran with zero 'Server listening' lines; full suite repeated twice. |
-
-## QT-84 review-response evidence (2026-12-29 20:06 UTC)
-
-- Worktree: `C:/Users/shubh/Qtrust/.audit-tmp/wt-qt83-aad/backend`.
-- Review fix commit `f60b5a8`; merged current main through `3c1ddf8` in merge commit `4d309bf`.
-- `npm --prefix backend test -- --run tests/indexer.test.ts tests/health.test.ts tests/qt77-liveness-readiness.test.ts tests/qt84-indexer-migration.test.ts` — **PASS** (4 files, 32 tests).
-- Isolated rerun of the ten unrelated suites that timed out during a host-contention full run — **PASS** (10 files, 79 tests).
-- Clean merged-head `npm --prefix backend test` — **PASS** (98 files, 908 passed, 2 skipped, 0 failed).
-- An earlier full-suite run on the same changes was degraded by host contention and reported 6 tests / 5 suite hooks hitting their 60s/90s timeouts; none were assertions in the changed area, and all affected suites passed on isolated rerun before the clean full pass above.
-- `npm --prefix backend run typecheck` — **PASS**.
-- `npm --prefix backend run lint` — **PASS** with 11 pre-existing warnings; 0 errors.
-- Tests mock PostgreSQL/RPC/webhook transport; no live database, chain, or external webhook receiver was contacted. Migration `018_indexer_dead_letters.sql` was not applied to a live database in this local run; migration ownership and startup fail-closed behavior are covered by unit tests and CI migration application. Combined-branch integration with #369/#385/#392 and the migration runner #377 remains dependent on those PRs landing.
