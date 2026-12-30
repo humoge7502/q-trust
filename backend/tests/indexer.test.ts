@@ -509,6 +509,11 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
       { block_number: "200", block_hash: "0xorphan-200" },
       { block_number: "199", block_hash: "0xorphan-199" },
     ];
+    hoisted.deadLetterAttempts.set("assets|0xorphan-199|0xtx-199-1|1|199", {
+      attempts: 1,
+      status: "dead_lettered",
+      blockNumber: "199",
+    });
     hoisted.canonicalHashes = {
       "200": "0xcanonical-200",
       "199": "0xcanonical-199",
@@ -543,11 +548,25 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     );
     expect(purgeCalls).toHaveLength(4);
     expect(purgeCalls.every((c) => String(c.params[0]) === "199")).toBe(true);
+    const deadLetterPurges = hoisted.calls.filter((c) =>
+      c.sql.startsWith("DELETE FROM indexer_dead_letters WHERE block_number >= $1"),
+    );
+    expect(deadLetterPurges).toHaveLength(1);
+    expect(String(deadLetterPurges[0]!.params[0])).toBe("199");
+    expect(hoisted.deadLetterAttempts.size).toBe(0);
     const rewindWrites = hoisted.calls.filter(
       (c) =>
         c.sql.includes("INSERT INTO indexer_state") && String(c.params[1]) === "100",
     );
     expect(rewindWrites.length).toBeGreaterThanOrEqual(8);
+    expect(
+      rewindWrites.every(
+        (c) =>
+          c.sql.includes("chain_id") &&
+          c.sql.includes("scan_complete") &&
+          c.sql.includes("FALSE"),
+      ),
+    ).toBe(true);
 
     const assetWrites = hoisted.calls.filter((c) => c.sql.includes("INSERT INTO assets"));
     expect(assetWrites).toHaveLength(2);
