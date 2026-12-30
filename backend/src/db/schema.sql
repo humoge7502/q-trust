@@ -114,6 +114,10 @@ CREATE TABLE IF NOT EXISTS processed_blocks (
 -- QT-19: the old idx_processed_blocks_number duplicated the PK index.
 DROP INDEX IF EXISTS idx_processed_blocks_number;
 
+-- QT-84: indexer event claims and poison-event retry/dead-letter storage are
+-- owned by the append-only migration 018_indexer_dead_letters.sql. Runtime
+-- schema bootstrap intentionally does not create them on existing volumes.
+
 -- Stage 1: Dependency discovery scan metadata & CycloneDX CBOM digest log.
 CREATE TABLE IF NOT EXISTS dependency_scans (
     scan_id               TEXT PRIMARY KEY,
