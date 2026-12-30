@@ -171,6 +171,8 @@ export const MIN_EVIDENCE_ANCHOR_INTERVAL_MS = 10_000;
 export const MAX_EVIDENCE_ANCHOR_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MIN_EVIDENCE_ANCHOR_LEASE_MS = 60_000;
 export const MAX_EVIDENCE_ANCHOR_LEASE_MS = 10 * 60 * 1000;
+/** Upper bound for a single Redis lease command so shutdown can drain. */
+export const EVIDENCE_ANCHOR_REDIS_COMMAND_TIMEOUT_MS = 5_000;
 const EVIDENCE_ANCHOR_LEASE_KEY = "qtrust:evidence:anchor:lease";
 const RENEW_LEASE_SCRIPT =
   "if redis.call('get', KEYS[1]) == ARGV[1] then redis.call('pexpire', KEYS[1], ARGV[2]) return 1 else return 0 end";
@@ -222,31 +224,82 @@ export interface EvidenceAnchorLease {
   release(): Promise<void>;
 }
 
+function withEvidenceAnchorRedisDeadline<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string,
+): Promise<T> {
+  void promise.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      timer.unref?.();
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 async function acquireEvidenceAnchorLease(
   ttlMs: number,
 ): Promise<EvidenceAnchorLease | null> {
   const redis = getSharedRedis();
   if (isSharedRedisReady(redis)) {
     const token = randomUUID();
-    const result = await redis.set(
+    const pendingAcquire = redis.set(
       EVIDENCE_ANCHOR_LEASE_KEY,
       token,
       "PX",
       ttlMs,
       "NX",
     );
+    let result: "OK" | null;
+    try {
+      result = await withEvidenceAnchorRedisDeadline(
+        pendingAcquire,
+        EVIDENCE_ANCHOR_REDIS_COMMAND_TIMEOUT_MS,
+        "Evidence anchor lease acquisition timed out",
+      );
+    } catch (err) {
+      // A delayed SET may still land after our deadline; remove the token so it
+      // does not pin the lease for its full TTL.
+      void pendingAcquire.then(
+        (late) => {
+          if (late === "OK") {
+            void withEvidenceAnchorRedisDeadline(
+              redis.eval(
+                RELEASE_LEASE_SCRIPT,
+                1,
+                EVIDENCE_ANCHOR_LEASE_KEY,
+                token,
+              ),
+              EVIDENCE_ANCHOR_REDIS_COMMAND_TIMEOUT_MS,
+              "Evidence anchor late-release timed out",
+            ).catch(() => undefined);
+          }
+        },
+        () => undefined,
+      );
+      throw err;
+    }
     if (result !== "OK") return null;
     let released = false;
     let held = true;
     const renew = async (): Promise<boolean> => {
       if (released || !held) return false;
       try {
-        const renewed = await redis.eval(
-          RENEW_LEASE_SCRIPT,
-          1,
-          EVIDENCE_ANCHOR_LEASE_KEY,
-          token,
-          ttlMs,
+        const renewed = await withEvidenceAnchorRedisDeadline(
+          redis.eval(
+            RENEW_LEASE_SCRIPT,
+            1,
+            EVIDENCE_ANCHOR_LEASE_KEY,
+            token,
+            ttlMs,
+          ),
+          EVIDENCE_ANCHOR_REDIS_COMMAND_TIMEOUT_MS,
+          "Evidence anchor lease renewal timed out",
         );
         held = Number(renewed) === 1;
       } catch {
@@ -267,11 +320,15 @@ async function acquireEvidenceAnchorLease(
         released = true;
         held = false;
         try {
-          await redis.eval(
-            RELEASE_LEASE_SCRIPT,
-            1,
-            EVIDENCE_ANCHOR_LEASE_KEY,
-            token,
+          await withEvidenceAnchorRedisDeadline(
+            redis.eval(
+              RELEASE_LEASE_SCRIPT,
+              1,
+              EVIDENCE_ANCHOR_LEASE_KEY,
+              token,
+            ),
+            EVIDENCE_ANCHOR_REDIS_COMMAND_TIMEOUT_MS,
+            "Evidence anchor lease release timed out",
           );
         } catch {
           // The lease has a TTL; a failed release cannot hold it forever.

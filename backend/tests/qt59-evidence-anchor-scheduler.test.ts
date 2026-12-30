@@ -83,6 +83,7 @@ vi.mock("../src/services/shared-redis.js", () => ({
 
 const {
   DEFAULT_EVIDENCE_ANCHOR_INTERVAL_MS,
+  EVIDENCE_ANCHOR_REDIS_COMMAND_TIMEOUT_MS,
   MAX_EVIDENCE_ANCHOR_INTERVAL_MS,
   MAX_EVIDENCE_ANCHOR_LEASE_MS,
   MIN_EVIDENCE_ANCHOR_INTERVAL_MS,
@@ -382,5 +383,62 @@ describe("QT-59 scheduled evidence anchoring", () => {
 
     await vi.advanceTimersByTimeAsync(50_000);
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds stalled anchor Redis acquisition so shutdown drains", async () => {
+    vi.useFakeTimers();
+    redis.client.set.mockImplementationOnce(() => new Promise<"OK" | null>(() => {}));
+    const onError = vi.fn();
+    const run = vi.fn().mockResolvedValue(null);
+    const stop = startEvidenceAnchorScheduler({ intervalMs: 10_000, run, onError });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(run).not.toHaveBeenCalled();
+    let stopped = false;
+    const stopping = stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(EVIDENCE_ANCHOR_REDIS_COMMAND_TIMEOUT_MS);
+    await stopping;
+    expect(stopped).toBe(true);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it("bounds stalled anchor Redis renewal during shutdown", async () => {
+    vi.useFakeTimers();
+    redis.client.eval.mockImplementationOnce(() => new Promise<number>(() => {}));
+    const onError = vi.fn();
+    const stop = startEvidenceAnchorScheduler({
+      intervalMs: 10_000,
+      run: async (lease) => {
+        await lease.assertHeld();
+        return null;
+      },
+      onError,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    let stopped = false;
+    const stopping = stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(EVIDENCE_ANCHOR_REDIS_COMMAND_TIMEOUT_MS);
+    await stopping;
+    expect(stopped).toBe(true);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it("bounds stalled anchor Redis release during shutdown", async () => {
+    vi.useFakeTimers();
+    redis.client.eval.mockImplementationOnce(() => new Promise<number>(() => {}));
+    const run = vi.fn().mockResolvedValue(null);
+    const stop = startEvidenceAnchorScheduler({ intervalMs: 10_000, run });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(run).toHaveBeenCalledTimes(1);
+    let stopped = false;
+    const stopping = stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(EVIDENCE_ANCHOR_REDIS_COMMAND_TIMEOUT_MS);
+    await stopping;
+    expect(stopped).toBe(true);
   });
 });
