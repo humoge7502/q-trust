@@ -31,9 +31,13 @@ describe("getMigrationProgress read model", () => {
       QTRUST_VENDOR_REGISTRY_ADDRESS: "0x2222222222222222222222222222222222222222",
       QTRUST_MIGRATION_REGISTRY_ADDRESS: "0x3333333333333333333333333333333333333333",
       QTRUST_AUDIT_REGISTRY_ADDRESS: "0x4444444444444444444444444444444444444444",
+      QTRUST_INDEXER_CONFIRMATION_DEPTH: "0",
     };
     query.mockReset();
     query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (String(sql).includes("AS has_gap")) {
+        return { rows: [{ has_gap: false }], rowCount: 1 };
+      }
       if (String(sql).includes("FROM indexer_state")) {
         const { CHAIN_ID } = await import("../src/config.js");
         const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
