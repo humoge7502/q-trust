@@ -58,6 +58,18 @@ export interface RevocationState {
   configured: boolean;
 }
 
+export interface EvidenceCoverageBucket {
+  included: number;
+  total: number;
+  complete: boolean;
+}
+
+export interface EvidenceCoverage {
+  assets: EvidenceCoverageBucket;
+  migrations: EvidenceCoverageBucket;
+  attestations: EvidenceCoverageBucket;
+}
+
 export interface BundleClaims {
   asset_count: number;
   migration_counts: { total: number; verified: number; unverified: number };
@@ -69,6 +81,8 @@ export interface BundleClaims {
   } | null;
   attestation_count: number;
   revocation: RevocationState;
+  /** QT-107: signed statement of what evidence was embedded vs available. */
+  evidence_coverage?: EvidenceCoverage;
 }
 
 export interface BundleProof {
