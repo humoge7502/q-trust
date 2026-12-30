@@ -29,7 +29,17 @@ services:
       - PORT=3001
       - HOST=0.0.0.0
       - QTRUST_REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379
-      - QTRUST_PG_URL=postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
+      # QTRUST_COMPOSE_PG_URL points the API (and migrate, below) at the same
+      # hosted/separately provisioned database; without it Compose derives a
+      # local URL from the bootstrap role. Credential separation (distinct
+      # least-privilege app role vs owner role) requires QT-98's db-role setup.
+      - QTRUST_PG_URL=${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}
+      # The admin/migration connection is for the one-shot migrate service only.
+      # Clear both values explicitly because the shared env_file would otherwise
+      # pass the bootstrap-admin secret and host-provided migration URL into the
+      # runtime API container.
+      - POSTGRES_PASSWORD=
+      - QTRUST_MIGRATION_DB_URL=
       - QTRUST_PLANNER_URL=http://planner:8000
       - QTRUST_CODEBERT_URL=http://ml-inference:8010
       - QTRUST_PLANNER_API_KEY=${QTRUST_PLANNER_API_KEY:?QTRUST_PLANNER_API_KEY must be set in .env}
@@ -56,6 +66,25 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - qtrust-net
+
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: qtrust-backend:2.2.0
+    container_name: qtrust-migrate
+    restart: "no"
+    environment:
+      - NODE_ENV=production
+      - QTRUST_MIGRATION_DB_URL=${QTRUST_MIGRATION_DB_URL:-${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}}
+    command: ["node", "dist/db/migrate.js"]
+    depends_on:
       postgres:
         condition: service_healthy
     networks:
