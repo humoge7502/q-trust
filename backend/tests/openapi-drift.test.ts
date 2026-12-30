@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const { checkOpenApiDrift, checkRequestSchemaContract, mergeOpenApi } = await import(
-  "../scripts/openapi-merge.mjs"
-);
+const { checkOpenApiDrift, checkRequestSchemaContract, checkResponseSchemaContract, mergeOpenApi } =
+  await import("../scripts/openapi-merge.mjs");
 
 const HEALTH_PATH = [
   "  /health:",
@@ -265,5 +264,111 @@ describe("QT-93 request-schema contract check", () => {
     const result = checkRequestSchemaContract(noBodyDoc, LIVE_ITEM, {});
     expect(result.ok).toBe(false);
     expect(result.drifts[0].operation).toBe("POST /v1/items");
+  });
+});
+
+const RESPONSE_SCHEMA_DOC = [
+  "openapi: 3.0.3",
+  "info:",
+  "  title: Fixture API",
+  '  version: "1.0.0"',
+  "paths:",
+  "  /v1/items:",
+  "    post:",
+  "      operationId: createItem",
+  "      responses:",
+  '        "200":',
+  "          description: ok",
+  "          content:",
+  "            application/json:",
+  "              schema:",
+  "                $ref: '#/components/schemas/Item'",
+  "components:",
+  "  schemas:",
+  "    Item:",
+  "      type: object",
+  "      required: [name]",
+  "      properties:",
+  "        name: { type: string }",
+  "        count: { type: integer }",
+  "",
+].join("\n");
+
+const RESPONSE_LIVE_ITEM = {
+  paths: {
+    "/v1/items": {
+      post: {
+        operationId: "createItem",
+        responses: {
+          "200": {
+            description: "Default Response",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["name"],
+                  properties: {
+                    name: { type: "string" },
+                    count: { type: "integer" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+describe("QT-93 response-schema contract check", () => {
+  it("passes when a documented $ref response schema matches the live shape", () => {
+    const result = checkResponseSchemaContract(RESPONSE_SCHEMA_DOC, RESPONSE_LIVE_ITEM, {});
+    expect(result).toEqual({ ok: true, drifts: [], newDrifts: [], staleBaseline: [] });
+  });
+
+  it("fails a changed live response schema with the same path and operationId", () => {
+    const live = structuredClone(RESPONSE_LIVE_ITEM);
+    live.paths["/v1/items"].post.responses["200"].content["application/json"].schema.properties.count.type =
+      "string";
+    const result = checkResponseSchemaContract(RESPONSE_SCHEMA_DOC, live, {});
+    expect(result.ok).toBe(false);
+    expect(result.newDrifts).toEqual([
+      expect.objectContaining({ operation: "POST /v1/items 200" }),
+    ]);
+  });
+
+  it("pins pre-existing response drift by digest and rejects stale entries", () => {
+    const live = structuredClone(RESPONSE_LIVE_ITEM);
+    live.paths["/v1/items"].post.responses["200"].content["application/json"].schema.properties.count.type =
+      "string";
+    const first = checkResponseSchemaContract(RESPONSE_SCHEMA_DOC, live, {});
+    const digest = first.drifts[0].digest;
+    const pinned = checkResponseSchemaContract(RESPONSE_SCHEMA_DOC, live, {
+      "POST /v1/items 200": digest,
+    });
+    expect(pinned.ok).toBe(true);
+    const stale = checkResponseSchemaContract(RESPONSE_SCHEMA_DOC, live, {
+      "POST /v1/items 200": digest,
+      "POST /v1/gone 200": "0000000000000000",
+    });
+    expect(stale.ok).toBe(false);
+    expect(stale.staleBaseline).toEqual(["POST /v1/gone 200"]);
+  });
+
+  it("fails when a live JSON response schema is undocumented", () => {
+    const doc = document(
+      [
+        "  /v1/items:",
+        "    post:",
+        "      operationId: createItem",
+        "      responses:",
+        '        "200":',
+        "          description: ok",
+      ].join("\n"),
+    );
+    const result = checkResponseSchemaContract(doc, RESPONSE_LIVE_ITEM, {});
+    expect(result.ok).toBe(false);
+    expect(result.drifts[0].operation).toBe("POST /v1/items 200");
   });
 });

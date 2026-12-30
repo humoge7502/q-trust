@@ -38,3 +38,21 @@ export function checkRequestSchemaContract(
   liveSpec: Record<string, unknown>,
   baseline?: Record<string, string>,
 ): RequestSchemaContractCheck;
+
+export interface ResponseSchemaDrift {
+  operation: string;
+  digest: string;
+}
+
+export interface ResponseSchemaContractCheck {
+  ok: boolean;
+  drifts: ResponseSchemaDrift[];
+  newDrifts: ResponseSchemaDrift[];
+  staleBaseline: string[];
+}
+
+export function checkResponseSchemaContract(
+  existingYaml: string,
+  liveSpec: Record<string, unknown>,
+  baseline?: Record<string, string>,
+): ResponseSchemaContractCheck;

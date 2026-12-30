@@ -245,3 +245,73 @@ export function checkRequestSchemaContract(existingYaml, liveSpec, baseline = {}
     staleBaseline,
   };
 }
+
+function jsonResponseSchemas(operation) {
+  const schemas = [];
+  for (const [status, response] of Object.entries(operation?.responses ?? {}).sort(
+    ([left], [right]) => left.localeCompare(right),
+  )) {
+    const schema = response?.content?.["application/json"]?.schema;
+    if (schema) schemas.push({ status, schema });
+  }
+  return schemas;
+}
+
+/**
+ * Response-schema contract check, separate from route-table and request-body
+ * checks. Every live operation that declares an application/json response
+ * schema is compared with the documented response for the same status. This
+ * catches changed live response shapes even when path and operationId stay the
+ * same. Pre-existing documented gaps are pinned by digest in
+ * `openapi-response-schema-baseline.json` and must shrink; new or changed
+ * drift fails. Documented-only error responses remain hand-authored because
+ * Fastify handlers may reply with them without declaring response schemas.
+ */
+export function checkResponseSchemaContract(existingYaml, liveSpec, baseline = {}) {
+  const existing = parse(existingYaml) ?? {};
+  const known = baseline && typeof baseline === "object" ? baseline : {};
+  const drifts = [];
+  for (const [path, liveOps] of Object.entries(liveSpec.paths ?? {})) {
+    for (const [method, liveOp] of Object.entries(liveOps ?? {})) {
+      const liveResponses = jsonResponseSchemas(liveOp);
+      if (liveResponses.length === 0) continue;
+      const methodName = method.toUpperCase();
+      const documentedOp = existing.paths?.[path]?.[method];
+      for (const { status, schema: liveSchema } of liveResponses) {
+        const operation = `${methodName} ${path} ${status}`;
+        const documentedSchema =
+          documentedOp?.responses?.[status]?.content?.["application/json"]?.schema;
+        const liveShape = schemaShape(liveSchema, liveSpec);
+        const documentedShape = documentedOp
+          ? documentedSchema
+            ? schemaShape(documentedSchema, existing)
+            : { missing: "documented response schema" }
+          : { missing: "documented operation" };
+        if (JSON.stringify(liveShape) !== JSON.stringify(documentedShape)) {
+          drifts.push({
+            operation,
+            digest: schemaDigest({ live: liveShape, documented: documentedShape }),
+            live: liveShape,
+            documented: documentedShape,
+          });
+        }
+      }
+    }
+  }
+  const driftByOperation = new Map(drifts.map((drift) => [drift.operation, drift]));
+  const newDrifts = drifts
+    .filter((drift) => known[drift.operation] !== drift.digest)
+    .map(({ operation, digest }) => ({ operation, digest }));
+  const staleBaseline = Object.keys(known)
+    .filter((operation) => {
+      const drift = driftByOperation.get(operation);
+      return !drift || drift.digest !== known[operation];
+    })
+    .sort();
+  return {
+    ok: newDrifts.length === 0 && staleBaseline.length === 0,
+    drifts: drifts.map(({ operation, digest }) => ({ operation, digest })),
+    newDrifts,
+    staleBaseline,
+  };
+}
