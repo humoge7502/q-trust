@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,14 +14,21 @@ import {
 
 const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
 const DB_DIR = fileURLToPath(new URL("../src/db/", import.meta.url));
-const LEGACY_EXPECTED = [
+const BASELINE = [
   "000_baseline",
   "001_dependency_scans",
   "002_enterprise_saas",
   "003_enterprise_auth",
   "004_enterprise_roles_expansion",
 ];
-const EXPECTED = [...LEGACY_EXPECTED, "005_tenant_state_snapshots"];
+// Later PRs add migrations after the immutable legacy baseline. Derive the
+// full ordered set from disk so the foundation tests do not fail merely
+// because another migration has landed after 004.
+const EXPECTED = readdirSync(path.join(DB_DIR, "migrations"))
+  .filter((name) => /^\d+.*\.sql$/.test(name))
+  .sort()
+  .map((name) => name.replace(/\.sql$/, ""));
+const POST_BASELINE = EXPECTED.filter((version) => !BASELINE.includes(version));
 const RUNTIME_OWNED_DDL = [
   "CREATE TABLE tenant_state_snapshots (" +
     "scope TEXT PRIMARY KEY, state JSONB NOT NULL, " +
@@ -181,11 +188,7 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
           "VALUES ('singleton', '{\"organizations\":[\"preserved\"]}'::jsonb, 7)",
       );
       const adopted = await runMigrations(existingPool);
-      expect(adopted).toEqual({
-        applied: ["005_tenant_state_snapshots"],
-        skipped: [],
-        adopted: LEGACY_EXPECTED,
-      });
+      expect(adopted).toEqual({ applied: POST_BASELINE, skipped: [], adopted: BASELINE });
       const preserved = await existingPool.query(
         "SELECT name FROM organizations WHERE id = 'legacy-org'",
       );
@@ -255,11 +258,7 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
       expect(interrupted.rows[0].n).toBe(0);
 
       const restarted = await runMigrations(targetPool);
-      expect(restarted).toEqual({
-        applied: ["005_tenant_state_snapshots"],
-        skipped: [],
-        adopted: LEGACY_EXPECTED,
-      });
+      expect(restarted).toEqual({ applied: POST_BASELINE, skipped: [], adopted: BASELINE });
       const committed = await targetPool.query(
         "SELECT version FROM schema_migrations ORDER BY version",
       );
@@ -457,7 +456,7 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
             `ALTER TABLE evidence_chain ENABLE TRIGGER ${triggerName}`,
           );
           const reenabled = await runMigrations(pool);
-          expect(reenabled).toEqual({ applied: [], skipped: [], adopted: EXPECTED });
+          expect(reenabled).toEqual({ applied: POST_BASELINE, skipped: [], adopted: BASELINE });
           const adopted = await pool.query(
             "SELECT version FROM schema_migrations ORDER BY version",
           );
@@ -515,7 +514,7 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
       expect(composed).toEqual({
         applied: ["016_evidence_org_id"],
         skipped: [],
-        adopted: EXPECTED,
+        adopted: BASELINE,
       });
       const orgColumn = await pool.query(
         "SELECT data_type, is_nullable FROM information_schema.columns " +
@@ -535,7 +534,7 @@ describe.skipIf(!PG_TEST_URL)("QT-85 Postgres migration lifecycle", () => {
       const rerun = await runMigrations(pool, { migrationDir });
       expect(rerun).toEqual({
         applied: [],
-        skipped: [...EXPECTED, "016_evidence_org_id"],
+        skipped: [...BASELINE, "016_evidence_org_id"],
         adopted: [],
       });
     } finally {
