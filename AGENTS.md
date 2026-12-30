@@ -35,9 +35,9 @@ Independent Verification → Revocation/Supersession → Updated Trust Passport`
 ## Build & test commands
 
 ```bash
-# Backend (685 passed, 2 skipped expected)
+# Backend (902 passed, 10 skipped without QTRUST_TEST_PG_URL expected)
 npm --prefix backend test
-# Frontend (348 passed expected)
+# Frontend (380 passed expected)
 npm --prefix frontend test
 # ML inference contract tests (no model download)
 python -m pytest services/ml-inference/tests -q
