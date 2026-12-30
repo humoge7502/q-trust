@@ -147,14 +147,21 @@ const LedgerEntrySchema = Type.Object({
 });
 
 export const EvidenceCreateSchema = Type.Object({
-  scanResultHash: Type.String({ minLength: 1 }),
-  scanTarget: Type.String({ minLength: 1 }),
-  findingsCount: Type.Integer({ minimum: 0 }),
+  scanResultHash: Type.String({ minLength: 1, maxLength: 256 }),
+  scanTarget: Type.String({ minLength: 1, maxLength: 512 }),
+  findingsCount: Type.Integer({ minimum: 0, maximum: 1_000_000 }),
   riskSummary: FreeformObject,
 });
 
 export const EvidenceCreateResponseSchema = Type.Object({
   ledger: LedgerEntrySchema,
+});
+
+export const EvidenceErrorResponseSchema = Type.Object({
+  error: Type.String(),
+  code: Type.Optional(Type.String()),
+  scope: Type.Optional(Type.String()),
+  limit: Type.Optional(Type.Integer()),
 });
 
 export const EvidenceVerifySchema = Type.Object({
