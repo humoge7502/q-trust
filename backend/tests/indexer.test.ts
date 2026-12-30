@@ -6,6 +6,16 @@ import { fanOut } from "../src/services/webhook.js";
 const ORG_ADDRESS = "0x1111111111111111111111111111111111111111";
 const VENDOR_ADDRESS = "0x2222222222222222222222222222222222222222";
 const ORG_TWO_ADDRESS = "0x3333333333333333333333333333333333333333";
+const STREAM_KEYS = [
+  "assets",
+  "assets.updated",
+  "assets.retired",
+  "attestations",
+  "attestations.revoked",
+  "migrations",
+  "migrations.verified",
+  "audits",
+] as const;
 
 /**
  * QT-07/QT-08 poll-loop contract:
@@ -21,8 +31,13 @@ const ORG_TWO_ADDRESS = "0x3333333333333333333333333333333333333333";
 const hoisted = vi.hoisted(() => ({
   calls: [] as { sql: string; params: unknown[] }[],
   lockGranted: true,
-  cursor: "100",
-  cursorStored: true,
+  stateRows: [] as Array<{
+    key: string;
+    block: string;
+    chain_id: number;
+    scan_complete: boolean;
+  }>,
+  schemaReady: true,
   failOnBlock: -1,
   failOnBlockTimes: 1,
   head: 105n,
@@ -35,6 +50,8 @@ const hoisted = vi.hoisted(() => ({
   poolConfig: null as unknown,
   fanOut: vi.fn().mockResolvedValue(undefined),
   owners: new Map<string, string>(),
+  processedBlocks: [] as Array<{ block_number: string; block_hash: string }>,
+  failRebuildDelete: false,
 }));
 
 vi.mock("pg", () => {
@@ -52,11 +69,42 @@ vi.mock("pg", () => {
     if (text.includes("pg_try_advisory_lock")) {
       return { rows: [{ locked: hoisted.lockGranted }], rowCount: 1 };
     }
-    if (text.includes("MIN(block)")) {
+    if (text.includes("SELECT key, chain_id, scan_complete FROM indexer_state LIMIT 0")) {
+      if (!hoisted.schemaReady) {
+        throw new Error('column "chain_id" does not exist');
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (text.includes("SELECT key, block, chain_id, scan_complete FROM indexer_state")) {
+      const keys = Array.isArray(recordedParams[0]) ? (recordedParams[0] as string[]) : null;
+      const rows = keys
+        ? hoisted.stateRows.filter((row) => keys.includes(row.key))
+        : hoisted.stateRows;
+      return { rows: rows.map((row) => ({ ...row })), rowCount: rows.length };
+    }
+    if (text.includes("SELECT block_number, block_hash FROM processed_blocks")) {
       return {
-        rows: [{ min_block: hoisted.cursor, n: hoisted.cursorStored ? 1 : 0 }],
-        rowCount: 1,
+        rows: hoisted.processedBlocks.map((row) => ({ ...row })),
+        rowCount: hoisted.processedBlocks.length,
       };
+    }
+    if (text.includes("INSERT INTO indexer_state")) {
+      const key = String(recordedParams[0]);
+      const block = String(recordedParams[1]);
+      const chainId = Number(recordedParams.length === 3 ? recordedParams[2] : recordedParams[3]);
+      const scanComplete =
+        recordedParams.length === 5 ? recordedParams[4] === true : false;
+      const row = { key, block, chain_id: chainId, scan_complete: scanComplete };
+      const existing = hoisted.stateRows.findIndex((entry) => entry.key === key);
+      if (existing >= 0) hoisted.stateRows[existing] = row;
+      else hoisted.stateRows.push(row);
+      return { rows: [], rowCount: 1 };
+    }
+    if (
+      hoisted.failRebuildDelete &&
+      text.startsWith("DELETE FROM assets WHERE block_number >= $1")
+    ) {
+      throw new Error("rebuild delete failed");
     }
     const ownerLookup = /^SELECT (org_did|vendor_did) FROM (assets|attestations|migrations) WHERE (?:asset_id|attestation_id|migration_id)=\$1$/.exec(
       text.trim(),
@@ -214,8 +262,9 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     process.env.QTRUST_INDEXER_STATEMENT_TIMEOUT_MS = "15000";
     hoisted.calls.length = 0;
     hoisted.lockGranted = true;
-    hoisted.cursor = "100";
-    hoisted.cursorStored = true;
+    hoisted.stateRows = [];
+    hoisted.getLogsCalls.length = 0;
+    hoisted.schemaReady = true;
     hoisted.failOnBlock = -1;
     hoisted.failOnBlockTimes = 1;
     hoisted.head = 105n;
@@ -229,6 +278,8 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     vi.mocked(fanOut).mockReset();
     vi.mocked(fanOut).mockResolvedValue(undefined);
     hoisted.owners.clear();
+    hoisted.processedBlocks = [];
+    hoisted.failRebuildDelete = false;
   });
 
   afterEach(async () => {
@@ -502,6 +553,128 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     const idx = await start();
     expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO attestations"))).toBe(false);
     expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+  });
+
+  it("fails closed when the readiness migration columns are missing or partial", async () => {
+    hoisted.schemaReady = false;
+    const idx = await start();
+
+    expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_state"))).toBe(false);
+    expect(hoisted.calls.some((c) => c.sql.includes("pg_try_advisory_lock"))).toBe(false);
+  });
+
+  it("rebuilds missing-stream history from the configured deployment block", async () => {
+    process.env.QTRUST_INDEXER_FROM_BLOCK = "50";
+    hoisted.head = 55n;
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.stateRows = [
+      { key: "assets", block: "52", chain_id: CHAIN_ID, scan_complete: true },
+    ];
+    const idx = await start();
+
+    expect(idx.getIndexerStatus()).toMatchObject({ running: true, leader: true, lagBlocks: 0 });
+    expect(hoisted.getLogsCalls.length).toBeGreaterThan(0);
+    expect(hoisted.getLogsCalls.every((call) => call.fromBlock === "50")).toBe(true);
+    const rebuildDeletes = hoisted.calls.filter(
+      (call) => call.sql.startsWith("DELETE FROM ") && String(call.params[0]) === "50",
+    );
+    expect(rebuildDeletes.map((call) => call.sql.split(" ")[2]).sort()).toEqual(
+      ["assets", "attestations", "audits", "migrations", "processed_blocks"].sort(),
+    );
+    const resetWrites = hoisted.calls.filter(
+      (call) =>
+        call.sql.includes("INSERT INTO indexer_state") &&
+        call.params.length === 3 &&
+        String(call.params[1]) === "50",
+    );
+    expect(resetWrites).toHaveLength(STREAM_KEYS.length);
+    expect(resetWrites.every((call) => call.sql.includes("FALSE"))).toBe(true);
+    const cursorWrites = hoisted.calls.filter((call) => call.sql.includes("INSERT INTO indexer_state"));
+    const finalWrites = cursorWrites.slice(-STREAM_KEYS.length);
+    expect(finalWrites.map((call) => String(call.params[0])).sort()).toEqual([...STREAM_KEYS].sort());
+    expect(
+      finalWrites.every((call) => String(call.params[1]) === "56" && call.params[4] === true),
+    ).toBe(true);
+  });
+
+  it("resumes a coherent in-progress initial scan from its stored cursor", async () => {
+    process.env.QTRUST_INDEXER_FROM_BLOCK = "50";
+    hoisted.head = 55n;
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.stateRows = STREAM_KEYS.map((key) => ({
+      key,
+      block: "52",
+      chain_id: CHAIN_ID,
+      scan_complete: false,
+    }));
+    await start();
+
+    expect(hoisted.getLogsCalls.length).toBeGreaterThan(0);
+    expect(hoisted.getLogsCalls.every((call) => call.fromBlock === "52")).toBe(true);
+  });
+
+  it("rescans from the deployment block when stream completion flags disagree", async () => {
+    process.env.QTRUST_INDEXER_FROM_BLOCK = "50";
+    hoisted.head = 55n;
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.stateRows = STREAM_KEYS.map((key, index) => ({
+      key,
+      block: "52",
+      chain_id: CHAIN_ID,
+      scan_complete: index > 0,
+    }));
+    await start();
+
+    expect(hoisted.getLogsCalls.length).toBeGreaterThan(0);
+    expect(hoisted.getLogsCalls.every((call) => call.fromBlock === "50")).toBe(true);
+  });
+
+  it("rebuilds from the deployment block when a reorg rewrites a partial cursor set", async () => {
+    process.env.QTRUST_INDEXER_FROM_BLOCK = "50";
+    hoisted.head = 55n;
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.stateRows = [
+      { key: "assets", block: "52", chain_id: CHAIN_ID, scan_complete: false },
+    ];
+    hoisted.processedBlocks = [{ block_number: "52", block_hash: "0xstale" }];
+    await start();
+
+    expect(hoisted.getLogsCalls.length).toBeGreaterThan(0);
+    expect(hoisted.getLogsCalls.every((call) => call.fromBlock === "50")).toBe(true);
+    const resetWrites = hoisted.calls.filter(
+      (call) =>
+        call.sql.includes("INSERT INTO indexer_state") &&
+        call.params.length === 3 &&
+        String(call.params[1]) === "50",
+    );
+    expect(resetWrites).toHaveLength(STREAM_KEYS.length);
+  });
+
+  it("does not replay or mark completion when the rebuild transaction fails", async () => {
+    process.env.QTRUST_INDEXER_FROM_BLOCK = "50";
+    hoisted.head = 55n;
+    const { CHAIN_ID } = await import("../src/config.js");
+    hoisted.stateRows = [
+      { key: "assets", block: "52", chain_id: CHAIN_ID, scan_complete: false },
+    ];
+    hoisted.failRebuildDelete = true;
+    const idx = await start();
+
+    expect(idx.getIndexerStatus().running).toBe(false);
+    expect(hoisted.getLogsCalls).toHaveLength(0);
+    expect(
+      hoisted.calls.some((call) => call.sql.includes("UPDATE indexer_state SET scan_complete=FALSE")),
+    ).toBe(true);
+    expect(hoisted.calls.some((call) => call.sql.includes("COMMIT"))).toBe(false);
+    expect(
+      hoisted.calls.some(
+        (call) =>
+          call.sql.includes("INSERT INTO indexer_state") &&
+          call.params.length === 5 &&
+          call.params[4] === true,
+      ),
+    ).toBe(false);
   });
 
   it("is idempotent, and a transient startup failure permits retry", async () => {

@@ -26,7 +26,7 @@
  */
 import pg from "pg";
 import { parseAbiItem, type AbiEvent, type Address, type Log } from "viem";
-import { CONTRACTS, INDEXER_FROM_BLOCK, isZeroAddress, PG_URL } from "../config.js";
+import { CHAIN_ID, CONTRACTS, INDEXER_FROM_BLOCK, isZeroAddress, PG_URL } from "../config.js";
 import { getPublicClient } from "./rpc-pool.js";
 import { incrementIndexerDeadLetters, setIndexerLag } from "../plugins/metrics.js";
 import {
@@ -350,12 +350,19 @@ export async function getCursor(key: string): Promise<bigint> {
   return res.rows.length ? BigInt(res.rows[0].block) : BigInt(0);
 }
 
-export async function setCursor(key: string, block: bigint, blockHash = ""): Promise<void> {
+export async function setCursor(
+  key: string,
+  block: bigint,
+  blockHash = "",
+  scanComplete = false,
+): Promise<void> {
   if (!pool) return;
   await pool.query(
-    `INSERT INTO indexer_state (key, block, block_hash, updated_at) VALUES ($1,$2,$3,now())
-     ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash, updated_at=now()`,
-    [key, block.toString(), blockHash],
+    `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+     VALUES ($1,$2,$3,$4,$5,now())
+     ON CONFLICT (key) DO UPDATE SET block=EXCLUDED.block, block_hash=EXCLUDED.block_hash,
+       chain_id=EXCLUDED.chain_id, scan_complete=EXCLUDED.scan_complete, updated_at=now()`,
+    [key, block.toString(), blockHash, CHAIN_ID, scanComplete],
   );
 }
 
@@ -584,9 +591,11 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
         // miss the re-executed events.
         for (const s of EVENTS as unknown as EventSpec[]) {
           await client.query(
-            `INSERT INTO indexer_state (key, block, block_hash, updated_at) VALUES ($1, $2, '', now())
-             ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '', updated_at = now()`,
-            [s.key, storedNumber.toString()],
+            `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+             VALUES ($1, $2, '', $3, FALSE, now())
+             ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '',
+               chain_id = EXCLUDED.chain_id, scan_complete = FALSE, updated_at = now()`,
+            [s.key, storedNumber.toString(), CHAIN_ID],
           );
         }
         await client.query("COMMIT");
@@ -662,26 +671,103 @@ async function releaseLeader(): Promise<void> {
 }
 
 /**
- * Unified cursor: the minimum stored per-spec cursor (next unscanned
- * block). Legacy rows written by the old per-stream backfill are compatible:
- * re-scanning their boundary block is idempotent under the ordered upserts.
+ * Unified cursor: the shared per-stream cursor (next unscanned block).
+ *
+ * Only a coherent full row set can prove historical coverage: every stream
+ * must be present for this chain, at the same block, with the same completion
+ * flag. Missing streams (for example an old partial suffix scan), rows from
+ * another chain, or mixed/divergent state are rebuilt from the configured
+ * deployment block before any stream is marked scan_complete. A coherent
+ * all-in-progress set (all present, same cursor, all scan_complete=false) is
+ * resumed so a multi-chunk initial scan can continue across polls.
  */
 async function getUnifiedCursor(): Promise<{ cursor: bigint; hasStored: boolean }> {
   const fallback = Number.isFinite(INDEXER_FROM_BLOCK) && INDEXER_FROM_BLOCK > 0
     ? BigInt(Math.floor(INDEXER_FROM_BLOCK))
     : 0n;
   if (!pool) return { cursor: fallback, hasStored: false };
-  const res = await pool.query("SELECT MIN(block) AS min_block, COUNT(*)::int AS n FROM indexer_state");
-  const n = Number(res.rows[0]?.n ?? 0);
-  if (n === 0) return { cursor: fallback, hasStored: false };
-  return { cursor: BigInt(res.rows[0]?.min_block ?? 0), hasStored: true };
+  const res = await pool.query(
+    "SELECT key, block, chain_id, scan_complete FROM indexer_state",
+  );
+  if (res.rows.length === 0) return { cursor: fallback, hasStored: false };
+  const byKey = new Map(res.rows.map((row) => [String(row.key), row] as const));
+  const expected = EVENTS as unknown as EventSpec[];
+  const blocks = new Set<string>();
+  let scanComplete: boolean | null = null;
+  for (const spec of expected) {
+    const row = byKey.get(spec.key);
+    if (!row) return { cursor: fallback, hasStored: false };
+    if (Number(row.chain_id) !== CHAIN_ID) return { cursor: fallback, hasStored: false };
+    blocks.add(String(row.block));
+    const complete = row.scan_complete === true;
+    if (scanComplete === null) scanComplete = complete;
+    else if (scanComplete !== complete) return { cursor: fallback, hasStored: false };
+  }
+  if (blocks.size !== 1) return { cursor: fallback, hasStored: false };
+  let cursor: bigint;
+  try {
+    cursor = BigInt([...blocks][0]!);
+  } catch {
+    return { cursor: fallback, hasStored: false };
+  }
+  return { cursor, hasStored: true };
 }
 
-async function setAllCursors(block: bigint): Promise<void> {
+async function setAllCursors(block: bigint, scanComplete = false): Promise<void> {
   for (const s of EVENTS as unknown as EventSpec[]) {
-    await setCursor(s.key, block);
+    await setCursor(s.key, block, "", scanComplete);
   }
   lastCursorBlock = block;
+}
+
+const REBUILD_READ_MODEL_TABLES = [
+  "assets",
+  "attestations",
+  "migrations",
+  "audits",
+  "processed_blocks",
+] as const;
+
+/**
+ * QT-102 follow-up: unverified history may contain suffix-scan placeholder
+ * rows whose order guard rejects the older event that would fill their owner
+ * fields. Delete rows in the replay window and reset all stream cursors to the
+ * deployment block in one transaction, so replay rebuilds them from scratch.
+ */
+async function rebuildReadModelFrom(fromBlock: bigint): Promise<void> {
+  if (!pool) return;
+  // Drop any completeness claim before the destructive repair. If the
+  // transaction below fails or the DB connection drops, every read model must
+  // stay non-authoritative until a later retry successfully rebuilds it.
+  await pool.query(
+    "UPDATE indexer_state SET scan_complete=FALSE WHERE key = ANY($1::text[])",
+    [(EVENTS as unknown as EventSpec[]).map((spec) => spec.key)],
+  );
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (const table of REBUILD_READ_MODEL_TABLES) {
+      await client.query(`DELETE FROM ${table} WHERE block_number >= $1`, [
+        fromBlock.toString(),
+      ]);
+    }
+    for (const spec of EVENTS as unknown as EventSpec[]) {
+      await client.query(
+        `INSERT INTO indexer_state (key, block, block_hash, chain_id, scan_complete, updated_at)
+         VALUES ($1, $2, '', $3, FALSE, now())
+         ON CONFLICT (key) DO UPDATE SET block = EXCLUDED.block, block_hash = '',
+           chain_id = EXCLUDED.chain_id, scan_complete = FALSE, updated_at = now()`,
+        [spec.key, fromBlock.toString(), CHAIN_ID],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+  lastCursorBlock = fromBlock;
 }
 
 /** Minimum interval between reorg checks in the poll loop (ms). */
@@ -780,7 +866,7 @@ async function runPollIteration(gen: number): Promise<void> {
 
   let head: bigint;
   try {
-    head = await getPublicClient().getBlockNumber();
+    head = await getPublicClient().getBlockNumber({ cacheTime: 0 });
   } catch (err) {
     console.warn("Indexer: chain head read failed:", err);
     lastObservedHead = null;
@@ -796,6 +882,7 @@ async function runPollIteration(gen: number): Promise<void> {
   const safeHead = indexerSafeHead(head, confirmationDepth);
   lastSafeHead = safeHead;
 
+  const preReorg = await getUnifiedCursor();
   const now = Date.now();
   if (now - lastReorgCheckAt >= REORG_CHECK_INTERVAL_MS) {
     lastReorgCheckAt = now;
@@ -805,6 +892,14 @@ async function runPollIteration(gen: number): Promise<void> {
     } catch (err) {
       console.warn("Indexer: reorg check failed:", err);
     }
+  }
+
+  if (!preReorg.hasStored) {
+    console.warn(
+      "Indexer: unverified or missing stream history; rebuilding read model from block",
+      preReorg.cursor.toString(),
+    );
+    await rebuildReadModelFrom(preReorg.cursor);
   }
 
   let { cursor } = await getUnifiedCursor();
@@ -939,7 +1034,10 @@ async function runPollIteration(gen: number): Promise<void> {
 
     if (failed) {
       const advanceTo = lastGoodBlock ?? cursor;
-      if (advanceTo !== cursor) await setAllCursors(advanceTo);
+      // A failed batch is never authoritative, even when the cursor did not
+      // move. Clear scan_complete so a later equal-head/freshness check cannot
+      // treat a previously completed scan as current.
+      await setAllCursors(advanceTo, false);
       lastLagBlocks = Number(head - advanceTo > 0n ? head - advanceTo : 0n);
       setIndexerLag(lastLagBlocks);
       publishIndexerCompleteness(advanceTo, safeHead, outstanding, failedAtBlock);
@@ -947,7 +1045,7 @@ async function runPollIteration(gen: number): Promise<void> {
     }
 
     cursor = chunkEnd + 1n;
-    await setAllCursors(cursor);
+    await setAllCursors(cursor, cursor > safeHead);
     lastLagBlocks = cursor > head ? 0 : Number(head - cursor);
     setIndexerLag(lastLagBlocks);
     publishIndexerCompleteness(cursor, safeHead, outstanding, null);
@@ -1008,15 +1106,15 @@ export async function startIndexer(): Promise<void> {
   const gen = ++indexerGeneration;
   try {
     await initSchema();
-    // QT-84 review: these tables are owned by an append-only migration, not
-    // runtime DDL. Fail closed instead of silently claiming canonical events
-    // before the migration has been applied to existing volumes.
+    // QT-84/QT-102 integration: required tables and readiness columns are
+    // migration-owned. Fail closed until both migrations have been applied.
     try {
+      await pool.query("SELECT key, chain_id, scan_complete FROM indexer_state LIMIT 0");
       await pool.query("SELECT spec_key FROM indexer_events LIMIT 0");
       await pool.query("SELECT spec_key FROM indexer_dead_letters LIMIT 0");
     } catch (err) {
       console.warn(
-        "Indexer disabled: QT-84 tables are missing; apply migration 018_indexer_dead_letters.sql. API reads will use direct RPC:",
+        "Indexer disabled: required schema migration(s) missing (009_indexer_readiness.sql / 018_indexer_dead_letters.sql); API reads will use direct RPC:",
         err,
       );
       started = false;
@@ -1062,6 +1160,205 @@ export async function startIndexer(): Promise<void> {
 // ------------------------------------------------------------------
 
 /**
+ * True only when the read model has both schema and a complete, fresh cursor
+ * set. A pool connection alone is not readiness: bootstrap may have failed
+ * (no tables) or the indexer may never have completed a first scan (no
+ * cursor), in which case an empty query result must not be treated as an
+ * authoritative empty chain state.
+ *
+ * QT-102: readiness is per read model. Every required event stream for that
+ * read model must have a cursor recorded for the selected chain, all those
+ * cursors must agree on the same unified block, the initial scan must have
+ * caught up to the confirmation-safe head (scan_complete), and the persisted
+ * cursor must be exactly one past that safe head. Equal complete cursors
+ * alone prove only where indexing stopped, not that it is still caught up
+ * after downtime; `getIndexerReadiness` exposes the observed-vs-safe-head
+ * comparison for freshness-aware consumers.
+ */
+export const INDEXER_STREAM_KEYS = {
+  assets: ["assets", "assets.updated", "assets.retired"],
+  attestations: ["attestations", "attestations.revoked"],
+  migrations: ["migrations", "migrations.verified"],
+  audits: ["audits"],
+  summary: [
+    "assets",
+    "assets.updated",
+    "assets.retired",
+    "migrations",
+    "migrations.verified",
+    "audits",
+  ],
+} as const;
+
+const ALL_STREAM_KEYS = (EVENTS as unknown as EventSpec[]).map((spec) => spec.key);
+
+export type IndexerReadinessReason =
+  | "fresh"
+  | "stale"
+  | "cursor_ahead_of_head"
+  | "head_unavailable"
+  | "incomplete_streams"
+  | "wrong_chain"
+  | "scan_incomplete"
+  | "cursor_mismatch"
+  | "unavailable";
+
+/**
+ * Persisted read-model freshness at the moment of the check.
+ *
+ * `observedCursor` is the persisted unified cursor (the next block the
+ * indexer will scan); with confirmation depth D a caught-up indexer stores
+ * `safeHead + 1` (which is 0 when no block is confirmed yet).
+ * `currentHead` comes from a fresh RPC head read. Consumers must treat
+ * `stale: true` (including head-unavailable) as non-authoritative and fall
+ * back to direct RPC / fail closed.
+ */
+export interface IndexerReadiness {
+  /** Required streams are present on the selected chain with equal cursors and completed scans. */
+  complete: boolean;
+  /** Complete and the persisted cursor is exactly one past the confirmation-safe head. */
+  fresh: boolean;
+  /** Explicit stale marker: true whenever the read model must not be presented as fresh. */
+  stale: boolean;
+  /** Persisted unified cursor (next unscanned block), or null when streams disagree. */
+  observedCursor: string | null;
+  /** Chain head observed from RPC for this check, or null when unavailable. */
+  currentHead: string | null;
+  /** Unindexed confirmation-safe blocks (0 when fresh), or null when not comparable. */
+  lagBlocks: number | null;
+  reason: IndexerReadinessReason;
+}
+
+function unavailableReadiness(
+  reason: IndexerReadinessReason,
+  observedCursor: string | null = null,
+): IndexerReadiness {
+  return {
+    complete: false,
+    fresh: false,
+    stale: true,
+    observedCursor,
+    currentHead: null,
+    lagBlocks: null,
+    reason,
+  };
+}
+
+export async function getIndexerReadiness(
+  streams: readonly string[] = ALL_STREAM_KEYS,
+): Promise<IndexerReadiness> {
+  if (!pool) return unavailableReadiness("unavailable");
+  const required = [...new Set(streams)];
+  if (required.length === 0) return unavailableReadiness("incomplete_streams");
+
+  let res: pg.QueryResult<Record<string, unknown>>;
+  try {
+    // Select the readiness columns explicitly so a missing/partial schema
+    // (migration 009 not applied) throws and fails closed.
+    res = await pool.query(
+      `SELECT key, block, chain_id, scan_complete FROM indexer_state
+       WHERE key = ANY($1::text[])`,
+      [required],
+    );
+  } catch (err) {
+    console.warn("Indexer readiness check failed; falling back to direct RPC reads:", err);
+    return unavailableReadiness("unavailable");
+  }
+  if (res.rows.length !== required.length) {
+    return unavailableReadiness("incomplete_streams");
+  }
+
+  const rows = res.rows as Array<{
+    key?: unknown;
+    block?: unknown;
+    chain_id?: unknown;
+    scan_complete?: unknown;
+  }>;
+  const blocks = new Set(rows.map((row) => String(row.block)));
+  const observedCursor = blocks.size === 1 ? String(rows[0]?.block) : null;
+  if (rows.some((row) => Number(row.chain_id) !== CHAIN_ID)) {
+    return unavailableReadiness("wrong_chain", observedCursor);
+  }
+  if (rows.some((row) => row.scan_complete !== true)) {
+    return unavailableReadiness("scan_incomplete", observedCursor);
+  }
+  if (observedCursor === null) {
+    return unavailableReadiness("cursor_mismatch");
+  }
+
+  let cursor: bigint;
+  try {
+    cursor = BigInt(observedCursor);
+  } catch {
+    return unavailableReadiness("unavailable", observedCursor);
+  }
+
+  let head: bigint;
+  try {
+    head = await getPublicClient().getBlockNumber({ cacheTime: 0 });
+  } catch (err) {
+    console.warn(
+      "Indexer freshness check failed: chain head unavailable; falling back to direct RPC reads:",
+      err,
+    );
+    return {
+      complete: true,
+      fresh: false,
+      stale: true,
+      observedCursor,
+      currentHead: null,
+      lagBlocks: null,
+      reason: "head_unavailable",
+    };
+  }
+
+  const currentHead = head.toString();
+  const confirmationDepth = BigInt(indexerConfirmationDepth());
+  const safeHead = indexerSafeHead(head, confirmationDepth);
+  const expectedCursor = safeHead + 1n;
+  if (cursor === expectedCursor) {
+    return {
+      complete: true,
+      fresh: true,
+      stale: false,
+      observedCursor,
+      currentHead,
+      lagBlocks: 0,
+      reason: "fresh",
+    };
+  }
+  if (cursor > expectedCursor) {
+    // The stored cursor is ahead of the confirmation-safe target (for example
+    // legacy head-based indexing or a check against a lagging RPC endpoint).
+    // Never call it fresh.
+    return {
+      complete: true,
+      fresh: false,
+      stale: true,
+      observedCursor,
+      currentHead,
+      lagBlocks: 0,
+      reason: "cursor_ahead_of_head",
+    };
+  }
+  return {
+    complete: true,
+    fresh: false,
+    stale: true,
+    observedCursor,
+    currentHead,
+    lagBlocks: Number(expectedCursor - cursor),
+    reason: "stale",
+  };
+}
+
+export async function isIndexerReadable(
+  streams: readonly string[] = ALL_STREAM_KEYS,
+): Promise<boolean> {
+  return (await getIndexerReadiness(streams)).fresh;
+}
+
+/**
  * Any unresolved retry/dead-letter row means the materialized read model has
  * a gap, even when the scanning cursor has moved past the poison event. Do not
  * serve that incomplete model as authoritative; callers fall back to direct
@@ -1084,7 +1381,13 @@ async function indexerHasUnresolvedFailure(): Promise<boolean> {
 }
 
 export async function querySummary(org: string) {
-  if (!pool || (await indexerHasUnresolvedFailure())) return null;
+  if (
+    !pool ||
+    !(await isIndexerReadable(INDEXER_STREAM_KEYS.summary)) ||
+    (await indexerHasUnresolvedFailure())
+  ) {
+    return null;
+  }
   const [assets, migrations, audits] = await Promise.all([
     pool.query("SELECT COUNT(*)::int AS count FROM assets WHERE lower(org_did)=lower($1)", [org]),
     pool.query(
@@ -1111,7 +1414,13 @@ export async function queryAssets(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool || (await indexerHasUnresolvedFailure())) return null;
+  if (
+    !pool ||
+    !(await isIndexerReadable(INDEXER_STREAM_KEYS.assets)) ||
+    (await indexerHasUnresolvedFailure())
+  ) {
+    return null;
+  }
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -1130,7 +1439,13 @@ export async function queryAttestations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool || (await indexerHasUnresolvedFailure())) return null;
+  if (
+    !pool ||
+    !(await isIndexerReadable(INDEXER_STREAM_KEYS.attestations)) ||
+    (await indexerHasUnresolvedFailure())
+  ) {
+    return null;
+  }
   const where = vendor ? "WHERE lower(vendor_did)=lower($1)" : "";
   const params = vendor ? [vendor, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
@@ -1149,7 +1464,13 @@ export async function queryMigrations(
   offset = 0,
   limit = 50,
 ): Promise<{ rows: unknown[]; total: number } | null> {
-  if (!pool || (await indexerHasUnresolvedFailure())) return null;
+  if (
+    !pool ||
+    !(await isIndexerReadable(INDEXER_STREAM_KEYS.migrations)) ||
+    (await indexerHasUnresolvedFailure())
+  ) {
+    return null;
+  }
   const where = org ? "WHERE lower(org_did)=lower($1)" : "";
   const params = org ? [org, limit, offset] : [limit, offset];
   const [rows, total] = await Promise.all([
