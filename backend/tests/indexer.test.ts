@@ -38,6 +38,12 @@ const hoisted = vi.hoisted(() => ({
     scan_complete: boolean;
   }>,
   schemaReady: true,
+  leaseHeld: false,
+  leaseLost: false,
+  leaseEpoch: 0,
+  leaseHolder: "",
+  cursor: "100",
+  cursorStored: true,
   failOnBlock: -1,
   failOnBlockTimes: 1,
   head: 105n,
@@ -55,6 +61,8 @@ const hoisted = vi.hoisted(() => ({
   canonicalHashes: {} as Record<string, string>,
   purgedCreatedBlocks: {} as Record<string, string[]>,
   reorgMigrationReady: true,
+  leaseSchemaReady: true,
+  processedBlocksSchemaReady: true,
 }));
 
 vi.mock("pg", () => {
@@ -71,6 +79,56 @@ vi.mock("pg", () => {
     }
     if (text.includes("pg_try_advisory_lock")) {
       return { rows: [{ locked: hoisted.lockGranted }], rowCount: 1 };
+    }
+    if (text.includes("FROM indexer_leader_lease LIMIT 0")) {
+      if (!hoisted.leaseSchemaReady) {
+        throw new Error('relation "indexer_leader_lease" does not exist');
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (text.includes("FROM processed_blocks LIMIT 0")) {
+      if (!hoisted.processedBlocksSchemaReady) {
+        throw new Error('relation "processed_blocks" does not exist');
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (text.includes("INSERT INTO indexer_leader_lease")) {
+      if (!hoisted.lockGranted || hoisted.leaseLost) return { rows: [], rowCount: 0 };
+      hoisted.lockGranted = false;
+      hoisted.leaseHeld = true;
+      hoisted.leaseEpoch += 1;
+      hoisted.leaseHolder = String(recordedParams[1]);
+      return { rows: [{ lease_epoch: String(hoisted.leaseEpoch) }], rowCount: 1 };
+    }
+    if (text.includes("UPDATE indexer_leader_lease")) {
+      if (text.includes("RETURNING lease_epoch")) {
+        if (
+          !hoisted.leaseHeld ||
+          hoisted.leaseLost ||
+          hoisted.leaseHolder !== String(recordedParams[1])
+        ) {
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [{ lease_epoch: String(hoisted.leaseEpoch) }], rowCount: 1 };
+      }
+      if (
+        hoisted.leaseHeld &&
+        !hoisted.leaseLost &&
+        hoisted.leaseHolder === String(recordedParams[1]) &&
+        String(hoisted.leaseEpoch) === String(recordedParams[2])
+      ) {
+        hoisted.leaseHeld = false;
+        hoisted.lockGranted = true;
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (text.includes("SELECT lease_epoch FROM indexer_leader_lease")) {
+      if (!hoisted.leaseHeld || hoisted.leaseLost) return { rows: [], rowCount: 0 };
+      return { rows: [{ lease_epoch: String(hoisted.leaseEpoch) }], rowCount: 1 };
+    }
+    if (text.includes("SELECT 1 FROM indexer_leader_lease")) {
+      const alive = hoisted.leaseHeld && !hoisted.leaseLost;
+      return { rows: alive ? [{ "?column?": 1 }] : [], rowCount: alive ? 1 : 0 };
     }
     if (text.includes("SELECT key, chain_id, scan_complete FROM indexer_state LIMIT 0")) {
       if (!hoisted.schemaReady) {
@@ -287,11 +345,20 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     process.env.QTRUST_INDEXER_FANOUT_WINDOW = "12";
     process.env.QTRUST_INDEXER_MAX_APPLY_ATTEMPTS = "3";
     process.env.QTRUST_INDEXER_STATEMENT_TIMEOUT_MS = "15000";
+    process.env.QTRUST_INDEXER_FOLLOWER_RETRY_MS = "60000";
     hoisted.calls.length = 0;
     hoisted.lockGranted = true;
     hoisted.stateRows = [];
     hoisted.getLogsCalls.length = 0;
     hoisted.schemaReady = true;
+    hoisted.leaseHeld = false;
+    hoisted.leaseLost = false;
+    hoisted.leaseEpoch = 0;
+    hoisted.leaseHolder = "";
+    hoisted.leaseSchemaReady = true;
+    hoisted.processedBlocksSchemaReady = true;
+    hoisted.cursor = "100";
+    hoisted.cursorStored = true;
     hoisted.failOnBlock = -1;
     hoisted.failOnBlockTimes = 1;
     hoisted.head = 105n;
@@ -313,10 +380,11 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
 
   afterEach(async () => {
     try {
-      indexer?.stopIndexer();
+      await indexer?.stopIndexer();
     } catch {
       // not started in this test
     }
+    await new Promise((resolve) => setImmediate(resolve));
     process.env = originalEnv;
     vi.resetModules();
   });
@@ -636,11 +704,98 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     expect(idx.getIndexerStatus().lagBlocks).toBe(0);
   });
 
-  it("does not index when another replica holds the leader lock", async () => {
+  it("does not index while another replica holds the leader lease", async () => {
     hoisted.lockGranted = false;
     const idx = await start();
     expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO attestations"))).toBe(false);
-    expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+    expect(idx.getIndexerStatus()).toMatchObject({ running: true, leader: false });
+  });
+
+  it("retries as a follower and takes over when the leader lease becomes free", async () => {
+    hoisted.lockGranted = false;
+    process.env.QTRUST_INDEXER_FOLLOWER_RETRY_MS = "20";
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    const idx = await start();
+    expect(idx.getIndexerStatus()).toMatchObject({ running: true, leader: false });
+    expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_state"))).toBe(false);
+
+    hoisted.lockGranted = true;
+    await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(true), {
+      timeout: 1500,
+      interval: 10,
+    });
+    expect(
+      hoisted.calls.some(
+        (c) => c.sql.includes("INSERT INTO indexer_state") && String(c.params[1]) === "106",
+      ),
+    ).toBe(true);
+  });
+
+  it("fails closed when the leader lease migration table is missing", async () => {
+    hoisted.leaseSchemaReady = false;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const idx = await start();
+
+      expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO assets"))).toBe(false);
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO indexer_leader_lease"))).toBe(false);
+      expect(
+        warn.mock.calls.map((args) => args.map(String).join(" ")).join("\n"),
+      ).toContain("017_indexer_leader_leases.sql");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("fails closed when the processed-block migration table is missing", async () => {
+    hoisted.processedBlocksSchemaReady = false;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const idx = await start();
+
+      expect(idx.getIndexerStatus()).toMatchObject({ running: false, leader: false });
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO assets"))).toBe(false);
+      expect(hoisted.calls.some((c) => c.sql.includes("INSERT INTO processed_blocks"))).toBe(false);
+      expect(
+        warn.mock.calls.map((args) => args.map(String).join(" ")).join("\n"),
+      ).toContain("017_indexer_leader_leases.sql");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("never executes schema DDL while starting the indexer", async () => {
+    await start();
+
+    const ddl = hoisted.calls.filter((call) =>
+      /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|SCHEMA)\b/i.test(call.sql),
+    );
+    expect(ddl).toEqual([]);
+  });
+
+  it("demotes a leader whose lease heartbeat is lost and reacquires it", async () => {
+    process.env.QTRUST_INDEXER_HEARTBEAT_MS = "20";
+    process.env.QTRUST_INDEXER_LEASE_TTL_MS = "1000";
+    process.env.QTRUST_INDEXER_FOLLOWER_RETRY_MS = "20";
+    process.env.QTRUST_INDEXER_POLL_MS = "60000";
+    const idx = await start();
+    expect(idx.getIndexerStatus().leader).toBe(true);
+
+    hoisted.leaseLost = true;
+    hoisted.leaseHeld = false;
+    hoisted.lockGranted = false;
+    await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(false), {
+      timeout: 1500,
+      interval: 10,
+    });
+
+    hoisted.leaseLost = false;
+    hoisted.lockGranted = true;
+    await vi.waitFor(() => expect(idx.getIndexerStatus().leader).toBe(true), {
+      timeout: 1500,
+      interval: 10,
+    });
   });
 
   it("fails closed when the readiness migration columns are missing or partial", async () => {
@@ -787,7 +942,7 @@ describe("indexer poll loop (QT-07/QT-08)", () => {
     const callsAfterSecond = hoisted.calls.filter((c) => c.sql.includes("INSERT INTO indexer_state")).length;
     expect(callsAfterSecond).toBe(callsAfterStart);
 
-    idx.stopIndexer();
+    await idx.stopIndexer();
     expect(idx.getIndexerStatus().running).toBe(false);
   });
 
