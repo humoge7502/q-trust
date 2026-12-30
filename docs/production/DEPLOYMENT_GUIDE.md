@@ -65,68 +65,46 @@ RLS and FORCE RLS flags.
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
 
+When chain contracts are configured, `GET /ready` also requires at least one
+replica to hold a live indexer leader lease. Followers retry automatically and
+take over after `QTRUST_INDEXER_LEASE_TTL_MS` (default 15000 ms); tune with
+`QTRUST_INDEXER_HEARTBEAT_MS` (default 5000 ms) and
+`QTRUST_INDEXER_FOLLOWER_RETRY_MS` (default 2000 ms). Write transactions are
+fenced to the current lease epoch, so a disconnected or paused former leader
+cannot race the new leader.
+
 ## 4. Database Migrations & Backup / Restore
 
-### Applying Migrations (Versioned Runner)
+### Applying Migrations (Idempotent Order)
+1. `backend/src/db/schema.sql`
+2. `backend/src/db/migrations/001_dependency_scans.sql`
+3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
+4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
+5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
+6. `backend/src/db/migrations/005_tenant_state_snapshots.sql` (tenant snapshot state and versioning)
+7. `backend/src/db/migrations/009_indexer_readiness.sql` (indexer readiness/cursor columns)
+8. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
+9. `backend/src/db/migrations/018_indexer_dead_letters.sql` (indexer event claims and poison-event dead letters)
+10. `backend/src/db/migrations/019_indexer_reorg_reconstruction.sql` (reorg `created_block_number` reconstruction)
 
-Fresh Compose volumes initialize the legacy baseline from `schema.sql` plus `001`–`004` via
-`/docker-entrypoint-initdb.d/`; the one-shot `migrate` service then adopts and versions that schema.
-Do not mount newer numbered migrations into `docker-entrypoint-initdb.d` — the migrate service owns
-all pending migrations.
+The baseline schema and legacy files `001`–`004` remain available to
+`/docker-entrypoint-initdb.d/` for fresh instances. The versioned migration
+runner (below) owns all upgrades: Compose's one-shot `migrate` service applies
+the numbered migrations in version order with the owner/service role before
+the API starts (on existing databases as well as fresh ones). Migrations 005,
+009, 017, 018 and 019 are intentionally **not** mounted into initdb:
+initdb runs before the one-shot migrate service, so extra indexer-owned tables
+on a fresh volume would no longer match the frozen legacy baseline
+`schema.sql` + `001`–`004` that the QT-85 runner adopts. Existing databases
+must run the migration runner before starting the indexer. The indexer runtime
+role is DML-only and must not execute schema DDL; a missing or outdated schema
+disables indexing and falls back to direct RPC reads until the migration
+runner has applied the indexer-owned tables and columns.
 
-The QT-85 runner uses immutable numbered files (`migrations/000_baseline.sql` plus numbered SQL
-files) under a PostgreSQL advisory lock. Each migration and its `schema_migrations` version/checksum
-row commit atomically; a changed checksum fails closed. Existing pre-versioned databases are
-compared object-for-object against the baseline and historical migrations built in a rolled-back
-scratch schema. Only a complete match is adopted, with all historical version rows inserted in one
-transaction; a partial schema, missing table/column/index/constraint/RLS policy, or interrupted
-adoption is refused or rolled back and can be re-run cleanly after repair or restore. Migration
-`005_tenant_state_snapshots.sql` creates the snapshot table and adds its `version` column to existing
-volumes as the admin-owned migration path.
-
-```bash
-# Development/source checkout
-npm --prefix backend run migrate
-
-# Built production artifact / runtime image
-npm --prefix backend run migrate:prod
-node backend/dist/db/migrate.js
-```
-
-`backend` `npm run build` copies `schema.sql` and `migrations/` into `dist/db/`, so the compiled
-runner works without the source tree. Serverless deployments must run the migration command as a
-deploy step before starting the new API revision.
-
-The `migrate` container receives only `QTRUST_MIGRATION_DB_URL`; it does not inherit the API
-runtime's `.env` file. The API container explicitly clears `POSTGRES_PASSWORD`,
-`POSTGRES_APP_PASSWORD` and `QTRUST_MIGRATION_DB_URL`, and with QT-98's `db-role` service its
-default `QTRUST_PG_URL` is derived from the distinct least-privilege `POSTGRES_APP_USER` /
-`POSTGRES_APP_PASSWORD` role (never the bootstrap-admin credential). Setting `QTRUST_PG_URL` in
-`.env` alone has no effect on Compose because the `environment:` block overrides `env_file`; use
-`QTRUST_COMPOSE_PG_URL` (read by the base file and the auto-loaded override) to point the API at a
-separately provisioned database, and keep `QTRUST_MIGRATION_DB_URL` for the owner connection.
-`db-role` runs after `migrate` on every startup (including existing volumes) and grants only DML to
-the runtime role; never give the runtime container the bootstrap-admin credential in production.
-
-```bash
-# Development/source checkout from the repository root. The CLI reads
-# QTRUST_MIGRATION_DB_URL (or QTRUST_PG_URL) from the process environment and does
-# not load backend/.env, so export it first. Compose publishes Postgres on host port 5433.
-export QTRUST_MIGRATION_DB_URL='postgres://qtrust:<owner-password>@localhost:5433/qtrust'
-npm --prefix backend run migrate
-
-# Built production artifact from the repository root
-npm --prefix backend run migrate:prod
-node backend/dist/db/migrate.js
-
-# Inside the built runtime image (WORKDIR /app)
-npm run migrate:prod
-node dist/db/migrate.js
-```
-
-`backend` `npm run build` copies `schema.sql` and `migrations/` into `dist/db/`, so the compiled
-runner works without the source tree. Serverless deployments must run the migration command as a
-deploy step before starting the new API revision.
+Migration `005_tenant_state_snapshots.sql` creates the snapshot table and adds
+its `version` column to existing volumes as the admin-owned migration path.
+The QT-98 `db-role` provisioning below makes the API runtime role DML-only and
+never grants schema DDL.
 
 ### Versioned Migration Runner (QT-85)
 
