@@ -26,6 +26,7 @@ class FakeRedis {
   status = "ready";
   readonly store = new Map<string, { value: string; expiresAt: number }>();
   readonly zsets = new Map<string, Map<string, number>>();
+  readonly hashes = new Map<string, Map<string, string>>();
 
   async set(key: string, value: string, ...args: unknown[]): Promise<"OK" | null> {
     let ttlMs: number | null = null;
@@ -102,6 +103,29 @@ class FakeRedis {
       .map(([member]) => member);
   }
 
+  async hset(key: string, field: string, value: string): Promise<number> {
+    const map = this.hashes.get(key) ?? new Map<string, string>();
+    const existed = map.has(field);
+    map.set(field, value);
+    this.hashes.set(key, map);
+    return existed ? 0 : 1;
+  }
+
+  async hgetall(key: string): Promise<Record<string, string>> {
+    return Object.fromEntries(this.hashes.get(key) ?? []);
+  }
+
+  async hdel(key: string, ...fields: string[]): Promise<number> {
+    const map = this.hashes.get(key);
+    if (!map) return 0;
+    let removed = 0;
+    for (const field of fields) {
+      if (map.delete(field)) removed += 1;
+    }
+    if (map.size === 0) this.hashes.delete(key);
+    return removed;
+  }
+
   async expire(): Promise<number> {
     return 1;
   }
@@ -174,6 +198,7 @@ describe("QT-69 relayer write reconciliation", () => {
     vi.clearAllMocks();
     fakeRedis.store.clear();
     fakeRedis.zsets.clear();
+    fakeRedis.hashes.clear();
     getBalance.mockResolvedValue(10n ** 18n);
     getBlock.mockResolvedValue({ baseFeePerGas: undefined });
     writeContract.mockResolvedValue(TX_HASH);

@@ -30,6 +30,7 @@ import {
   createRedisSpendPersistence,
   relayerFinancialConfigFromEnv,
   receiptCostWei,
+  type PendingSpendHoldHandle,
 } from "./relayer-guard.js";
 import { assertReceiptSucceeded, parseReceiptEventArg } from "./receipt-decode.js";
 import {
@@ -150,29 +151,41 @@ async function withFinancialGuard<T>(
   fn: () => Promise<T>,
   lease?: RelayerLease,
   claim?: PendingHold,
-): Promise<{ value: T; releaseHold: () => void }> {
+): Promise<{ value: T; releaseHold: () => Promise<void> }> {
   const reserve = txReserveWei();
-  relayerGuard.reserveSpend(reserve, scope);
-  let reservationReleased = false;
+  let budgetHold: PendingSpendHoldHandle | null = null;
+  let localReserved = false;
+  let released = false;
   let claimReleased = false;
-  const releaseHold = (): void => {
-    if (!reservationReleased) {
-      reservationReleased = true;
-      relayerGuard.releaseReservation(reserve, scope);
-    }
+  const releaseHold = async (): Promise<void> => {
+    if (released) return;
+    released = true;
+    if (budgetHold) await budgetHold.release();
+    else if (localReserved) relayerGuard.releaseReservation(reserve, scope);
     if (claim && !claimReleased) {
       claimReleased = true;
-      claim.release();
+      await claim.release();
     }
   };
   try {
+    if (reserve > 0n) {
+      if (relayerGuard.supportsDurableHolds()) {
+        budgetHold = await relayerGuard.reserveSpendDurable(reserve, scope);
+      } else {
+        localReserved = true;
+        relayerGuard.reserveSpend(reserve, scope);
+      }
+    }
     const value = await runGuarded(scope, fn, lease);
+    if (budgetHold && typeof value === "string") {
+      await budgetHold.bindTx(value);
+    }
     // The hold stays alive until the receipt spend is recorded; the caller
     // passes releaseHold to confirmRelayerReceipt / background reconciliation.
     return { value, releaseHold };
   } catch (err) {
     // Pre-broadcast failure: nothing was sent, release immediately.
-    releaseHold();
+    await releaseHold();
     throw unwrapRelayerLeaseLost(err);
   }
 }
@@ -299,7 +312,7 @@ async function reconcileRelayerReceipt(
   txHash: `0x${string}`,
   scope: string,
   operation: string,
-  releaseHold: () => void = () => undefined,
+  releaseHold: () => Promise<void> = async () => undefined,
 ): Promise<void> {
   let backoffMs = RECEIPT_RECONCILE_RETRY_MIN_MS;
   try {
@@ -335,7 +348,7 @@ async function reconcileRelayerReceipt(
       return;
     }
   } finally {
-    releaseHold();
+    await releaseHold();
   }
 }
 
@@ -343,7 +356,7 @@ async function confirmRelayerReceipt(
   txHash: `0x${string}`,
   scope: string,
   operation: string,
-  releaseHold: () => void = () => undefined,
+  releaseHold: () => Promise<void> = async () => undefined,
 ) {
   let receipt: TransactionReceipt;
   try {
@@ -371,7 +384,7 @@ async function confirmRelayerReceipt(
     assertReceiptSucceeded(receipt, operation);
     return receipt;
   } finally {
-    releaseHold();
+    await releaseHold();
   }
 }
 

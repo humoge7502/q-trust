@@ -22,6 +22,7 @@
  * configuration validation requires all four thresholds.
  */
 
+import { randomUUID } from "node:crypto";
 import type { Address } from "viem";
 import { formatEther } from "viem";
 import { getSharedRedis, isSharedRedisReady } from "./shared-redis.js";
@@ -54,6 +55,25 @@ export type SpendEntry = {
   /** Transaction identity used to deduplicate hydrated receipts. */
   txHash?: string;
 };
+
+/** A pending broadcast budget hold persisted in shared Redis. */
+export interface PendingSpendHold {
+  id: string;
+  gasWei: bigint;
+  scope: string;
+  createdAt: number;
+  expiresAt: number;
+  txHash?: string;
+}
+
+/** Release/bind handle for a durable pending spend hold. */
+export interface PendingSpendHoldHandle {
+  readonly id: string;
+  /** Attach the broadcast transaction hash for receipt reconciliation. */
+  bindTx(txHash: string): Promise<void>;
+  /** Delete the hold after receipt settlement or a pre-broadcast failure. */
+  release(): Promise<void>;
+}
 
 /** Budget bucket for spend recorded without an org/tenant scope. */
 export const DEFAULT_SPEND_SCOPE = "unscoped";
@@ -91,9 +111,13 @@ function spendIdentity(entry: SpendEntry): string {
 export interface RelayerSpendPersistence {
   load(timestamp?: number): Promise<SpendEntry[]>;
   append(entry: SpendEntry): Promise<void>;
+  loadPendingHolds?(timestamp?: number): Promise<PendingSpendHold[]>;
+  savePendingHold?(hold: PendingSpendHold): Promise<void>;
+  deletePendingHold?(id: string): Promise<void>;
 }
 
 const SPEND_REDIS_KEY = "qtrust:relayer:spend:v2";
+const PENDING_HOLD_REDIS_KEY = "qtrust:relayer:holds:v1";
 
 export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
   const redis = getSharedRedis();
@@ -141,6 +165,67 @@ export function createRedisSpendPersistence(): RelayerSpendPersistence | null {
       await redis.zadd(SPEND_REDIS_KEY, entry.timestamp, payload);
       await redis.zremrangebyscore(SPEND_REDIS_KEY, "-inf", `(${entry.timestamp - DAY_MS}`);
       await redis.expire(SPEND_REDIS_KEY, 48 * 60 * 60);
+    },
+    async loadPendingHolds(timestamp = Date.now()): Promise<PendingSpendHold[]> {
+      if (!isSharedRedisReady(redis)) return [];
+      const raw = await redis.hgetall(PENDING_HOLD_REDIS_KEY);
+      const holds: PendingSpendHold[] = [];
+      const stale: string[] = [];
+      for (const [id, value] of Object.entries(raw ?? {})) {
+        try {
+          const parsed = JSON.parse(value) as {
+            gasWei?: string;
+            scope?: string;
+            createdAt?: number;
+            expiresAt?: number;
+            txHash?: string;
+          };
+          if (
+            typeof parsed.gasWei !== "string" ||
+            typeof parsed.createdAt !== "number" ||
+            typeof parsed.expiresAt !== "number" ||
+            parsed.expiresAt <= timestamp ||
+            timestamp - parsed.createdAt > DAY_MS
+          ) {
+            stale.push(id);
+            continue;
+          }
+          holds.push({
+            id,
+            gasWei: BigInt(parsed.gasWei),
+            scope: normalizeScope(parsed.scope),
+            createdAt: parsed.createdAt,
+            expiresAt: parsed.expiresAt,
+            ...(typeof parsed.txHash === "string" && parsed.txHash.length > 0
+              ? { txHash: parsed.txHash }
+              : {}),
+          });
+        } catch {
+          stale.push(id);
+        }
+      }
+      if (stale.length > 0) {
+        await redis.hdel(PENDING_HOLD_REDIS_KEY, ...stale);
+      }
+      return holds;
+    },
+    async savePendingHold(hold: PendingSpendHold): Promise<void> {
+      if (!isSharedRedisReady(redis)) {
+        throw new Error("Relayer pending-hold storage is unavailable");
+      }
+      const payload = JSON.stringify({
+        gasWei: hold.gasWei.toString(),
+        scope: normalizeScope(hold.scope),
+        createdAt: hold.createdAt,
+        expiresAt: hold.expiresAt,
+        ...(hold.txHash ? { txHash: hold.txHash } : {}),
+      });
+      await redis.hset(PENDING_HOLD_REDIS_KEY, hold.id, payload);
+      await redis.expire(PENDING_HOLD_REDIS_KEY, Math.ceil(DAY_MS / 1_000));
+    },
+    async deletePendingHold(id: string): Promise<void> {
+      if (!isSharedRedisReady(redis)) return;
+      await redis.hdel(PENDING_HOLD_REDIS_KEY, id);
     },
   };
 }
@@ -240,11 +325,24 @@ export class RelayerGuard {
     }
     this.spend.sort((a, b) => a.timestamp - b.timestamp);
     this.prune(timestamp);
+    await this.hydratePendingHolds(timestamp, remote);
   }
 
   /** Estimated per-transaction gas hold (QT-03): reserved before broadcast. */
   private reservedWei = 0n;
   private readonly reservedByScope = new Map<string, bigint>();
+  /** Durable in-flight holds loaded from / written to shared Redis. */
+  private readonly pendingHolds = new Map<string, PendingSpendHold>();
+
+  /** Whether the configured persistence supports distributed pending holds. */
+  supportsDurableHolds(): boolean {
+    const persistence = this.persistence;
+    return Boolean(
+      persistence?.loadPendingHolds &&
+        persistence.savePendingHold &&
+        persistence.deletePendingHold,
+    );
+  }
 
   reserveSpend(estimatedWei: bigint, scope?: string): void {
     const bucket = normalizeScope(scope);
@@ -260,11 +358,69 @@ export class RelayerGuard {
     else this.reservedByScope.delete(bucket);
   }
 
+  /**
+   * Persist a pending broadcast hold in shared Redis before any transaction is
+   * submitted. The hold stays in Redis until receipt settlement (or a
+   * pre-broadcast failure), so another replica or a restarted process keeps
+   * counting the in-flight reservation toward the global and per-org caps.
+   */
+  async reserveSpendDurable(
+    estimatedWei: bigint,
+    scope?: string,
+  ): Promise<PendingSpendHoldHandle> {
+    const persistence = this.persistence;
+    if (!persistence?.savePendingHold || !persistence.deletePendingHold) {
+      throw new Error("Durable relayer pending-hold storage is not configured");
+    }
+    const createdAt = Date.now();
+    const hold: PendingSpendHold = {
+      id: randomUUID(),
+      gasWei: estimatedWei,
+      scope: normalizeScope(scope),
+      createdAt,
+      expiresAt: createdAt + DAY_MS,
+    };
+    await persistence.savePendingHold(hold);
+    this.pendingHolds.set(hold.id, hold);
+    let current = hold;
+    let released = false;
+    return {
+      id: hold.id,
+      bindTx: async (txHash: string) => {
+        if (released) return;
+        current = { ...current, txHash };
+        this.pendingHolds.set(current.id, current);
+        try {
+          await persistence.savePendingHold?.(current);
+        } catch {
+          // The hold remains counted locally and expires via TTL; a receipt
+          // write can still settle it before then.
+        }
+      },
+      release: async () => {
+        if (released) return;
+        released = true;
+        this.pendingHolds.delete(hold.id);
+        try {
+          await persistence.deletePendingHold?.(hold.id);
+        } catch {
+          // Expiry removes a hold whose delete could not reach Redis.
+        }
+      },
+    };
+  }
+
   /** Current in-flight reservation in wei (test/diagnostics). */
   reservedSpendWei(scope?: string): bigint {
+    const normalized = scope === undefined ? undefined : normalizeScope(scope);
+    const durable = [...this.pendingHolds.values()].reduce(
+      (total, hold) =>
+        normalized === undefined || hold.scope === normalized ? total + hold.gasWei : total,
+      0n,
+    );
     return scope === undefined
-      ? this.reservedWei
-      : (this.reservedByScope.get(normalizeScope(scope)) ?? 0n);
+      ? this.reservedWei + durable
+      : (this.reservedByScope.get(normalized ?? DEFAULT_SPEND_SCOPE) ?? 0n) + durable;
   }
 
   /** Gas spent (ETH) over the trailing 24 h. */
@@ -322,7 +478,7 @@ export class RelayerGuard {
     }
     const now = Date.now();
     if (this.config.dailySpendCapEth !== null) {
-      const spent = this.spendLast24h(now) + Number(this.reservedWei) / Number(ETH);
+      const spent = this.spendLast24h(now) + Number(this.reservedSpendWei()) / Number(ETH);
       if (spent >= this.config.dailySpendCapEth) {
         throw new Error(
           `Relayer guard: daily gas spend ${spent.toFixed(6)} ETH reached the ` +
@@ -331,7 +487,7 @@ export class RelayerGuard {
       }
     }
     if (perOrgCap !== null) {
-      const scopedReserved = this.reservedByScope.get(budgetScope) ?? 0n;
+      const scopedReserved = this.reservedSpendWei(budgetScope);
       const spent = this.spendLast24h(now, budgetScope) + Number(scopedReserved) / Number(ETH);
       if (spent >= perOrgCap) {
         throw new Error(
@@ -358,6 +514,51 @@ export class RelayerGuard {
     while (this.spend.length > 0 && now - this.spend[0].timestamp > DAY_MS) {
       this.spend.shift();
     }
+  }
+
+  /**
+   * Refresh durable pending holds and reconcile any whose transaction hash is
+   * already present in the durable receipt ledger. A crash between receipt
+   * persistence and hold deletion therefore cannot leak budget capacity past
+   * the hold TTL.
+   */
+  private async hydratePendingHolds(
+    timestamp: number,
+    durableSpend: SpendEntry[],
+  ): Promise<void> {
+    const persistence = this.persistence;
+    if (!persistence?.loadPendingHolds) return;
+    let remote: PendingSpendHold[];
+    try {
+      remote = await persistence.loadPendingHolds(timestamp);
+    } catch {
+      return;
+    }
+    const spendTx = new Set(
+      durableSpend
+        .map((entry) => entry.txHash?.toLowerCase())
+        .filter((tx): tx is string => typeof tx === "string" && tx.length > 0),
+    );
+    const next = new Map<string, PendingSpendHold>();
+    for (const hold of remote) {
+      const expired = hold.expiresAt <= timestamp || timestamp - hold.createdAt > DAY_MS;
+      const settled =
+        typeof hold.txHash === "string" && spendTx.has(hold.txHash.toLowerCase());
+      if (expired) continue;
+      if (settled) {
+        if (persistence.deletePendingHold) {
+          try {
+            await persistence.deletePendingHold(hold.id);
+          } catch {
+            // Retried on the next hydration; TTL remains the final bound.
+          }
+        }
+        continue;
+      }
+      next.set(hold.id, hold);
+    }
+    this.pendingHolds.clear();
+    for (const [id, hold] of next) this.pendingHolds.set(id, hold);
   }
 }
 

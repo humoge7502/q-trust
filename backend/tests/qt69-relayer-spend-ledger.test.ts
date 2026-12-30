@@ -32,6 +32,7 @@ function txHash(n: number): string {
 class FakeRedis {
   status = "ready";
   readonly zsets = new Map<string, Map<string, number>>();
+  readonly hashes = new Map<string, Map<string, string>>();
 
   async zadd(key: string, score: number | string, member: string): Promise<number> {
     const set = this.zsets.get(key) ?? new Map<string, number>();
@@ -70,6 +71,29 @@ class FakeRedis {
       .filter(([, score]) => scoreInRange(score, min, max))
       .sort((a, b) => a[1] - b[1])
       .map(([member]) => member);
+  }
+
+  async hset(key: string, field: string, value: string): Promise<number> {
+    const map = this.hashes.get(key) ?? new Map<string, string>();
+    const existed = map.has(field);
+    map.set(field, value);
+    this.hashes.set(key, map);
+    return existed ? 0 : 1;
+  }
+
+  async hgetall(key: string): Promise<Record<string, string>> {
+    return Object.fromEntries(this.hashes.get(key) ?? []);
+  }
+
+  async hdel(key: string, ...fields: string[]): Promise<number> {
+    const map = this.hashes.get(key);
+    if (!map) return 0;
+    let removed = 0;
+    for (const field of fields) {
+      if (map.delete(field)) removed += 1;
+    }
+    if (map.size === 0) this.hashes.delete(key);
+    return removed;
   }
 
   async expire(): Promise<number> {
@@ -251,5 +275,47 @@ describe("QT-69 relayer spend ledger review fixes", () => {
     expect(remaining).toHaveLength(1);
     expect(remaining[0]?.txHash).toBe(txHash(9_999));
     expect(redis.zsets.get(SPEND_KEY)?.size).toBe(1);
+  });
+
+  it("persists pending holds across replicas/restarts and reconciles them by transaction identity", async () => {
+    const redis = new FakeRedis();
+    setSharedRedisForTests(redis as unknown as Redis);
+    const persistence = createRedisSpendPersistence();
+    expect(persistence).not.toBeNull();
+    const config = {
+      minBalanceEth: null,
+      dailySpendCapEth: 0.015,
+      perOrgDailySpendCapEth: 0.01,
+      maxBaseFeeGwei: null,
+    };
+    const first = new RelayerGuard(config, persistence);
+    const hold = await first.reserveSpendDurable(eth(0.01), "org:a");
+    expect(redis.hashes.get("qtrust:relayer:holds:v1")?.size).toBe(1);
+
+    const check = (guard: RelayerGuard, scope: string) =>
+      guard.assertCanBroadcast({
+        relayerAddress: ADDR,
+        getBalance: async () => eth(1),
+        getBaseFeeGwei: async () => null,
+        scope,
+      });
+    const replica = new RelayerGuard(config, persistence);
+    await expect(check(replica, "org:a")).rejects.toThrow(/per-org cap/);
+    const restarted = new RelayerGuard(config, persistence);
+    await expect(check(restarted, "org:b")).resolves.toBeUndefined();
+
+    await hold.bindTx(txHash(1));
+    await first.recordSpendDurable(eth(0.0001), 2, Date.now(), "org:a", txHash(2));
+    const wrongReceipt = new RelayerGuard(config, persistence);
+    await wrongReceipt.hydrateSpend();
+    expect((await persistence!.loadPendingHolds!(Date.now())).map((entry) => entry.id)).toEqual([
+      hold.id,
+    ]);
+
+    await first.recordSpendDurable(eth(0.0001), 2, Date.now(), "org:a", txHash(1));
+    const matched = new RelayerGuard(config, persistence);
+    await matched.hydrateSpend();
+    expect(await persistence!.loadPendingHolds!(Date.now())).toHaveLength(0);
+    await expect(check(matched, "org:a")).resolves.toBeUndefined();
   });
 });
