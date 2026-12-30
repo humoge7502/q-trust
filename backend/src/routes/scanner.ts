@@ -18,12 +18,15 @@ import { subprocessEnv } from "../services/subprocess-env.js";
 import { RepoScanError, scanGithubRepo } from "../services/repo-scan.js";
 import { MAX_SNIPPET_BYTES, scanCodeSnippet } from "../services/snippet-scan.js";
 import {
+  assertEvidencePayloadBounds,
   computeIntegrityHash,
   evidenceStore,
+  EvidencePayloadTooLargeError,
+  EvidenceQuotaExceededError,
   LEGACY_LEDGER_VERSION,
   matchedIntegrityHash,
   projectLedgerEntryForPublic,
-  verifyChain,
+  verifyStoreBatched,
   verifyChainCached,
   type LedgerEntry,
 } from "../services/evidence-store.js";
@@ -48,6 +51,7 @@ import {
   ComplianceEvaluateResponseSchema,
   EvidenceCreateSchema,
   EvidenceCreateResponseSchema,
+  EvidenceErrorResponseSchema,
   EvidenceVerifySchema,
 } from "../schemas/index.js";
 
@@ -521,7 +525,12 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       body: EvidenceCreateSchema,
-      response: { 200: EvidenceCreateResponseSchema, 503: ErrorResponseSchema },
+      response: {
+        200: EvidenceCreateResponseSchema,
+        413: EvidenceErrorResponseSchema,
+        429: EvidenceErrorResponseSchema,
+        503: ErrorResponseSchema,
+      },
     },
   }, async (request, reply) => {
     const { scanResultHash, scanTarget, findingsCount, riskSummary } = request.body as {
@@ -536,16 +545,31 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       // raw entry data (see projectLedgerEntryForPublic); operator-key
       // appends carry no orgDid and remain attributable to the operator.
       const org = request.operatorAuth?.org;
+      const orgId = org ? (org.kind === "address" ? org.address : org.did) : null;
       const ledger = await evidenceStore.append({
         scanResultHash,
         scanTarget,
         findingsCount,
         riskSummary,
-        ...(org ? { orgDid: org.kind === "address" ? org.address : org.did } : {}),
+        ...(orgId ? { orgDid: orgId } : {}),
         timestamp: new Date().toISOString(),
-      });
+      }, { orgId });
       return { ledger };
     } catch (err) {
+      if (err instanceof EvidencePayloadTooLargeError) {
+        return reply.code(413).send({
+          error: err.message,
+          code: err.code,
+        });
+      }
+      if (err instanceof EvidenceQuotaExceededError) {
+        return reply.code(429).send({
+          error: err.message,
+          code: err.code,
+          scope: err.scope,
+          limit: err.limit,
+        });
+      }
       request.log.error({ err }, "evidence ledger append failed");
       return reply.code(503).send({
         error: "evidence ledger storage is unavailable",
@@ -584,6 +608,18 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       previousHash: ledger.previousHash,
       chainIndex: ledger.chainIndex,
     };
+    try {
+      assertEvidencePayloadBounds(entry.data);
+    } catch (err) {
+      if (err instanceof EvidencePayloadTooLargeError) {
+        return reply.code(413).send({
+          valid: false,
+          reason: "payload_too_large",
+          detail: err.message,
+        });
+      }
+      throw err;
+    }
 
     // 1. Re-compute the submitted entry's own integrity hash (supports legacy
     //    1.0 entries whose stored hash predates `version` being hashed).
@@ -597,13 +633,13 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       };
     }
 
-    let entries: LedgerEntry[];
+    let verified: Awaited<ReturnType<typeof evidenceStore.verifyBatched>>;
     let known: LedgerEntry | null;
     try {
       // 2. Validate the whole chain (tamper detection across history). With
       //    Postgres this is the shared chain, so a ledger issued by any
       //    instance verifies here — the old per-process array could not.
-      entries = await evidenceStore.list();
+      verified = await verifyStoreBatched(evidenceStore);
       // 3. Confirm this entry still matches the chain record at its index.
       known = await evidenceStore.find(ledger.chainIndex);
     } catch (err) {
@@ -614,7 +650,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       });
     }
 
-    const chainCheck = verifyChain(entries);
+    const chainCheck = verified;
     if (!chainCheck.valid) {
       return {
         valid: false,
@@ -623,12 +659,19 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       };
     }
 
-    // QT-20: compare the local head against the newest anchor published to
-    // EvidenceRegistry. Only enforced when the registry is configured — the
-    // default deployment has the zero address and no anchor to compare — but
-    // once configured, a missing or mismatched anchor fails closed: a DB-level
-    // principal can rewrite the tail and recompute the chain, and only an
-    // externally witnessed head can tell that apart from an intact one.
+    // QT-20: compare the verified snapshot head against the newest anchor
+    // published to EvidenceRegistry. Only enforced when the registry is
+    // configured — the default deployment has the zero address and no anchor
+    // to compare — but once configured, a missing or mismatched anchor fails
+    // closed: a DB-level principal can rewrite the tail and recompute the
+    // chain, and only an externally witnessed head can tell that apart from an
+    // intact one.
+    //
+    // QT-60/QT-59 sequencing: PR #378 changes this block to accept historical
+    // anchors. When it lands, the anchored entry must be looked up inside this
+    // fixed verified snapshot (<= verifiedThroughIndex), never against rows
+    // appended after the snapshot. An anchor ahead of the snapshot must fail
+    // closed and be retried on the next verification pass.
     if (anchorConfigured()) {
       let anchor: AnchorHead | null = null;
       try {
@@ -644,7 +687,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
           detail: "No anchor has been published for the evidence chain head",
         };
       }
-      const localHead = entries[entries.length - 1];
+      const localHead = verified.head;
       if (
         !localHead ||
         anchor.chainIndex !== localHead.chainIndex ||
@@ -656,6 +699,25 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
           detail: "The published anchor does not match the local chain head",
         };
       }
+    }
+
+    if (verified.verifiedThroughIndex === null) {
+      return {
+        valid: false,
+        reason: "unknown_chain_index",
+        detail: `No ledger entry exists in the verified snapshot at chainIndex ${ledger.chainIndex}`,
+        snapshotThroughIndex: verified.snapshotThroughIndex,
+        verifiedThroughIndex: verified.verifiedThroughIndex,
+      };
+    }
+    if (ledger.chainIndex > verified.verifiedThroughIndex) {
+      return {
+        valid: false,
+        reason: "entry_outside_verified_snapshot",
+        detail: `Ledger entry chainIndex ${ledger.chainIndex} is beyond the verified snapshot through ${verified.verifiedThroughIndex}`,
+        snapshotThroughIndex: verified.snapshotThroughIndex,
+        verifiedThroughIndex: verified.verifiedThroughIndex,
+      };
     }
 
     if (known && known.integrityHash !== ledger.integrityHash) {
@@ -673,7 +735,14 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       };
     }
 
-    return { valid: true, expectedHash: recomputed, providedHash: ledger.integrityHash, chainLength: entries.length };
+    return {
+      valid: true,
+      expectedHash: recomputed,
+      providedHash: ledger.integrityHash,
+      chainLength: verified.chainLength,
+      snapshotThroughIndex: verified.snapshotThroughIndex,
+      verifiedThroughIndex: verified.verifiedThroughIndex,
+    };
   });
 
   app.get("/v1/evidence/ledger", {
