@@ -153,6 +153,8 @@ export interface BatchedVerification extends ChainVerification {
 
 export interface EvidenceStore {
   readonly mode: EvidenceStoreMode;
+  /** Release store-owned resources (the Postgres pool) on shutdown/tests. */
+  close?(): Promise<void>;
   append(data: unknown, options?: { orgId?: string | null }): Promise<LedgerEntry>;
   list(): Promise<LedgerEntry[]>;
   /** Tail entries in ascending chain order (QT-05: paginated reads). */
@@ -693,6 +695,10 @@ function createPostgresStore(connectionString: string, table = TABLE): EvidenceS
 
   return {
     mode: "postgres",
+
+    async close() {
+      await pool.end();
+    },
 
     async append(data, options) {
       const limits = evidenceLimitsFromEnv();

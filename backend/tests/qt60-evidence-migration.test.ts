@@ -423,6 +423,12 @@ describe.skipIf(!DOCKER_AVAILABLE)(
           `SELECT COUNT(*)::int AS n FROM evidence_chain`,
         );
         expect(rows.rows[0]?.n).toBe(4);
+
+        // Close store-owned pools before the harness drops the database;
+        // DROP DATABASE ... WITH (FORCE) terminates backends with 57P01 and a
+        // checked-out client without a listener surfaces as an unhandled error.
+        await store.close?.();
+        await outdated.close?.();
       });
     }, 60_000);
   },
