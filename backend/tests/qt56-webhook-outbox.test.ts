@@ -359,17 +359,23 @@ describe("QT-56 webhook outbox leases, freshness and dead letters", () => {
 });
 
 describe("QT-56 outbox deployment wiring", () => {
-  it("mounts migration 015 for fresh Compose volumes and documents it for existing databases", () => {
+  it("leaves migration 015 to the versioned migration runner and documents it for existing databases", () => {
     const root = fileURLToPath(new URL("../../", import.meta.url));
     const compose = readFileSync(path.join(root, "docker-compose.yml"), "utf8");
-    expect(compose).toContain(
-      "015_webhook_outbox_leases.sql:/docker-entrypoint-initdb.d/15_webhook_outbox_leases.sql",
+    // 015 must not be pre-applied by initdb: a fresh volume would otherwise
+    // differ from the frozen legacy baseline (extra webhook outbox columns and
+    // indexes) and #377 adoption would refuse to start the API. The versioned
+    // migration runner adopts the baseline and then applies 015.
+    expect(compose).not.toContain(
+      "015_webhook_outbox_leases.sql:/docker-entrypoint-initdb.d",
     );
+    expect(compose).toContain("dist/db/migrate.js");
     const guide = readFileSync(
       path.join(root, "docs", "production", "DEPLOYMENT_GUIDE.md"),
       "utf8",
     );
     expect(guide).toContain("015_webhook_outbox_leases.sql");
     expect(guide).toMatch(/existing database/i);
+    expect(guide).toMatch(/migration runner/i);
   });
 });

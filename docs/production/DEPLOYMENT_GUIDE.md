@@ -50,21 +50,26 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
-6. `backend/src/db/migrations/015_webhook_outbox_leases.sql` (durable webhook outbox lease columns and due/lease indexes)
 
-All 6 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
-For an existing database, apply `015_webhook_outbox_leases.sql` as the database owner before deploying
-the API. Runtime connections are DML-only and never create or alter the webhook outbox schema.
+All 5 files are mounted into `/docker-entrypoint-initdb.d/` in `docker-compose.yml` for fresh instances.
+`015_webhook_outbox_leases.sql` is intentionally **not** mounted into initdb: the versioned
+migration runner (below) adopts the baseline schema + 001–004 and then applies migration 015 at
+boot, so a fresh Compose volume stays compatible with the frozen legacy baseline used for adoption.
 
-### Existing Databases (Owner-Run Migration 015)
+### Existing Databases (Migration 015 via the Versioned Runner)
 The webhook outbox (`backend/src/services/webhook.ts`) is DML-only at runtime and never
-issues DDL. A database created before migration 015 must be migrated by the database
-owner before deploying this release — otherwise every outbox insert/claim fails closed
-(`column "lease_owner" ... does not exist`) and deliveries fall back to non-durable
-inline sends:
+issues DDL. Migration `015_webhook_outbox_leases.sql` adds the durable webhook outbox lease
+columns and due/lease indexes; like every other migration it is applied by the versioned
+migration runner (the Compose `migrate` service, or `npm --prefix backend run migrate` with
+`QTRUST_MIGRATION_DB_URL` set to a database-owner connection). A database created before
+migration 015 must run the migration runner before deploying this release — otherwise every
+outbox insert/claim fails closed (`column "lease_owner" ... does not exist`) and deliveries
+fall back to non-durable inline sends:
 
 ```bash
-psql "$QTRUST_PG_URL" -v ON_ERROR_STOP=1 -f backend/src/db/migrations/015_webhook_outbox_leases.sql
+# Apply pending migrations (including 015) as the database owner.
+export QTRUST_MIGRATION_DB_URL='postgres://qtrust:***@localhost:5433/qtrust'
+npm --prefix backend run migrate
 ```
 
 The file is idempotent (`ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`) and
