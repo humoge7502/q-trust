@@ -60,7 +60,7 @@ describe("CTO-F — billing webhook signs raw bytes + replay protection", () => 
     expect(res.json().subscription.planTier).toBe("pro");
   });
 
-  it("rejects a replayed identical webhook with 409", async () => {
+  it("acknowledges a replayed identical webhook with 200 and no duplicate side effect", async () => {
     resetBillingWebhookReplayCache();
     const org = await onboard("replay@example.com");
     const raw = JSON.stringify({
@@ -81,6 +81,8 @@ describe("CTO-F — billing webhook signs raw bytes + replay protection", () => 
       payload: raw,
     });
     expect(first.statusCode).toBe(200);
+    const { tenantStore } = await import("../src/services/tenant-store.js");
+    const auditCountAfterFirst = tenantStore.getAuditLogs(org.id, 500).totalEntries;
     const second = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
@@ -91,8 +93,9 @@ describe("CTO-F — billing webhook signs raw bytes + replay protection", () => 
       },
       payload: raw,
     });
-    expect(second.statusCode).toBe(409);
-    expect(second.json().code).toBe("billing_webhook_replayed");
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toMatchObject({ received: true, duplicate: true });
+    expect(tenantStore.getAuditLogs(org.id, 500).totalEntries).toBe(auditCountAfterFirst);
   });
 
   it("rejects a stale timestamp when the provider sends one", async () => {

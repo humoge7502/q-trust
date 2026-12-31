@@ -2,6 +2,8 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   currentPeriodKey,
   tenantStore,
+  type BillingCheckoutIntentRecord,
+  type BillingTransitionRollback,
   type PlanTier,
   type SubscriptionRecord,
   type SubscriptionStatus,
@@ -17,6 +19,13 @@ import {
   isSharedRedisReady,
   warnProcessLocalFallback,
 } from "./shared-redis.js";
+
+export type BillingTransitionSnapshot = BillingTransitionRollback;
+
+export interface BillingTransitionHooks {
+  onTransition?: (snapshot: BillingTransitionSnapshot) => void;
+  onAudit?: (auditEntryId: string) => void;
+}
 
 /**
  * Stage 6 — SaaS Commercialization Service.
@@ -440,6 +449,7 @@ export async function createProviderCheckoutSession(params: {
   customerEmail?: string;
   fetchImpl?: typeof fetch;
   env?: NodeJS.ProcessEnv;
+  idempotencyKey?: string;
 }): Promise<ProviderCheckoutSession | null> {
   const env = params.env ?? process.env;
   if (!planPurchasable(params.targetPlan, env)) return null;
@@ -478,6 +488,7 @@ export async function createProviderCheckoutSession(params: {
     headers: {
       authorization: `Bearer ${secretKey}`,
       "content-type": "application/x-www-form-urlencoded",
+      ...(params.idempotencyKey ? { "idempotency-key": params.idempotencyKey } : {}),
     },
     body: form.toString(),
     signal: AbortSignal.timeout(10_000),
@@ -524,59 +535,75 @@ export async function cancelProviderSubscription(params: {
   }
 }
 
-export function createBillingCheckout(params: {
+export interface BillingCheckoutResult {
+  checkoutSessionId: string;
+  planTier: PlanTier;
+  billingCycle: "monthly" | "annual";
+  amountUsd: number;
+  provider: "stripe" | null;
+  providerConfigured: boolean;
+  pricingApproved: boolean;
+  purchasable: boolean;
+  purchaseNote: string;
+  status: "completed" | "pending_payment";
+  subscription: SubscriptionRecord | null;
+  providerSessionId?: string;
+  checkoutUrl?: string;
+  reused?: boolean;
+}
+
+export const BILLING_CHECKOUT_INTENT_TTL_MS = 24 * 60 * 60 * 1000;
+
+export async function createBillingCheckout(params: {
   orgId: string;
   targetPlan: PlanTier;
   billingCycle: "monthly" | "annual";
   actorUserId: string;
   actorEmail: string;
-}) {
+}): Promise<BillingCheckoutResult> {
   const plan = PLAN_CATALOG[params.targetPlan];
-  const sessionId = `cs_qtrust_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+  const now = new Date();
   const amountUsd = params.billingCycle === "annual" ? plan.annualPriceUsd : plan.monthlyPriceUsd;
 
   // Only downgrading to the free tier may apply immediately. Paid upgrades
   // stay pending until a signed webhook confirms payment.
   const shouldActivate = params.targetPlan === "free";
-
   let subscription = tenantStore.getSubscription(params.orgId);
+  const providerConfigured = billingProviderConfigured();
+  const pricingApproved = paidPricingApproved();
+  const purchasable = planPurchasable(params.targetPlan);
+  const purchaseNote = plan.purchaseNote;
+
+  // A repeated request for the plan and cycle that are already active must
+  // not create a second provider subscription.
   if (
-    subscription &&
     !shouldActivate &&
+    subscription &&
+    subscription.status === "active" &&
     subscription.planTier === params.targetPlan &&
     subscription.billingCycle === params.billingCycle &&
-    subscription.providerSubscriptionId &&
-    ["active", "trialing", "past_due"].includes(subscription.status)
+    subscription.providerSubscriptionId
   ) {
-    tenantStore.appendAuditLog({
-      orgId: params.orgId,
-      actorUserId: params.actorUserId,
-      actorEmail: params.actorEmail,
-      action: "billing.checkout_replayed",
-      resourceType: "subscription",
-      resourceId: subscription.id,
-      metadata: {
-        targetPlan: params.targetPlan,
-        billingCycle: params.billingCycle,
-        providerSubscriptionId: subscription.providerSubscriptionId,
-      },
-    });
     return {
-      checkoutSessionId: subscription.id,
+      checkoutSessionId: subscription.providerSubscriptionId,
       planTier: params.targetPlan,
       billingCycle: params.billingCycle,
       amountUsd,
       provider: billingProviderName(),
-      providerConfigured: billingProviderConfigured(),
-      pricingApproved: paidPricingApproved(),
-      purchasable: planPurchasable(params.targetPlan),
-      purchaseNote: plan.purchaseNote,
+      providerConfigured,
+      pricingApproved,
+      purchasable,
+      purchaseNote,
       status: "completed",
       subscription,
+      reused: true,
     };
   }
+
+  const sessionId = `cs_qtrust_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+  let claimedIntent: BillingCheckoutIntentRecord | null = null;
+  const nowIso = now.toISOString();
   if (shouldActivate) {
-    const now = new Date();
     const durationDays = params.billingCycle === "annual" ? 365 : 30;
     subscription = tenantStore.upsertSubscription(params.orgId, {
       planTier: "free",
@@ -585,6 +612,23 @@ export function createBillingCheckout(params: {
       currentPeriodStart: now.toISOString(),
       currentPeriodEnd: new Date(now.getTime() + durationDays * 24 * 3600 * 1000).toISOString(),
     });
+    await tenantStore.completeBillingCheckoutIntent(params.orgId, { notAfter: nowIso });
+  } else {
+    claimedIntent = await tenantStore.claimBillingCheckoutIntent(
+      {
+        checkoutSessionId: sessionId,
+        orgId: params.orgId,
+        targetPlan: params.targetPlan,
+        billingCycle: params.billingCycle,
+        amountUsd,
+        provider: billingProviderName(),
+        providerSessionId: null,
+        checkoutUrl: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      new Date(now.getTime() - BILLING_CHECKOUT_INTENT_TTL_MS).toISOString(),
+    );
   }
 
   tenantStore.appendAuditLog({
@@ -603,17 +647,24 @@ export function createBillingCheckout(params: {
   });
 
   return {
-    checkoutSessionId: sessionId,
+    checkoutSessionId: claimedIntent?.checkoutSessionId ?? sessionId,
     planTier: params.targetPlan,
     billingCycle: params.billingCycle,
-    amountUsd,
-    provider: billingProviderName(),
-    providerConfigured: billingProviderConfigured(),
-    pricingApproved: paidPricingApproved(),
-    purchasable: planPurchasable(params.targetPlan),
-    purchaseNote: plan.purchaseNote,
+    amountUsd: claimedIntent?.amountUsd ?? amountUsd,
+    provider: claimedIntent?.provider ?? billingProviderName(),
+    providerConfigured,
+    pricingApproved,
+    purchasable,
+    purchaseNote,
     status: shouldActivate ? "completed" : "pending_payment",
     subscription,
+    ...(claimedIntent?.providerSessionId
+      ? { providerSessionId: claimedIntent.providerSessionId }
+      : {}),
+    ...(claimedIntent?.checkoutUrl ? { checkoutUrl: claimedIntent.checkoutUrl } : {}),
+    ...(claimedIntent && claimedIntent.checkoutSessionId !== sessionId
+      ? { reused: true }
+      : {}),
   };
 }
 
@@ -658,13 +709,9 @@ export function resolveStripeWebhookSecret(env: NodeJS.ProcessEnv = process.env)
     }
     return configured;
   }
-  const resolved = configured.length > 0 ? configured : "qtrust-dev-stripe-webhook-secret";
-  if (internal && internal === resolved) {
-    throw new Error(
-      "QTRUST_STRIPE_WEBHOOK_SECRET must be different from QTRUST_BILLING_WEBHOOK_SECRET",
-    );
-  }
-  return resolved;
+  if (configured.length > 0) return configured;
+  if (internal.length > 0) return internal;
+  return "qtrust-dev-stripe-webhook-secret";
 }
 
 function billingWebhookSecret(): string {
@@ -754,10 +801,14 @@ const STRIPE_SUBSCRIPTION_STATUS_MAP: Record<string, SubscriptionStatus> = {
 /**
  * F-12: translate a verified Stripe event into the internal subscription
  * state machine. Organisation + plan come from metadata attached at checkout
- * creation, or from the stored provider customer id; unknown events are
- * ignored (handled: false) rather than guessed.
+ * creation, or from the stored provider customer/subscription id; unknown
+ * events are ignored (handled: false) rather than guessed. Provider event
+ * timestamps prevent older events from overwriting newer state.
  */
-export function processStripeBillingEvent(event: StripeBillingEvent): {
+export function processStripeBillingEvent(
+  event: StripeBillingEvent,
+  hooks?: BillingTransitionHooks,
+): {
   handled: boolean;
   orgId: string | null;
   subscription: SubscriptionRecord | null;
@@ -777,13 +828,6 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
         ? object.client_reference_id
         : null;
   const customerId = typeof object.customer === "string" ? object.customer : undefined;
-  const resolvedOrgId =
-    orgId ?? (customerId ? tenantStore.getOrgIdByProviderCustomerId(customerId) : null);
-  if (!resolvedOrgId) return { handled: false, orgId: null, subscription: null };
-
-  const rawPlan = metadata.planTier ?? detailMeta.planTier;
-  const planTier: PlanTier | undefined =
-    rawPlan === "free" || rawPlan === "pro" || rawPlan === "enterprise" ? rawPlan : undefined;
   const providerSubscriptionId =
     typeof object.subscription === "string"
       ? object.subscription
@@ -792,6 +836,17 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
           ? object.id
           : undefined
         : undefined;
+  const resolvedOrgId =
+    orgId ??
+    (customerId ? tenantStore.getOrgIdByProviderCustomerId(customerId) : null) ??
+    (providerSubscriptionId
+      ? tenantStore.getOrgIdByProviderSubscriptionId(providerSubscriptionId)
+      : null);
+  if (!resolvedOrgId) return { handled: false, orgId: null, subscription: null };
+
+  const rawPlan = metadata.planTier ?? detailMeta.planTier;
+  const planTier: PlanTier | undefined =
+    rawPlan === "free" || rawPlan === "pro" || rawPlan === "enterprise" ? rawPlan : undefined;
 
   // QT-101: Stripe puts the current period at top level on subscription
   // objects (older API versions) or under items[].current_period_*. The
@@ -835,6 +890,10 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
     eventCreatedAt: unixToIso(event.created),
   };
 
+  const processEvent = (
+    input: Parameters<typeof processBillingWebhookEvent>[0],
+  ) => processBillingWebhookEvent(input, hooks);
+
   let subscription: SubscriptionRecord | null = null;
   switch (event.type) {
     case "checkout.session.completed":
@@ -842,20 +901,21 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
       if (object.payment_status !== "paid") {
         return { handled: false, orgId: resolvedOrgId, subscription: null };
       }
-      subscription = processBillingWebhookEvent({
+      subscription = processEvent({
         type: "subscription.updated",
         orgId: resolvedOrgId,
         ...periodContext,
         planTier,
         providerCustomerId: customerId,
         providerSubscriptionId,
+        checkoutSessionId: typeof object.id === "string" ? object.id : undefined,
       });
       break;
     case "customer.subscription.updated": {
       const rawStatus = typeof object.status === "string" ? object.status : "";
       const status = STRIPE_SUBSCRIPTION_STATUS_MAP[rawStatus] ?? "incomplete";
       if (status === "canceled" || status === "incomplete_expired") {
-        subscription = processBillingWebhookEvent({
+        subscription = processEvent({
           type: "subscription.canceled",
           orgId: resolvedOrgId,
           ...periodContext,
@@ -863,7 +923,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
           providerSubscriptionId,
         });
       } else if (status === "past_due") {
-        subscription = processBillingWebhookEvent({
+        subscription = processEvent({
           type: "invoice.payment_failed",
           orgId: resolvedOrgId,
           ...periodContext,
@@ -871,7 +931,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
           providerSubscriptionId,
         });
       } else {
-        subscription = processBillingWebhookEvent({
+        subscription = processEvent({
           type: "subscription.updated",
           orgId: resolvedOrgId,
           ...periodContext,
@@ -884,7 +944,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
       break;
     }
     case "customer.subscription.deleted":
-      subscription = processBillingWebhookEvent({
+      subscription = processEvent({
         type: "subscription.canceled",
         orgId: resolvedOrgId,
         ...periodContext,
@@ -893,7 +953,7 @@ export function processStripeBillingEvent(event: StripeBillingEvent): {
       });
       break;
     case "invoice.payment_failed":
-      subscription = processBillingWebhookEvent({
+      subscription = processEvent({
         type: "invoice.payment_failed",
         orgId: resolvedOrgId,
         ...periodContext,
@@ -955,28 +1015,43 @@ export function resetBillingWebhookReplayCache(): void {
   billingWebhookReplayCache.clear();
 }
 
-export function processBillingWebhookEvent(event: {
-  type: "subscription.updated" | "subscription.canceled" | "invoice.payment_failed";
-  orgId: string;
-  status?: SubscriptionStatus;
-  planTier?: PlanTier;
-  providerCustomerId?: string;
-  providerSubscriptionId?: string;
-  billingCycle?: "monthly" | "annual";
-  currentPeriodStart?: string;
-  currentPeriodEnd?: string;
-  eventCreatedAt?: string;
-}): SubscriptionRecord | null {
+export function processBillingWebhookEvent(
+  event: {
+    type: "subscription.updated" | "subscription.canceled" | "invoice.payment_failed";
+    orgId: string;
+    status?: SubscriptionStatus;
+    planTier?: PlanTier;
+    providerCustomerId?: string;
+    providerSubscriptionId?: string;
+    eventCreatedAt?: string;
+    billingCycle?: "monthly" | "annual";
+    currentPeriodStart?: string;
+    currentPeriodEnd?: string;
+    checkoutSessionId?: string;
+  },
+  hooks?: BillingTransitionHooks,
+): SubscriptionRecord | null {
   const existing = tenantStore.getSubscription(event.orgId);
   if (!existing) return null;
+  const transition: BillingTransitionRollback = {
+    orgId: event.orgId,
+    previousSubscription: structuredClone(existing),
+    previousOrgPlan: tenantStore.getOrganization(event.orgId)?.planTier ?? null,
+    auditEntryId: null,
+  };
+  hooks?.onTransition?.(transition);
 
-  const suppliedEventMs = event.eventCreatedAt ? Date.parse(event.eventCreatedAt) : Number.NaN;
+  const suppliedEventMs = event.eventCreatedAt
+    ? Date.parse(event.eventCreatedAt)
+    : Number.NaN;
   const eventAtMs = Number.isFinite(suppliedEventMs) ? suppliedEventMs : Date.now();
   const eventAt = new Date(eventAtMs).toISOString();
   const previousAtMs = existing.lastProviderEventAt
     ? Date.parse(existing.lastProviderEventAt)
     : Number.NaN;
-  if (Number.isFinite(previousAtMs) && eventAtMs < previousAtMs) return existing;
+  if (Number.isFinite(previousAtMs) && eventAtMs < previousAtMs) {
+    return existing;
+  }
   if (
     event.providerSubscriptionId &&
     existing.providerSubscriptionId &&
@@ -999,6 +1074,14 @@ export function processBillingWebhookEvent(event: {
       currentPeriodEnd: event.currentPeriodEnd,
       lastProviderEventAt: eventAt,
     });
+    // QT-99: queue the fenced checkout-intent deletion with this transition so
+    // it commits atomically with the QT-100 webhook inbox row and snapshot.
+    transition.checkoutIntentCompletion = tenantStore.beginBillingCheckoutIntentCompletion(
+      event.orgId,
+      event.checkoutSessionId
+        ? { expectedCheckoutSessionId: event.checkoutSessionId }
+        : { notAfter: eventAt },
+    );
   } else if (event.type === "subscription.canceled") {
     updated = tenantStore.upsertSubscription(event.orgId, {
       planTier: "free",
@@ -1022,19 +1105,16 @@ export function processBillingWebhookEvent(event: {
     });
   }
 
-  tenantStore.appendAuditLog({
+  const auditEntry = tenantStore.appendAuditLog({
     orgId: event.orgId,
     actorUserId: null,
     actorEmail: "billing-webhook@system",
     action: `billing.${event.type}`,
     resourceType: "subscription",
     resourceId: updated?.id ?? existing.id,
-    metadata: {
-      planTier: updated?.planTier,
-      status: updated?.status,
-      providerEventAt: eventAt,
-    },
+    metadata: { planTier: updated?.planTier, status: updated?.status },
   });
+  hooks?.onAudit?.(auditEntry.id);
 
   return updated;
 }

@@ -233,6 +233,7 @@ jobs:
       - run: npm run test
         working-directory: backend
         env:
+          QTRUST_TEST_PG_URL: postgresql://postgres:qtrust_test_password@127.0.0.1:5432/qtrust_test
           QTRUST_TEST_POSTGRES_URL: postgresql://postgres:qtrust_test_password@127.0.0.1:5432/qtrust_test
       - run: npm audit --audit-level=high
         working-directory: backend

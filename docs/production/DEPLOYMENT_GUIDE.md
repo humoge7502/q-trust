@@ -60,16 +60,22 @@ cannot race the new leader.
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
 6. `backend/src/db/migrations/009_indexer_readiness.sql` (indexer readiness/cursor columns)
-7. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
-8. `backend/src/db/migrations/018_indexer_dead_letters.sql` (indexer event claims and poison-event dead letters)
-9. `backend/src/db/migrations/019_indexer_reorg_reconstruction.sql` (reorg `created_block_number` reconstruction)
+7. `backend/src/db/migrations/011_billing_webhook_inbox.sql` (Durable billing webhook inbox committed atomically with subscription updates)
+8. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
+9. `backend/src/db/migrations/018_indexer_dead_letters.sql` (indexer event claims and poison-event dead letters)
+10. `backend/src/db/migrations/019_indexer_reorg_reconstruction.sql` (reorg `created_block_number` reconstruction)
+
+Numbered migrations from `005` onward are applied by the QT-85 migration
+runner; the billing inbox (`011`) and indexer schema migrations (`009`, `017`,
+`018`, `019`) are not mounted into `/docker-entrypoint-initdb.d/`.
 
 The baseline schema and legacy files `001`–`004` remain available to
 `/docker-entrypoint-initdb.d/` for fresh instances. The versioned migration
 runner (below) owns all upgrades: Compose's one-shot `migrate` service applies
 the numbered migrations in version order with the owner/service role before
 the API starts (on existing databases as well as fresh ones). Migration 018
-(along with 009, 017 and 019) is intentionally **not** mounted into initdb:
+and migration 011 (along with 009, 017 and 019) are intentionally **not**
+mounted into initdb:
 initdb runs before the one-shot migrate service, so extra indexer-owned tables
 on a fresh volume would no longer match the frozen legacy baseline
 `schema.sql` + `001`–`004` that the QT-85 runner adopts. Existing databases

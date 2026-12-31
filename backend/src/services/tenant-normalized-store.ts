@@ -81,7 +81,11 @@ export async function syncNormalizedState(
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
   const refreshTokensTable = await tableExists(client, "enterprise_refresh_tokens");
-
+  const subscriptionHasProviderEventAt = await columnExists(
+    client,
+    "subscriptions",
+    "last_provider_event_at",
+  );
   // Base tables (no RLS): upsert current owners first so scoped FKs resolve.
   for (const org of state.orgs ?? []) {
     await client.query(
@@ -274,30 +278,48 @@ export async function syncNormalizedState(
     }
     const sub = state.subscriptionsByOrg?.[orgId];
     if (sub) {
+      const subscriptionColumns =
+        "org_id, plan_id, status, billing_cycle, provider_customer_id, " +
+        "provider_subscription_id, current_period_start, current_period_end" +
+        (subscriptionHasProviderEventAt ? ", last_provider_event_at" : "") +
+        ", updated_at";
+      const subscriptionValues = subscriptionHasProviderEventAt
+        ? "$1,$2,$3,$4,$5,$6,$7,$8,$9,$10"
+        : "$1,$2,$3,$4,$5,$6,$7,$8,$9";
+      const subscriptionParams = [
+        orgId,
+        sub.planTier,
+        sub.status,
+        sub.billingCycle,
+        sub.providerCustomerId,
+        sub.providerSubscriptionId,
+        sub.currentPeriodStart,
+        sub.currentPeriodEnd,
+        ...(subscriptionHasProviderEventAt ? [sub.lastProviderEventAt ?? null] : []),
+        sub.updatedAt,
+      ];
       await client.query(
-        "INSERT INTO subscriptions (org_id, plan_id, status, billing_cycle, provider_customer_id, " +
-          "provider_subscription_id, current_period_start, current_period_end, updated_at) " +
-          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (org_id) DO UPDATE SET " +
+        `INSERT INTO subscriptions (${subscriptionColumns}) ` +
+          `VALUES (${subscriptionValues}) ON CONFLICT (org_id) DO UPDATE SET ` +
           "plan_id = EXCLUDED.plan_id, status = EXCLUDED.status, billing_cycle = EXCLUDED.billing_cycle, " +
           "provider_customer_id = EXCLUDED.provider_customer_id, " +
           "provider_subscription_id = EXCLUDED.provider_subscription_id, " +
           "current_period_start = EXCLUDED.current_period_start, " +
-          "current_period_end = EXCLUDED.current_period_end, updated_at = EXCLUDED.updated_at",
-        [
-          orgId,
-          sub.planTier,
-          sub.status,
-          sub.billingCycle,
-          sub.providerCustomerId,
-          sub.providerSubscriptionId,
-          sub.currentPeriodStart,
-          sub.currentPeriodEnd,
-          sub.updatedAt,
-        ],
+          "current_period_end = EXCLUDED.current_period_end, " +
+          (subscriptionHasProviderEventAt
+            ? "last_provider_event_at = EXCLUDED.last_provider_event_at, "
+            : "") +
+          "updated_at = EXCLUDED.updated_at",
+        subscriptionParams,
       );
     } else {
       await client.query("DELETE FROM subscriptions WHERE org_id = $1", [orgId]);
     }
+
+    // billing_checkout_intents is intentionally not mirrored from generic
+    // snapshots: claim/provider-session/complete perform fenced direct writes.
+    // A stale replica flushing unrelated state must not overwrite or delete
+    // the canonical checkout row.
 
     if (refreshTokensTable) {
       const tokens = (state.refreshTokens ?? []).filter((t) => t.orgId === orgId);
@@ -404,8 +426,17 @@ export async function hydrateNormalizedState(
   const usageRecords: TenantStoreSnapshot["usageRecords"] = [];
   const auditLogsByOrg: TenantStoreSnapshot["auditLogsByOrg"] = {};
   const subscriptionsByOrg: TenantStoreSnapshot["subscriptionsByOrg"] = {};
+  const billingCheckoutIntentsByOrg: NonNullable<
+    TenantStoreSnapshot["billingCheckoutIntentsByOrg"]
+  > = {};
   const refreshTokens: NonNullable<TenantStoreSnapshot["refreshTokens"]> = [];
   const refreshTokensTable = await tableExists(pool, "enterprise_refresh_tokens");
+  const subscriptionsHaveProviderEventAt = await columnExists(
+    pool,
+    "subscriptions",
+    "last_provider_event_at",
+  );
+  const checkoutIntentsTable = await tableExists(pool, "billing_checkout_intents");
 
   for (const org of orgs) {
     const client = await pool.connect();
@@ -493,10 +524,12 @@ export async function hydrateNormalizedState(
         entryHash: String(r.entry_hash),
         createdAt: new Date(String(r.created_at)).toISOString(),
       }));
-      const s = await client.query(
+      const subscriptionSelect =
         "SELECT org_id, plan_id, status, billing_cycle, provider_customer_id, provider_subscription_id, " +
-          "current_period_start, current_period_end, updated_at FROM subscriptions",
-      );
+        "current_period_start, current_period_end, updated_at" +
+        (subscriptionsHaveProviderEventAt ? ", last_provider_event_at" : "") +
+        " FROM subscriptions";
+      const s = await client.query(subscriptionSelect);
       for (const r of s.rows) {
         subscriptionsByOrg[org.id] = {
           id: String(r.org_id),
@@ -511,7 +544,32 @@ export async function hydrateNormalizedState(
           currentPeriodStart: new Date(String(r.current_period_start)).toISOString(),
           currentPeriodEnd: new Date(String(r.current_period_end)).toISOString(),
           updatedAt: new Date(String(r.updated_at)).toISOString(),
+          ...(subscriptionsHaveProviderEventAt && r.last_provider_event_at
+            ? { lastProviderEventAt: new Date(String(r.last_provider_event_at)).toISOString() }
+            : {}),
         };
+      }
+      if (checkoutIntentsTable) {
+        const ci = await client.query(
+          "SELECT org_id, checkout_session_id, target_plan, billing_cycle, amount_usd, provider, " +
+            "provider_session_id, checkout_url, created_at, updated_at " +
+            "FROM billing_checkout_intents WHERE org_id = $1",
+          [org.id],
+        );
+        for (const r of ci.rows) {
+          billingCheckoutIntentsByOrg[org.id] = {
+            checkoutSessionId: String(r.checkout_session_id),
+            orgId: String(r.org_id),
+            targetPlan: String(r.target_plan) as "free" | "pro" | "enterprise",
+            billingCycle: String(r.billing_cycle) as "monthly" | "annual",
+            amountUsd: Number(r.amount_usd),
+            provider: r.provider === "stripe" ? "stripe" : null,
+            providerSessionId: r.provider_session_id ? String(r.provider_session_id) : null,
+            checkoutUrl: r.checkout_url ? String(r.checkout_url) : null,
+            createdAt: new Date(String(r.created_at)).toISOString(),
+            updatedAt: new Date(String(r.updated_at)).toISOString(),
+          };
+        }
       }
       const u = await client.query(
         "SELECT id, org_id, metric, quantity, period_ym, created_at FROM usage_records ORDER BY created_at",
@@ -568,6 +626,7 @@ export async function hydrateNormalizedState(
     assets,
     auditLogsByOrg,
     subscriptionsByOrg,
+    billingCheckoutIntentsByOrg,
     usageRecords,
     refreshTokens,
     securityEvents: [],
