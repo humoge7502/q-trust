@@ -1,4 +1,6 @@
-FROM python:3.15-slim
+FROM python:3.13-slim
+# Pinned to 3.13: onnxruntime==1.20.1 and numpy==2.2.1 publish wheels only
+# up to cp313, so 3.14/3.15 would force a source build and break the image.
 
 WORKDIR /app
 
