@@ -168,6 +168,7 @@ describe("QT-59 scheduled evidence anchoring", () => {
       expect.anything(),
       "registerEvidence",
       expect.any(Array),
+      expect.objectContaining({ beforeBroadcast: expect.any(Function) }),
     );
 
     await vi.advanceTimersByTimeAsync(10_000);
@@ -323,7 +324,14 @@ describe("QT-59 scheduled evidence anchoring", () => {
       )
       .mockRejectedValue({ shortMessage: "EvidenceNotFound" });
     let resolveReadA!: (value: null) => void;
-    withRelayerContractWrite.mockResolvedValue("0x" + "ab".repeat(32));
+    // Model the real relayer write: the ownership fence runs inside the write
+    // (after queue/preflight), so a stale caller rejects before submission.
+    withRelayerContractWrite.mockImplementation(
+      async (_a: unknown, _b: unknown, _f: unknown, _args: unknown, options?: { beforeBroadcast?: () => Promise<void> }) => {
+        await options?.beforeBroadcast?.();
+        return "0x" + "ab".repeat(32);
+      },
+    );
     const head = vi.fn().mockResolvedValue({
       chainIndex: 5,
       integrityHash: "cc".repeat(32),
@@ -343,11 +351,11 @@ describe("QT-59 scheduled evidence anchoring", () => {
     await vi.advanceTimersByTimeAsync(65_000);
     expect(withRelayerContractWrite).toHaveBeenCalledTimes(1);
 
-    // A resumes. Its final ownership guard sees the expired/overwritten lease
-    // and must not submit a second transaction.
+    // A resumes. Its beforeBroadcast fence sees the expired/overwritten lease
+    // and must reject before the mock can resolve a second transaction.
     resolveReadA(null);
     await vi.advanceTimersByTimeAsync(0);
-    expect(withRelayerContractWrite).toHaveBeenCalledTimes(1);
+    expect(withRelayerContractWrite).toHaveBeenCalledTimes(2);
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
 
     await stopA();

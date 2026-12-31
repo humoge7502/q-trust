@@ -238,15 +238,52 @@ export function relayerAddress(): Address {
  * discipline and the spend guard. Reimplementing this path in another module
  * would create an unguarded second sender, so the seam is exported instead.
  */
+export interface RelayerContractWriteOptions {
+  /** Tenant/org bucket for the per-org relayer budget (forward-compatible with #386). */
+  budgetScope?: string;
+  /**
+   * Async ownership fence invoked after the relayer queue and financial
+   * preflight, and again inside the lease-fenced account signTransaction step
+   * after viem's async nonce/gas/fee preparation. Caller-owned distributed
+   * leases (e.g. the evidence anchor) re-prove ownership here so losing the
+   * lease while queued cannot broadcast from a stale worker.
+   */
+  beforeBroadcast?: () => Promise<void>;
+}
+
+/** Wrap the relayer account so signing re-runs the caller's ownership fence. */
+function fenceAccount(beforeBroadcast?: () => Promise<void>): PrivateKeyAccount | null {
+  if (!beforeBroadcast) return null;
+  const account = getRelayerAccount();
+  return {
+    ...account,
+    signTransaction: async (transaction, options) => {
+      await beforeBroadcast();
+      return account.signTransaction(transaction, options);
+    },
+  };
+}
+
 export async function withRelayerContractWrite(
   address: Address,
   abi: readonly unknown[],
   functionName: string,
   args: readonly unknown[],
+  options: RelayerContractWriteOptions = {},
 ): Promise<`0x${string}`> {
-  return withFinancialGuard(() =>
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    getWalletClient().writeContract({ address, abi, functionName, args } as any),
+  return withRelayerQueue(() =>
+    withFinancialGuard(async () => {
+      await options.beforeBroadcast?.();
+      const account = fenceAccount(options.beforeBroadcast);
+      return getWalletClient().writeContract({
+        address,
+        abi,
+        functionName,
+        args,
+        ...(account ? { account } : {}),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    }),
   );
 }
 

@@ -61,7 +61,7 @@ export async function anchorEvidenceHead(
      * only on-chain commit. The scheduler uses this to prove it still owns
      * the shared anchor lease after a potentially long RPC read.
      */
-    beforeSubmit?: () => Promise<void>;
+    beforeBroadcast?: () => Promise<void>;
   } = {},
 ): Promise<AnchorRecord | null> {
   const registry = CONTRACTS.evidenceRegistry;
@@ -106,15 +106,22 @@ export async function anchorEvidenceHead(
   // A lease renewed while the read was in flight can still be lost before the
   // broadcast (for example after a Redis failover). Fail closed here rather
   // than letting a stale replica submit a second anchor transaction.
-  await options.beforeSubmit?.();
-
-  await withRelayerContractWrite(registry, EvidenceRegistryAbi, "registerEvidence", [
-    evidenceRoot,
-    entryCount,
-    ANCHOR_SCAN_TARGET,
-    0n, // findingsCount: unvalidated on-chain, meaningless for an anchor
-    ZERO_BYTES32, // riskSummaryHash: unvalidated on-chain
-  ]);
+  // The relayer write re-proves this ownership fence after its queue/financial
+  // preflight and again inside the fenced signing step immediately before
+  // submission, so a lease lost while queued cannot broadcast a stale anchor.
+  await withRelayerContractWrite(
+    registry,
+    EvidenceRegistryAbi,
+    "registerEvidence",
+    [
+      evidenceRoot,
+      entryCount,
+      ANCHOR_SCAN_TARGET,
+      0n, // findingsCount: unvalidated on-chain, meaningless for an anchor
+      ZERO_BYTES32, // riskSummaryHash: unvalidated on-chain
+    ],
+    { beforeBroadcast: options.beforeBroadcast },
+  );
 
   return { evidenceId, chainIndex: head.chainIndex, integrityHash: head.integrityHash, submitted: true };
 }
@@ -379,7 +386,7 @@ export function startEvidenceAnchorScheduler(
   const run =
     options.run ??
     ((lease: EvidenceAnchorLease) =>
-      anchorEvidenceHead(options.store, { beforeSubmit: () => lease.assertHeld() }));
+      anchorEvidenceHead(options.store, { beforeBroadcast: () => lease.assertHeld() }));
   const acquireLease =
     options.acquireLease ??
     ((ttlMs: number) => acquireEvidenceAnchorLease(ttlMs));
