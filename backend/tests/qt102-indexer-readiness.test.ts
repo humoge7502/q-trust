@@ -25,6 +25,7 @@ vi.mock("../src/config.js", async (importOriginal) => {
     ...actual,
     publicClient: {
       readContract: hoisted.readContract,
+      getBlockNumber: hoisted.getBlockNumber,
     },
     CONTRACTS: {
       ...(actual.CONTRACTS as Record<string, unknown>),
@@ -409,6 +410,18 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
       reason: "head_unavailable",
     });
 
+    // Without a head there is no block to pin RPC reads to: the fallback must
+    // fail closed rather than return an unpinned answer.
+    {
+      const { getAssetsByOrg } = await import("../src/services/verify.js");
+      await expect(getAssetsByOrg(ORG, 0, 50)).rejects.toMatchObject({
+        statusCode: 503,
+        code: "chain_read_unavailable",
+      });
+    }
+
+    // Once a head is available the fallback is pinned to it and succeeds.
+    hoisted.getBlockNumber.mockResolvedValue(99n);
     hoisted.readContract.mockImplementation(async (call: ContractCall) => {
       if (call.functionName === "getAssetsByOrg") return [ASSET_A];
       if (call.functionName === "getAsset") return asset(String(call.args?.[0]));
@@ -596,6 +609,54 @@ describe("QT-102 indexer readiness and RPC read completeness", () => {
       const res = await app.inject({ method: "GET", url });
       expect(res.statusCode).toBe(503);
       expect(res.json()).toMatchObject({ code: "chain_read_unavailable" });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("serializes explicit pinned freshness metadata on org read routes", async () => {
+    noCursor();
+    hoisted.readContract.mockImplementation(async (call: ContractCall) => {
+      if (call.functionName === "getAssetsByOrg") return [ASSET_A];
+      if (call.functionName === "getAsset") return asset(String(call.args?.[0]));
+      if (call.functionName === "getMigrationsByOrg") return [MIGRATION_A];
+      if (call.functionName === "getMigration") return migration(String(call.args?.[0]), true);
+      if (call.functionName === "getLatestAudit") return [true, 1, 1_700_000_000n];
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const Fastify = (await import("fastify")).default;
+    const { registerReadRoutes } = await import("../src/routes/read.js");
+    const app = Fastify({ logger: false });
+    await app.register(registerReadRoutes);
+    try {
+      const assetsRes = await app.inject({ method: "GET", url: `/v1/orgs/${ORG}/assets` });
+      expect(assetsRes.statusCode).toBe(200);
+      const assetsBody = assetsRes.json();
+      expect(assetsBody).toMatchObject({
+        org: ORG,
+        source: "rpc",
+        observedHead: "99",
+        snapshotBlock: "99",
+        snapshotVerified: true,
+        indexerReadiness: null,
+      });
+      expect(assetsBody).not.toHaveProperty("partial");
+      expect(assetsBody).not.toHaveProperty("as_of_block");
+
+      const summaryRes = await app.inject({ method: "GET", url: `/v1/orgs/${ORG}/summary` });
+      expect(summaryRes.statusCode).toBe(200);
+      expect(summaryRes.json()).toMatchObject({
+        org: ORG,
+        source: "rpc",
+        observedHead: "99",
+        snapshotBlock: "99",
+        snapshotVerified: true,
+        indexerReadiness: null,
+        asset_count: 1,
+        migration_counts: { total: 1, verified: 1, unverified: 0 },
+        latest_audit: { exists: true },
+      });
     } finally {
       await app.close();
     }

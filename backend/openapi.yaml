@@ -205,9 +205,7 @@ paths:
                   progress:
                     $ref: "#/components/schemas/MigrationProgress"
                   migrations:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/MigrationInfo"
+                    $ref: "#/components/schemas/Page"
                   latest_audit:
                     $ref: "#/components/schemas/LatestAuditInfo"
 
@@ -1823,29 +1821,96 @@ components:
           description: Verification timestamp (unix seconds)
 
     # ── Orgs ───────────────────────────────────────────────────────
-    OrgSummary:
+    ReadFreshness:
       type: object
+      description: >
+        Freshness metadata for read responses. `observedHead` is the chain head
+        observed while assembling the response; `snapshotBlock` is the block
+        every RPC data read was pinned to. `snapshotBlock` is null and
+        `snapshotVerified` is false for indexer-backed responses, which are not
+        chain snapshots. `indexerReadiness` carries the QT-102 readiness
+        observation (observed cursor, current head, lag, stale) for
+        indexer-backed reads. Unavailable, behind, or partial RPC reads fail
+        closed with 503 instead of returning partial data.
+      required: [source, observedHead, snapshotBlock, snapshotVerified, indexerReadiness]
       properties:
-        org:
-          type: string
-        asset_count:
-          type: integer
-        migration_counts:
-          type: object
-          properties:
-            total:
-              type: integer
-            verified:
-              type: integer
-            unverified:
-              type: integer
-        latest_audit:
-          oneOf:
-            - $ref: "#/components/schemas/LatestAuditInfo"
-            - type: "null"
         source:
           type: string
           enum: [indexer, rpc]
+          description: Which read source served this response.
+        observedHead:
+          type: string
+          nullable: true
+          description: Chain head observed while assembling this response (hex/decimal string from JSON-RPC).
+        snapshotBlock:
+          type: string
+          nullable: true
+          description: Block every RPC read in this response was pinned to; null for indexer-backed reads.
+        snapshotVerified:
+          type: boolean
+          description: True only when every data read was pinned to snapshotBlock.
+        indexerReadiness:
+          oneOf:
+            - $ref: "#/components/schemas/IndexerReadiness"
+            - type: "null"
+
+    IndexerReadiness:
+      type: object
+      description: QT-102 readiness observation for an indexer-backed read.
+      required: [complete, fresh, stale, observedCursor, currentHead, lagBlocks, reason]
+      properties:
+        complete:
+          type: boolean
+        fresh:
+          type: boolean
+        stale:
+          type: boolean
+        observedCursor:
+          type: string
+          nullable: true
+          description: Persisted unified cursor (next unscanned block); null when streams disagree or unavailable.
+        currentHead:
+          type: string
+          nullable: true
+          description: Chain head observed for the readiness check; null when unavailable.
+        lagBlocks:
+          type: integer
+          nullable: true
+        reason:
+          type: string
+          enum:
+            - fresh
+            - stale
+            - cursor_ahead_of_head
+            - head_unavailable
+            - incomplete_streams
+            - wrong_chain
+            - scan_incomplete
+            - cursor_mismatch
+            - unavailable
+
+    OrgSummary:
+      allOf:
+        - $ref: "#/components/schemas/ReadFreshness"
+        - type: object
+          properties:
+            org:
+              type: string
+            asset_count:
+              type: integer
+            migration_counts:
+              type: object
+              properties:
+                total:
+                  type: integer
+                verified:
+                  type: integer
+                unverified:
+                  type: integer
+            latest_audit:
+              oneOf:
+                - $ref: "#/components/schemas/LatestAuditInfo"
+                - type: "null"
 
     LatestAuditInfo:
       type: object
@@ -1862,18 +1927,24 @@ components:
           type: integer
 
     MigrationProgress:
-      type: object
-      properties:
-        org_address:
-          type: string
-        total_migrations:
-          type: integer
-        verified_migrations:
-          type: integer
-        unverified_migrations:
-          type: integer
-        fetched_at:
-          type: integer
+      allOf:
+        - $ref: "#/components/schemas/ReadFreshness"
+        - type: object
+          properties:
+            org_address:
+              type: string
+            total_migrations:
+              type: integer
+            verified_migrations:
+              type: integer
+            unverified_migrations:
+              type: integer
+            asset_count:
+              type: integer
+            attestation_count:
+              type: integer
+            fetched_at:
+              type: integer
 
     MigrationInfo:
       type: object
@@ -1898,17 +1969,19 @@ components:
           type: boolean
 
     Page:
-      type: object
-      properties:
-        items:
-          type: array
-          items: {}
-        total:
-          type: integer
-        offset:
-          type: integer
-        limit:
-          type: integer
+      allOf:
+        - $ref: "#/components/schemas/ReadFreshness"
+        - type: object
+          properties:
+            items:
+              type: array
+              items: {}
+            total:
+              type: integer
+            offset:
+              type: integer
+            limit:
+              type: integer
 
     # ── Vendors ────────────────────────────────────────────────────
     VendorAttestationInfo:
