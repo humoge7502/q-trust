@@ -150,7 +150,7 @@ $resolvedPublic = $resolvedPublic.TrimEnd('/')
 
 # --- build the env map -----------------------------------------------------
 $skipKeys = @(
-  'QTRUST_EXTERNAL_PG_URL', 'QTRUST_COMPOSE_PG_URL',
+  'QTRUST_EXTERNAL_PG_URL', 'QTRUST_COMPOSE_PG_URL', 'QTRUST_COMPOSE_APP_PG_URL', 'QTRUST_COMPOSE_ADMIN_PG_URL',
   'QTRUST_GITHUB_REPO_URL', 'QTRUST_REDIS_URL', 'QTRUST_ALERT_WEBHOOK',
   'QTRUST_SCAN_CONTAINER_ROOT', 'QTRUST_SCAN_HOST_ROOT', 'QTRUST_LOCAL_PG_URL'
 )
