@@ -224,14 +224,15 @@ describe("F-12 billing provider adapter", () => {
     expect(tenantStore.getSubscription(organization.id)?.status).toBe("active");
     expect(tenantStore.getSubscription(organization.id)?.providerCustomerId).toBe("cus_test_1");
 
-    // Same event id is a replay → 409.
+    // Same event id is a replay → 2xx so the provider stops retrying.
     const replay = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
       headers: { "content-type": "application/json", "stripe-signature": sig },
       payload: raw,
     });
-    expect(replay.statusCode).toBe(409);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ received: true, duplicate: true });
 
     // Another signed event: subscription deleted downgrades to free/canceled.
     resetBillingWebhookReplayCache();
