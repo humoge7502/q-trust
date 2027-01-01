@@ -31,15 +31,87 @@ async function columnExists(
   column: string,
 ): Promise<boolean> {
   const res = await client.query(
-    "SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2",
+    "SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2",
     [table, column],
   );
   return Boolean(res.rowCount && res.rowCount > 0);
 }
 
 async function tableExists(client: Queryable, table: string): Promise<boolean> {
-  const res = await client.query("SELECT to_regclass($1) AS reg", [`public.${table}`]);
+  const res = await client.query("SELECT to_regclass($1) AS reg", [table]);
   return Boolean(res.rows[0] && res.rows[0].reg);
+}
+
+/**
+ * QT-98: normalized persistence relies on PostgreSQL RLS as a defense-in-depth
+ * boundary alongside explicit org predicates. Superusers and roles with
+ * BYPASSRLS silently disable that boundary, so normalized sync/hydration must
+ * fail closed rather than read or mirror tenant rows under such a role.
+ */
+const REQUIRED_RLS_TABLES = [
+  "projects",
+  "crypto_assets",
+  "tenant_api_keys",
+  "enterprise_audit_logs",
+  "usage_records",
+  "subscriptions",
+];
+const OPTIONAL_RLS_TABLES = ["enterprise_refresh_tokens"];
+
+async function normalizedSchemaPresent(client: Queryable): Promise<boolean> {
+  const requiredTables = ["organizations", ...REQUIRED_RLS_TABLES];
+  const present = new Set<string>();
+  for (const table of [...requiredTables, ...OPTIONAL_RLS_TABLES]) {
+    if (await tableExists(client, table)) present.add(table);
+  }
+  if (present.size === 0) return false;
+  const missing = requiredTables.filter((table) => !present.has(table));
+  if (missing.length > 0) {
+    throw new Error(
+      `Normalized tenant schema is partially provisioned; missing required tables: ${missing.join(", ")}`,
+    );
+  }
+  return true;
+}
+
+async function assertRestrictedDatabaseRole(client: Queryable): Promise<void> {
+  const roleRes = await client.query(
+    "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+  );
+  const role = roleRes.rows[0];
+  if (!role || role.rolsuper !== false || role.rolbypassrls !== false) {
+    throw new Error(
+      "Normalized tenant persistence requires a non-superuser database role without BYPASSRLS",
+    );
+  }
+
+  const tableRes = await client.query(
+    "SELECT c.relname, pg_get_userbyid(c.relowner) = current_user AS owned, " +
+      "c.relrowsecurity, c.relforcerowsecurity " +
+      "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
+      "WHERE n.nspname = current_schema() AND c.relname = ANY($1::text[])",
+    [[...REQUIRED_RLS_TABLES, ...OPTIONAL_RLS_TABLES]],
+  );
+  const byName = new Map<string, Record<string, unknown>>();
+  for (const row of tableRes.rows) byName.set(String(row.relname), row);
+  const missing = REQUIRED_RLS_TABLES.filter((name) => !byName.has(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `Normalized tenant persistence requires a complete FORCE RLS schema; missing: ${missing.join(", ")}`,
+    );
+  }
+  for (const [name, row] of byName) {
+    if (
+      row.owned !== false ||
+      row.relrowsecurity !== true ||
+      row.relforcerowsecurity !== true
+    ) {
+      throw new Error(
+        `Normalized tenant persistence refuses table ${name}: the runtime role must not own it ` +
+          "and RLS/FORCE RLS must be enabled",
+      );
+    }
+  }
 }
 
 async function setOrgGuc(client: Queryable, orgId: string): Promise<void> {
@@ -65,18 +137,8 @@ export async function syncNormalizedState(
   client: TenantPersistenceClient,
   state: TenantStoreSnapshot,
 ): Promise<boolean> {
-  let schemaReady = false;
-  try {
-    schemaReady =
-      (await tableExists(client, "organizations")) && (await tableExists(client, "projects"));
-  } catch {
-    // Pool/client without the normalized schema (or restricted visibility):
-    // keep the version-checked snapshot as the durable record.
-    return false;
-  }
-  if (!schemaReady) {
-    return false;
-  }
+  if (!(await normalizedSchemaPresent(client))) return false;
+  await assertRestrictedDatabaseRole(client);
   const usersHaveVerification =
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
@@ -369,8 +431,8 @@ export async function syncNormalizedState(
 export async function hydrateNormalizedState(
   pool: TenantPersistencePool,
 ): Promise<TenantStoreSnapshot | null> {
-  const probe = await pool.query("SELECT to_regclass($1) AS reg", ["public.organizations"]);
-  if (!probe.rows[0]?.reg) return null;
+  if (!(await normalizedSchemaPresent(pool))) return null;
+  await assertRestrictedDatabaseRole(pool);
   const orgsRes = await pool.query(
     "SELECT id, slug, name, plan_tier, created_at FROM organizations ORDER BY created_at",
   );
@@ -408,17 +470,7 @@ export async function hydrateNormalizedState(
     };
   });
 
-  const membershipsRes = await pool.query(
-    "SELECT id, org_id, user_id, role, created_at FROM memberships",
-  );
-  const memberships = membershipsRes.rows.map((r) => ({
-    id: String(r.id),
-    orgId: String(r.org_id),
-    userId: String(r.user_id),
-    role: String(r.role) as "owner" | "admin" | "security_engineer" | "auditor",
-    createdAt: new Date(String(r.created_at)).toISOString(),
-  }));
-
+  const memberships: TenantStoreSnapshot["memberships"] = [];
   const projects: TenantStoreSnapshot["projects"] = [];
   const assets: TenantStoreSnapshot["assets"] = [];
   const apiKeys: TenantStoreSnapshot["apiKeys"] = [];
@@ -434,9 +486,23 @@ export async function hydrateNormalizedState(
     try {
       await client.query("BEGIN");
       await setOrgGuc(client, org.id);
+      const m = await client.query(
+        "SELECT id, org_id, user_id, role, created_at FROM memberships WHERE org_id = $1 ORDER BY created_at",
+        [org.id],
+      );
+      for (const r of m.rows) {
+        memberships.push({
+          id: String(r.id),
+          orgId: String(r.org_id),
+          userId: String(r.user_id),
+          role: String(r.role) as "owner" | "admin" | "security_engineer" | "auditor",
+          createdAt: new Date(String(r.created_at)).toISOString(),
+        });
+      }
       const p = await client.query(
         "SELECT id, org_id, name, description, repo_url, environment, crqc_horizon_years, created_by, created_at, updated_at " +
-          "FROM projects ORDER BY created_at",
+          "FROM projects WHERE org_id = $1 ORDER BY created_at",
+        [org.id],
       );
       for (const r of p.rows) {
         projects.push({
@@ -454,7 +520,9 @@ export async function hydrateNormalizedState(
       }
       const a = await client.query(
         "SELECT id, org_id, project_id, name, algorithm, key_size, criticality, location, internet_facing, " +
-          "data_shelf_life_years, migration_status, notes, created_at, updated_at FROM crypto_assets ORDER BY created_at",
+          "data_shelf_life_years, migration_status, notes, created_at, updated_at FROM crypto_assets " +
+          "WHERE org_id = $1 ORDER BY created_at",
+        [org.id],
       );
       for (const r of a.rows) {
         assets.push({
@@ -480,7 +548,9 @@ export async function hydrateNormalizedState(
         });
       }
       const k = await client.query(
-        "SELECT id, org_id, name, key_prefix, key_hash, scopes, created_by, revoked_at, created_at FROM tenant_api_keys",
+        "SELECT id, org_id, name, key_prefix, key_hash, scopes, created_by, revoked_at, created_at " +
+          "FROM tenant_api_keys WHERE org_id = $1 ORDER BY created_at",
+        [org.id],
       );
       for (const r of k.rows) {
         apiKeys.push({
@@ -497,7 +567,8 @@ export async function hydrateNormalizedState(
       }
       const l = await client.query(
         "SELECT id, org_id, actor_id, actor_email, action, resource_type, resource_id, metadata, previous_hash, entry_hash, created_at " +
-          "FROM enterprise_audit_logs ORDER BY created_at",
+          "FROM enterprise_audit_logs WHERE org_id = $1 ORDER BY created_at",
+        [org.id],
       );
       auditLogsByOrg[org.id] = l.rows.map((r) => ({
         id: String(r.id),
@@ -517,7 +588,8 @@ export async function hydrateNormalizedState(
       }));
       const s = await client.query(
         "SELECT org_id, plan_id, status, billing_cycle, provider_customer_id, provider_subscription_id, " +
-          "current_period_start, current_period_end, updated_at FROM subscriptions",
+          "current_period_start, current_period_end, updated_at FROM subscriptions WHERE org_id = $1",
+        [org.id],
       );
       for (const r of s.rows) {
         subscriptionsByOrg[org.id] = {
@@ -537,8 +609,9 @@ export async function hydrateNormalizedState(
       }
       const u = await client.query(
         usageHasOperationId
-          ? "SELECT id, org_id, metric, quantity, period_ym, operation_id, created_at FROM usage_records ORDER BY created_at"
-          : "SELECT id, org_id, metric, quantity, period_ym, created_at FROM usage_records ORDER BY created_at",
+          ? "SELECT id, org_id, metric, quantity, period_ym, operation_id, created_at FROM usage_records WHERE org_id = $1 ORDER BY created_at"
+          : "SELECT id, org_id, metric, quantity, period_ym, created_at FROM usage_records WHERE org_id = $1 ORDER BY created_at",
+        [org.id],
       );
       for (const r of u.rows) {
         usageRecords.push({
@@ -558,7 +631,8 @@ export async function hydrateNormalizedState(
       if (refreshTokensTable) {
         const t = await client.query(
           "SELECT id, org_id, user_id, token_hash, family_id, expires_at, revoked_at, replaced_by, created_at " +
-            "FROM enterprise_refresh_tokens",
+            "FROM enterprise_refresh_tokens WHERE org_id = $1 ORDER BY created_at",
+          [org.id],
         );
         for (const r of t.rows) {
           refreshTokens.push({

@@ -203,12 +203,12 @@ export async function buildServer(): Promise<FastifyInstance> {
   // F-06 durability: hydrate the in-memory TenantStore from the PostgreSQL
   // snapshot when a database is configured, and flush state changes before a
   // response is sent so a restart does not lose tenant data.
-  try {
-    if (await tenantStore.hydrateFromPostgres()) {
-      server.log.info("TenantStore hydrated from PostgreSQL snapshot");
-    }
-  } catch (err) {
-    server.log.warn({ err }, "TenantStore hydration failed; continuing in-memory");
+  // QT-98: fail startup when persistence hydration rejects (for example a
+  // privileged DB role or a failed normalized RLS check). Continuing in-memory
+  // would acknowledge tenant writes that are not durable and could fall back to
+  // the global cross-tenant snapshot.
+  if (await tenantStore.hydrateFromPostgres()) {
+    server.log.info("TenantStore hydrated from PostgreSQL snapshot");
   }
   // False positive: @fastify/rate-limit is registered globally below for every
   // route (120 req/min default); this hook persists internal tenant state and
