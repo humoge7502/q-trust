@@ -41,8 +41,9 @@ Unrun checks are marked BLOCKED / NOT RUN.
   confidentiality HNDL; DORA row heuristic and never `compliant`; compliance
   counts sum to total assets.
 - **`backend/tests/cto-hardening.test.ts`** — webhook HMAC over exact raw body
-  (non-canonical whitespace), replay → 409, stale timestamp rejected, audit
-  events label JWT calls `enterprise-jwt` with org/subject/role.
+  (non-canonical whitespace), replay acknowledged 200 with no duplicate audit
+  entry, stale timestamp rejected, audit events label JWT calls
+  `enterprise-jwt` with org/subject/role.
 - **`backend/tests/cto-auth.test.ts`** — unified registration creates full
   onboarding; logout revokes token; tampered JWT payload rejected.
 - **`backend/tests/cto-kms.test.ts`** — rotated hybrid key survives restart
@@ -92,8 +93,20 @@ Unrun checks are marked BLOCKED / NOT RUN.
   verification/tamper/staleness; checkout stays non-purchasable without
   provider+approval; mocked Stripe Checkout Session form fields (29900 cents
   monthly / 299000 annual); provider failure → 502 with no activation; signed
-  webhook activates plan and replay → 409; deletion → canceled/free; customer-id
-  fallback for invoice failures; internal HMAC path unchanged.
+  webhook activates plan and replay is acknowledged 200 idempotently; deletion →
+  canceled/free; customer-id fallback for invoice failures; internal HMAC path
+  unchanged.
+- **`backend/tests/qt100-billing-*`** (QT-100) — durable event inbox rolled back
+  with subscription state before commit, retried once after a 503, duplicate
+  inbox rows do not reapply transitions, lost COMMIT acknowledgement is
+  recognized from PostgreSQL, and normalized RLS subscription rows stay in the
+  same transaction. Pending work is bounded by entry count and a TTL, expired
+  transitions are rolled back, multiple distinct events commit/rollback
+  atomically, and version-conflict recovery merges unrelated tenant writes
+  while preserving pending events and the processed cache. Missing durable
+  configuration or schema fails closed in production. Real PostgreSQL
+  multi-event, multi-replica failure/recovery and missing-schema cases are
+  gated by `QTRUST_TEST_PG_URL`.
 - **`backend/tests/tenant-normalized-store.test.ts`** (F-06) — normalized
   mirror no-ops without schema; writes run after per-org RLS `set_config` GUC
   with stale-row cleanup; hydrate maps all normalized tables back into a
