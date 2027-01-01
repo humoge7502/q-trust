@@ -353,7 +353,8 @@ export async function syncNormalizedState(
     for (const usageRow of usage) {
       await client.query(
         "INSERT INTO usage_records (id, org_id, metric, quantity, period_ym, created_at) " +
-          "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING",
+          "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO UPDATE SET " +
+          "metric = EXCLUDED.metric, quantity = EXCLUDED.quantity, period_ym = EXCLUDED.period_ym",
         [usageRow.id, usageRow.orgId, usageRow.metric, usageRow.quantity, usageRow.periodKey, usageRow.recordedAt],
       );
     }
