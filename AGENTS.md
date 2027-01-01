@@ -35,9 +35,9 @@ Independent Verification → Revocation/Supersession → Updated Trust Passport`
 ## Build & test commands
 
 ```bash
-# Backend (864 passed, 2 skipped expected)
+# Backend (CI at main@387c63f7 with QTRUST_TEST_POSTGRES_URL: 105 files passed, 3 skipped; 978 passed, 13 skipped)
 npm --prefix backend test
-# Frontend (348 passed expected)
+# Frontend (380 passed at main@391dbc7d; frontend tree unchanged at 387c63f7)
 npm --prefix frontend test
 # ML inference contract tests (no model download)
 python -m pytest services/ml-inference/tests -q
@@ -51,6 +51,10 @@ docker compose -f docker-compose.demo.yml up -d --build
 ```
 
 Counts drift legitimately when tests are added — update this file when they do.
+The backend count above was measured from the green CI Backend Build & Test job
+on main `387c63f7` with `QTRUST_TEST_POSTGRES_URL`; the frontend count was
+measured at `391dbc7d` and the frontend tree is unchanged at `387c63f7`. Rerun
+when later merged changes add or remove tests.
 
 ## Invariants you must not break
 
