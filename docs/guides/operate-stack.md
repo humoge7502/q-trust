@@ -40,6 +40,6 @@ docker compose logs -f api
 
 ## Rate limits
 
-Global `120/min/IP` (`QTRUST_RATE_LIMIT_MAX`, `0` disables — for edge-proxy fronted prod). Per-route `30/min` on writes, `5/min` on `/v1/evidence/create`.
+Global `120/min` keyed by IP + route + credential bucket (`QTRUST_RATE_LIMIT_MAX`); verified enterprise bearer JWTs get an org/user bucket, while invalid tokens fall back to the IP/anonymous bucket. Per-route `30/min` on writes, `5/min` on `/v1/evidence/create`. `QTRUST_RATE_LIMIT_MAX=0` is accepted only outside production; production startup refuses it.
 
 *Last verified: 2026-08-27 · against commit f02d106 · verifier: ./scripts/verify_all.sh*
