@@ -683,7 +683,36 @@ export interface components {
             /** @description Verification timestamp (unix seconds) */
             verified_at?: number;
         };
-        OrgSummary: {
+        /** @description Freshness metadata for read responses. `observedHead` is the chain head observed while assembling the response; `snapshotBlock` is the block every RPC data read was pinned to. `snapshotBlock` is null and `snapshotVerified` is false for indexer-backed responses, which are not chain snapshots. `indexerReadiness` carries the QT-102 readiness observation (observed cursor, current head, lag, stale) for indexer-backed reads. Unavailable, behind, or partial RPC reads fail closed with 503 instead of returning partial data.
+         *      */
+        ReadFreshness: {
+            /**
+             * @description Which read source served this response.
+             * @enum {string}
+             */
+            source: "indexer" | "rpc";
+            /** @description Chain head observed while assembling this response (hex/decimal string from JSON-RPC). */
+            observedHead: string | null;
+            /** @description Block every RPC read in this response was pinned to; null for indexer-backed reads. */
+            snapshotBlock: string | null;
+            /** @description True only when every data read was pinned to snapshotBlock. */
+            snapshotVerified: boolean;
+            indexerReadiness: components["schemas"]["IndexerReadiness"] | null;
+        };
+        /** @description QT-102 readiness observation for an indexer-backed read. */
+        IndexerReadiness: {
+            complete: boolean;
+            fresh: boolean;
+            stale: boolean;
+            /** @description Persisted unified cursor (next unscanned block); null when streams disagree or unavailable. */
+            observedCursor: string | null;
+            /** @description Chain head observed for the readiness check; null when unavailable. */
+            currentHead: string | null;
+            lagBlocks: number | null;
+            /** @enum {string} */
+            reason: "fresh" | "stale" | "cursor_ahead_of_head" | "head_unavailable" | "incomplete_streams" | "wrong_chain" | "scan_incomplete" | "cursor_mismatch" | "unavailable";
+        };
+        OrgSummary: components["schemas"]["ReadFreshness"] & {
             org?: string;
             asset_count?: number;
             migration_counts?: {
@@ -692,8 +721,6 @@ export interface components {
                 unverified?: number;
             };
             latest_audit?: components["schemas"]["LatestAuditInfo"] | null;
-            /** @enum {string} */
-            source?: "indexer" | "rpc";
         };
         LatestAuditInfo: {
             org_address?: string;
@@ -702,11 +729,13 @@ export interface components {
             result_code?: number;
             timestamp?: number;
         };
-        MigrationProgress: {
+        MigrationProgress: components["schemas"]["ReadFreshness"] & {
             org_address?: string;
             total_migrations?: number;
             verified_migrations?: number;
             unverified_migrations?: number;
+            asset_count?: number;
+            attestation_count?: number;
             fetched_at?: number;
         };
         MigrationInfo: {
@@ -720,7 +749,7 @@ export interface components {
             timestamp?: number;
             verified?: boolean;
         };
-        Page: {
+        Page: components["schemas"]["ReadFreshness"] & {
             items?: unknown[];
             total?: number;
             offset?: number;
@@ -1244,7 +1273,7 @@ export interface operations {
                     "application/json": {
                         org?: string;
                         progress?: components["schemas"]["MigrationProgress"];
-                        migrations?: components["schemas"]["MigrationInfo"][];
+                        migrations?: components["schemas"]["Page"];
                         latest_audit?: components["schemas"]["LatestAuditInfo"];
                     };
                 };
