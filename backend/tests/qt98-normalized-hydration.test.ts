@@ -69,6 +69,14 @@ class RecordingClient implements TenantPersistenceClient {
     if (/FROM pg_class/.test(sql) && (!custom || custom.rows.length === 0)) {
       return result(rlsTableRows());
     }
+    // QT-72: normalized persistence requires tenant_api_keys.expires_at /
+    // last_used_at; report probed columns present unless a test overrides it.
+    if (
+      sql.includes("information_schema.columns") &&
+      (!custom || custom.rows.length === 0)
+    ) {
+      return result([{ ok: 1 }]);
+    }
     return custom ?? result([]);
   }
   release(): void {
