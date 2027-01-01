@@ -1,5 +1,8 @@
 # Q-Trust — Final Engineering Report
 
+> **Historical snapshot — 2026-12-30 19:16 UTC.** This report is preserved as a dated historical snapshot; its inventory counts, open PR/issue lists, and main SHA are not current. See the live tracker/issues for current state.
+
+
 **Current snapshot:** 2026-12-30 19:16 UTC (live GitHub query; docs-only refresh).
 **Historical snapshots (superseded, not current):** 18:41 UTC recorded 25 open issues / 27 open PRs and 169 merged PRs; 15:33 UTC recorded 25 / 26 and 168 merged PRs; 14:49 UTC recorded 26 / 27 and 41 `CI_VERIFIED`; 13:00 UTC recorded 30 / 32 and 37 `CI_VERIFIED`; 09:45 UTC recorded 30 / 33; 09:05 UTC recorded 30 / 32; 2026-12-29 20:37 UTC recorded 31 / 34 and 36 `CI_VERIFIED`. These are preserved in the dated tracker sync log and execution log.
 **Current inventory:** **25 open issues** (parent `#227` + 24 QT findings) and **26 open PRs** (24 issue PRs + docs PRs `#412`/`#420`); repository totals are **170 merged PRs** and **52 closed issues**. `#421` (pyjwt Dependabot bump) merged as `91c10897` at 2026-12-30 19:04:25 UTC (dependency-only, no issue closure); `#422` (test-only QT-58 lease-failover stabilization) remains merged as `8590bba3`; `#389` remains merged as `387c63f7` (closes `#244`); `#418` remains merged as `21eaec96` (closes `#239`/`#241`/`#266`/`#284`).
