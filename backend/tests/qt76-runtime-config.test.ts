@@ -96,6 +96,8 @@ describe("QT-76 runtime configuration validation", () => {
       "QTRUST_KMS_MASTER_KEY",
       "QTRUST_PG_URL",
       "QTRUST_BILLING_WEBHOOK_SECRET",
+      "QTRUST_TENANT_KEY_PEPPER",
+      "QTRUST_SCAN_TARGET_PEPPER",
       "QTRUST_RPC_URLS",
       "QTRUST_BASE_SEPOLIA_RPC",
       "QTRUST_BASE_MAINNET_RPC",
@@ -123,6 +125,8 @@ describe("QT-76 runtime configuration validation", () => {
       // runtime config gate running after the enterprise config gate.
       process.env.QTRUST_PG_URL = "postgres://test";
       process.env.QTRUST_BILLING_WEBHOOK_SECRET = "webhook-secret-0123456789";
+      process.env.QTRUST_TENANT_KEY_PEPPER = "tenant-pepper-0123456789";
+      process.env.QTRUST_SCAN_TARGET_PEPPER = "scan-pepper-0123456789";
       delete process.env.QTRUST_RPC_URLS;
       delete process.env.QTRUST_BASE_SEPOLIA_RPC;
       delete process.env.QTRUST_BASE_MAINNET_RPC;

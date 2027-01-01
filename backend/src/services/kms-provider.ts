@@ -23,6 +23,11 @@ import {
   type StoredKeyVersion,
   type WrappedKeyMaterial,
 } from "./kms-state-store.js";
+import {
+  DEV_KMS_MASTER_KEY,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 /**
  * Stage 5 — Enterprise Key Management & Hybrid Post-Quantum Signing Service.
@@ -103,18 +108,21 @@ function orgOfKeyId(keyId: string): string | null {
 
 function resolveMasterSeed(env: NodeJS.ProcessEnv): Buffer {
   const envMaster = env.QTRUST_KMS_MASTER_KEY?.trim() ?? "";
-  const isProd = env.NODE_ENV === "production";
   if (/^[0-9a-fA-F]{64}$/.test(envMaster)) {
+    if (!isExplicitLocalDevelopment(env) && envMaster.toLowerCase() === DEV_KMS_MASTER_KEY) {
+      throw new Error("QTRUST_KMS_MASTER_KEY must not use the known development seed");
+    }
     return Buffer.from(envMaster, "hex");
   }
-  if (isProd) {
-    // Fail closed: an ephemeral production key would silently lose every
-    // encrypted envelope and signing identity on restart.
+  if (!isExplicitLocalDevelopment(env)) {
+    // Fail closed: an ephemeral key would silently lose every encrypted
+    // envelope and signing identity on restart, and a non-production
+    // NODE_ENV is not enough to opt into a throwaway dev master key.
     throw new Error(
-      "QTRUST_KMS_MASTER_KEY (64 hex chars) must be configured in production",
+      `QTRUST_KMS_MASTER_KEY (64 hex chars) must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
     );
   }
-  return createHash("sha256").update("qtrust-enterprise-kms-dev-v1").digest();
+  return Buffer.from(DEV_KMS_MASTER_KEY, "hex");
 }
 
 function resolveStatePath(env: NodeJS.ProcessEnv): string {
