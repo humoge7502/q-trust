@@ -13,6 +13,9 @@ process.env.QTRUST_API_KEYS = "scan-history-test-key";
 const { createScanHistoryStore, scanHistoryStore } = await import(
   "../src/services/scan-history-store.js"
 );
+const { applyScanHistoryMigration } = await import(
+  "./helpers/scan-history-migration.js"
+);
 const { registerScannerRoutes } = await import("../src/routes/scanner.js");
 
 const PG_TEST_URL = process.env.QTRUST_TEST_PG_URL ?? "";
@@ -92,6 +95,10 @@ describe.skipIf(!PG_TEST_URL)("scan history store (Postgres, cross-instance)", (
   });
 
   it("shares totals and entries across two independent store instances", async () => {
+    const pg = await import("pg");
+    const setupPool = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await applyScanHistoryMigration(setupPool, table);
+    await setupPool.end();
     const a = createScanHistoryStore(PG_TEST_URL, table);
     const b = createScanHistoryStore(PG_TEST_URL, table);
     expect(a.mode).toBe("postgres");
@@ -107,5 +114,37 @@ describe.skipIf(!PG_TEST_URL)("scan history store (Postgres, cross-instance)", (
     expect(list.map((e) => e.targetHash)).toEqual(["pg-1", "pg-2"]);
     expect(list[0].timestamp).toBe("2026-10-03T08:00:00.000Z");
     expect(list[1].count).toBe(4);
+  });
+
+  it("fails closed with migration guidance when the table is missing", async () => {
+    const missingTable = `scan_history_missing_${process.pid}`;
+    const store = createScanHistoryStore(PG_TEST_URL, missingTable);
+    await expect(
+      store.append(entry("missing-1", "source", "2026-10-04T08:00:00.000Z", 1)),
+    ).rejects.toMatchObject({ code: "SCAN_HISTORY_SCHEMA_OUTDATED" });
+  });
+
+  it("fails closed on a legacy table without the operation columns", async () => {
+    const legacyTable = `scan_history_legacy_${process.pid}`;
+    const pg = await import("pg");
+    const pool = new pg.default.Pool({ connectionString: PG_TEST_URL });
+    await pool.query(
+      `CREATE TABLE ${legacyTable} (
+         id BIGSERIAL PRIMARY KEY,
+         target_hash TEXT NOT NULL,
+         scan_type TEXT NOT NULL,
+         findings_count INTEGER NOT NULL,
+         created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+       )`,
+    );
+    try {
+      const store = createScanHistoryStore(PG_TEST_URL, legacyTable);
+      await expect(
+        store.checkOperation({ operationId: "legacy-op" }),
+      ).rejects.toMatchObject({ code: "SCAN_HISTORY_SCHEMA_OUTDATED" });
+    } finally {
+      await pool.query(`DROP TABLE IF EXISTS ${legacyTable}`);
+      await pool.end();
+    }
   });
 });
