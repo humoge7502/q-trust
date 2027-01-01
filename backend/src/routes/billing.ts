@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Type } from "@sinclair/typebox";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import { trackAnalytics } from "../services/analytics.js";
@@ -6,7 +6,6 @@ import { requireEnterpriseAuth, requirePermission } from "../middleware/rbac.js"
 import {
   PLAN_CATALOG,
   billingProviderConfigured,
-  consumeBillingWebhookReplayProtection,
   createBillingCheckout,
   createProviderCheckoutSession,
   generateEnterpriseReport,
@@ -17,9 +16,17 @@ import {
   resolveBillingWebhookSecret,
   verifyBillingWebhookSignature,
   verifyStripeWebhookSignature,
+  type BillingTransitionHooks,
+  type BillingTransitionSnapshot,
   type StripeBillingEvent,
 } from "../services/billing.js";
-import { tenantStore, type PlanTier } from "../services/tenant-store.js";
+import {
+  BillingWebhookDuplicateError,
+  TenantPersistenceConflictError,
+  tenantStore,
+  type BillingWebhookProvider,
+  type PlanTier,
+} from "../services/tenant-store.js";
 
 /**
  * Stage 6 — SaaS Commercialization Routes.
@@ -38,6 +45,241 @@ const PlanTierSchema = Type.Union([
   Type.Literal("pro"),
   Type.Literal("enterprise"),
 ]);
+
+async function billingPersistenceFailure(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  eventKey: string,
+  err: unknown,
+  transition: BillingTransitionSnapshot | null,
+): Promise<void> {
+  const rollback = () => {
+    if (transition) {
+      tenantStore.rollbackBillingTransition({
+        orgId: transition.orgId,
+        previousSubscription: transition.previousSubscription,
+        previousOrgPlan: transition.previousOrgPlan,
+        auditEntryId: transition.auditEntryId,
+      });
+    }
+    tenantStore.discardPendingBillingWebhookEvent(eventKey);
+  };
+
+  let committed = tenantStore.isBillingWebhookProcessedInCache(eventKey);
+  if (!committed) {
+    try {
+      committed = Boolean(
+        await tenantStore.findProcessedBillingWebhookEvent(eventKey, { bypassCache: true }),
+      );
+    } catch (lookupErr) {
+      request.log.error(
+        { err: lookupErr, eventKey },
+        "Billing webhook commit-status lookup failed during recovery",
+      );
+    }
+  }
+
+  if (committed) {
+    if (!tenantStore.persistenceEnabled()) {
+      reply.code(200).send({ received: true, duplicate: true });
+      return;
+    }
+    rollback();
+    try {
+      await tenantStore.recoverFromPersistenceConflict();
+      reply.code(200).send({ received: true, duplicate: true });
+    } catch (recoveryErr) {
+      request.log.error(
+        { err: recoveryErr, eventKey },
+        "Billing webhook committed but local conflict recovery failed",
+      );
+      reply.code(503).send({
+        error: "Billing webhook committed but local state could not be reconciled",
+        code: "billing_webhook_recovery_failed",
+      });
+    }
+    return;
+  }
+
+  const conflict =
+    err instanceof TenantPersistenceConflictError ||
+    err instanceof BillingWebhookDuplicateError;
+  rollback();
+  if (conflict && tenantStore.persistenceEnabled()) {
+    try {
+      await tenantStore.recoverFromPersistenceConflict();
+    } catch (recoveryErr) {
+      request.log.error(
+        { err: recoveryErr, eventKey },
+        "Billing webhook conflict recovery failed",
+      );
+      reply.code(503).send({
+        error: "Billing webhook conflict recovery failed; provider must retry",
+        code: "billing_webhook_recovery_failed",
+      });
+      return;
+    }
+    try {
+      if (
+        await tenantStore.findProcessedBillingWebhookEvent(eventKey, { bypassCache: true })
+      ) {
+        reply.code(200).send({ received: true, duplicate: true });
+        return;
+      }
+    } catch {
+      // fall through: provider retry is safer than acknowledging an unknown state
+    }
+  }
+  request.log.error(
+    { err, eventKey },
+    conflict
+      ? "Billing webhook conflict recovered; provider must retry"
+      : "Billing webhook persistence failed; provider must retry",
+  );
+  reply.code(503).send({
+    error: "Billing webhook could not be persisted",
+    code: "billing_webhook_retry",
+  });
+}
+
+/**
+ * QT-100: a production webhook may not be processed or acknowledged unless the
+ * durable inbox store exists. When persistence is enabled (all environments),
+ * verify the schema; in production a missing durable store is always fatal.
+ */
+async function ensureBillingWebhookDurableStore(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<boolean> {
+  if (!tenantStore.persistenceEnabled()) {
+    if (process.env.NODE_ENV === "production") {
+      reply.code(503).send({
+        error: "Billing webhook durable persistence is not configured",
+        code: "billing_webhook_durability_unavailable",
+      });
+      return false;
+    }
+    return true;
+  }
+  try {
+    await tenantStore.assertBillingWebhookInboxSchema();
+    return true;
+  } catch (err) {
+    request.log.error(
+      { err },
+      "Billing webhook durable inbox schema is unavailable",
+    );
+    reply.code(503).send({
+      error: "Billing webhook durable persistence schema is unavailable",
+      code: "billing_webhook_durability_unavailable",
+    });
+    return false;
+  }
+}
+
+/**
+ * QT-100: reject a webhook before applying any transition unless its durable
+ * inbox status is known. A database lookup failure is a retryable 503.
+ */
+async function billingWebhookAlreadyHandled(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  eventKey: string,
+): Promise<boolean> {
+  const pending = tenantStore.getPendingBillingWebhookEvent(eventKey);
+  if (pending) {
+    try {
+      await tenantStore.flush();
+    } catch (err) {
+      await billingPersistenceFailure(request, reply, eventKey, err, null);
+      return true;
+    }
+    reply.code(200).send({ received: true, duplicate: true });
+    return true;
+  }
+  try {
+    const processed = await tenantStore.findProcessedBillingWebhookEvent(eventKey);
+    if (processed) {
+      if (tenantStore.persistenceEnabled()) {
+        try {
+          await tenantStore.recoverFromPersistenceConflict();
+        } catch (recoveryErr) {
+          request.log.error(
+            { err: recoveryErr, eventKey },
+            "Billing webhook duplicate could not reconcile local state",
+          );
+          reply.code(503).send({
+            error: "Billing webhook duplicate state could not be reconciled",
+            code: "billing_webhook_recovery_failed",
+          });
+          return true;
+        }
+      }
+      reply.code(200).send({ received: true, duplicate: true });
+      return true;
+    }
+  } catch (err) {
+    request.log.error(
+      { err, eventKey },
+      "Billing webhook inbox lookup failed; provider must retry",
+    );
+    reply.code(503).send({
+      error: "Billing webhook could not be persisted",
+      code: "billing_webhook_retry",
+    });
+    return true;
+  }
+  return false;
+}
+
+function queueBillingWebhookEvent(
+  eventKey: string,
+  provider: BillingWebhookProvider,
+  eventType: string,
+  orgId: string | null,
+  transition: BillingTransitionSnapshot | null,
+): void {
+  tenantStore.queueBillingWebhookEvent(
+    {
+      eventKey,
+      provider,
+      eventType: eventType.slice(0, 128),
+      orgId,
+      processedAt: new Date().toISOString(),
+    },
+    transition,
+  );
+}
+
+const billingWebhookChains = new Map<string, Promise<void>>();
+const BILLING_WEBHOOK_SERIALIZATION_KEY = "billing-webhooks";
+
+/**
+ * QT-100: serialize all billing transitions in this process so recovery can
+ * roll back exactly one event without interleaving another. Cross-replica
+ * conflicts are resolved by the unique inbox row, snapshot version check, and
+ * three-way snapshot merge in TenantStore.
+ */
+async function serializeBillingWebhook<T>(
+  eventKey: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const previous = billingWebhookChains.get(eventKey);
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  billingWebhookChains.set(eventKey, current);
+  try {
+    if (previous) await previous;
+    return await task();
+  } finally {
+    release();
+    if (billingWebhookChains.get(eventKey) === current) {
+      billingWebhookChains.delete(eventKey);
+    }
+  }
+}
 
 export async function registerBillingRoutes(server: FastifyInstance): Promise<void> {
   server.get("/v1/billing/plans", async (_request, reply) => {
@@ -217,24 +459,112 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
           typeof event.id === "string" && event.id.length > 0
             ? `stripe:${event.id}`
             : `stripe-sig:${stripeSig}`;
-        if (!(await consumeBillingWebhookReplayProtection(replayKey))) {
-          return reply.code(409).send({
-            error: "Duplicate billing webhook (replay detected)",
-            code: "billing_webhook_replayed",
+        if (!(await ensureBillingWebhookDurableStore(request, reply))) return reply;
+        return await serializeBillingWebhook(BILLING_WEBHOOK_SERIALIZATION_KEY, async () => {
+          const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
+          if (alreadyHandled) return reply;
+          if (!tenantStore.hasPendingBillingWebhookCapacity(replayKey)) {
+            return reply.code(503).send({
+              error: "Billing webhook queue is full; provider must retry",
+              code: "billing_webhook_busy",
+            });
+          }
+          const transitionRef: { current: BillingTransitionSnapshot | null } = { current: null };
+          const hooks: BillingTransitionHooks = {
+            onTransition: (snapshot) => {
+              transitionRef.current = snapshot;
+            },
+            onAudit: (auditEntryId) => {
+              if (transitionRef.current) transitionRef.current.auditEntryId = auditEntryId;
+            },
+          };
+          let result: ReturnType<typeof processStripeBillingEvent>;
+          try {
+            result = processStripeBillingEvent(event, hooks);
+          } catch (err) {
+            if (transitionRef.current) {
+              tenantStore.rollbackBillingTransition(transitionRef.current);
+            }
+            throw err;
+          }
+          if (!result.handled) {
+            try {
+              queueBillingWebhookEvent(
+                replayKey,
+                "stripe",
+                event.type ?? "unknown",
+                result.orgId,
+                transitionRef.current,
+              );
+            } catch (err) {
+              if (transitionRef.current) {
+                tenantStore.rollbackBillingTransition(transitionRef.current);
+              }
+              request.log.error(
+                { err, eventKey: replayKey },
+                "Billing webhook could not be queued",
+              );
+              return reply.code(503).send({
+                error: "Billing webhook queue is full; provider must retry",
+                code: "billing_webhook_busy",
+              });
+            }
+            try {
+              await tenantStore.flush();
+            } catch (err) {
+              await billingPersistenceFailure(
+                request,
+                reply,
+                replayKey,
+                err,
+                transitionRef.current,
+              );
+              return reply;
+            }
+            return reply.code(200).send({ received: true, ignored: true });
+          }
+          if (!result.subscription) {
+            return reply.code(404).send({ error: "Organization subscription not found" });
+          }
+          try {
+            queueBillingWebhookEvent(
+              replayKey,
+              "stripe",
+              event.type ?? "unknown",
+              result.orgId,
+              transitionRef.current,
+            );
+          } catch (err) {
+            if (transitionRef.current) {
+              tenantStore.rollbackBillingTransition(transitionRef.current);
+            }
+            request.log.error(
+              { err, eventKey: replayKey },
+              "Billing webhook could not be queued",
+            );
+            return reply.code(503).send({
+              error: "Billing webhook queue is full; provider must retry",
+              code: "billing_webhook_busy",
+            });
+          }
+          try {
+            await tenantStore.flush();
+          } catch (err) {
+            await billingPersistenceFailure(
+              request,
+              reply,
+              replayKey,
+              err,
+              transitionRef.current,
+            );
+            return reply;
+          }
+          trackAnalytics(request.log, "subscription_activated", {
+            plan_tier: result.subscription.planTier,
+            billing_cycle: result.subscription.billingCycle,
           });
-        }
-        const result = processStripeBillingEvent(event);
-        if (!result.handled) {
-          return reply.code(200).send({ received: true, ignored: true });
-        }
-        if (!result.subscription) {
-          return reply.code(404).send({ error: "Organization subscription not found" });
-        }
-        trackAnalytics(request.log, "subscription_activated", {
-          plan_tier: result.subscription.planTier,
-          billing_cycle: result.subscription.billingCycle,
+          return reply.code(200).send({ received: true, subscription: result.subscription });
         });
-        return reply.code(200).send({ received: true, subscription: result.subscription });
       }
 
       const sig = request.headers["x-qtrust-billing-signature"];
@@ -278,23 +608,79 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         typeof eventId === "string" && eventId.trim() !== ""
           ? `id:${eventId.trim()}`
           : `sig:${signatureKey}`;
-      if (!(await consumeBillingWebhookReplayProtection(replayKey))) {
-        return reply.code(409).send({
-          error: "Duplicate billing webhook (replay detected)",
-          code: "billing_webhook_replayed",
+      if (!(await ensureBillingWebhookDurableStore(request, reply))) return reply;
+      return await serializeBillingWebhook(BILLING_WEBHOOK_SERIALIZATION_KEY, async () => {
+        const alreadyHandled = await billingWebhookAlreadyHandled(request, reply, replayKey);
+        if (alreadyHandled) return reply;
+        if (!tenantStore.hasPendingBillingWebhookCapacity(replayKey)) {
+          return reply.code(503).send({
+            error: "Billing webhook queue is full; provider must retry",
+            code: "billing_webhook_busy",
+          });
+        }
+        const transitionRef: { current: BillingTransitionSnapshot | null } = { current: null };
+        const hooks: BillingTransitionHooks = {
+          onTransition: (snapshot) => {
+            transitionRef.current = snapshot;
+          },
+          onAudit: (auditEntryId) => {
+            if (transitionRef.current) transitionRef.current.auditEntryId = auditEntryId;
+          },
+        };
+        let updated: ReturnType<typeof processBillingWebhookEvent>;
+        try {
+          updated = processBillingWebhookEvent(
+            internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
+            hooks,
+          );
+        } catch (err) {
+          if (transitionRef.current) {
+            tenantStore.rollbackBillingTransition(transitionRef.current);
+          }
+          throw err;
+        }
+        if (!updated) {
+          return reply.code(404).send({ error: "Organization subscription not found" });
+        }
+        try {
+          queueBillingWebhookEvent(
+            replayKey,
+            "internal",
+            internalEvent.type,
+            updated.orgId,
+            transitionRef.current,
+          );
+        } catch (err) {
+          if (transitionRef.current) {
+            tenantStore.rollbackBillingTransition(transitionRef.current);
+          }
+          request.log.error(
+            { err, eventKey: replayKey },
+            "Billing webhook could not be queued",
+          );
+          return reply.code(503).send({
+            error: "Billing webhook queue is full; provider must retry",
+            code: "billing_webhook_busy",
+          });
+        }
+        try {
+          await tenantStore.flush();
+        } catch (err) {
+          await billingPersistenceFailure(
+            request,
+            reply,
+            replayKey,
+            err,
+            transitionRef.current,
+          );
+          return reply;
+        }
+        trackAnalytics(request.log, "subscription_activated", {
+          plan_tier: updated.planTier,
+          billing_cycle: updated.billingCycle,
         });
-      }
-      const updated = processBillingWebhookEvent(
-        internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
-      );
-      if (!updated) {
-        return reply.code(404).send({ error: "Organization subscription not found" });
-      }
-      trackAnalytics(request.log, "subscription_activated", {
-        plan_tier: updated.planTier,
-        billing_cycle: updated.billingCycle,
+        return reply.code(200).send({ received: true, subscription: updated });
       });
-      return reply.code(200).send({ received: true, subscription: updated });
     },
   );
 
