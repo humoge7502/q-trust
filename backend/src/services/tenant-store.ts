@@ -195,30 +195,6 @@ interface PendingBillingWebhookEntry {
   transition: BillingTransitionRollback | null;
 }
 
-export type BillingWebhookProvider = "stripe" | "internal";
-
-export interface BillingWebhookInboxRecord {
-  eventKey: string;
-  provider: BillingWebhookProvider;
-  eventType: string;
-  orgId: string | null;
-  processedAt: string;
-}
-
-/** Exact in-memory transition that must be reverted if its event is not durable. */
-export interface BillingTransitionRollback {
-  orgId: string;
-  previousSubscription: SubscriptionRecord | null;
-  previousOrgPlan: PlanTier | null;
-  auditEntryId: string | null;
-}
-
-interface PendingBillingWebhookEntry {
-  record: BillingWebhookInboxRecord;
-  queuedAtMs: number;
-  transition: BillingTransitionRollback | null;
-}
-
 export interface UsageRecord {
   id: string;
   orgId: string;
