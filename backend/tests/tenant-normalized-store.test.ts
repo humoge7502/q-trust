@@ -28,6 +28,27 @@ class RecordingClient implements TenantPersistenceClient {
   async query(sql: string, params: unknown[] = []): Promise<TenantPersistenceResult> {
     this.calls.push({ sql, params });
     const custom = this.responder?.(sql, params);
+    if (/FROM pg_roles/.test(sql) && (!custom || custom.rows.length === 0)) {
+      return result([{ rolsuper: false, rolbypassrls: false }]);
+    }
+    if (/FROM pg_class/.test(sql) && (!custom || custom.rows.length === 0)) {
+      return result(
+        [
+          "projects",
+          "crypto_assets",
+          "tenant_api_keys",
+          "enterprise_audit_logs",
+          "usage_records",
+          "subscriptions",
+          "enterprise_refresh_tokens",
+        ].map((relname) => ({
+          relname,
+          owned: false,
+          relrowsecurity: true,
+          relforcerowsecurity: true,
+        })),
+      );
+    }
     if (custom) return custom;
     return result([]);
   }
