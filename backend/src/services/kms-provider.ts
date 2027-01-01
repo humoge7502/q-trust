@@ -10,6 +10,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import {
+  DEV_KMS_MASTER_KEY,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 /**
  * Stage 5 — Enterprise Key Management & Hybrid Post-Quantum Signing Service.
@@ -225,18 +230,21 @@ class EnterpriseKmsManager {
 
   private initializeMasterKey(): void {
     const envMaster = process.env.QTRUST_KMS_MASTER_KEY?.trim() ?? "";
-    const isProd = process.env.NODE_ENV === "production";
     let seed: Buffer;
     if (/^[0-9a-fA-F]{64}$/.test(envMaster)) {
+      if (!isExplicitLocalDevelopment() && envMaster.toLowerCase() === DEV_KMS_MASTER_KEY) {
+        throw new Error("QTRUST_KMS_MASTER_KEY must not use the known development seed");
+      }
       seed = Buffer.from(envMaster, "hex");
-    } else if (isProd) {
-      // Fail closed: an ephemeral production key would silently lose every
-      // encrypted envelope and signing identity on restart.
+    } else if (!isExplicitLocalDevelopment()) {
+      // Fail closed: an ephemeral key would silently lose every encrypted
+      // envelope and signing identity on restart, and a non-production
+      // NODE_ENV is not enough to opt into a throwaway dev master key.
       throw new Error(
-        "QTRUST_KMS_MASTER_KEY (64 hex chars) must be configured in production",
+        `QTRUST_KMS_MASTER_KEY (64 hex chars) must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
       );
     } else {
-      seed = createHash("sha256").update("qtrust-enterprise-kms-dev-v1").digest();
+      seed = Buffer.from(DEV_KMS_MASTER_KEY, "hex");
     }
     this.masterSeed = seed;
     this.statePath = this.stateFilePath();

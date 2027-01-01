@@ -93,6 +93,8 @@ describe("QT-76 runtime configuration validation", () => {
       "QTRUST_JWT_SECRET",
       "QTRUST_KMS_MASTER_KEY",
       "QTRUST_BILLING_WEBHOOK_SECRET",
+      "QTRUST_TENANT_KEY_PEPPER",
+      "QTRUST_SCAN_TARGET_PEPPER",
       "QTRUST_RPC_URLS",
       "QTRUST_BASE_SEPOLIA_RPC",
       "QTRUST_BASE_MAINNET_RPC",
@@ -117,6 +119,8 @@ describe("QT-76 runtime configuration validation", () => {
       process.env.QTRUST_JWT_SECRET = "x".repeat(32);
       process.env.QTRUST_KMS_MASTER_KEY = "0".repeat(64);
       process.env.QTRUST_BILLING_WEBHOOK_SECRET = "webhook-secret-0123456789";
+      process.env.QTRUST_TENANT_KEY_PEPPER = "tenant-pepper-0123456789";
+      process.env.QTRUST_SCAN_TARGET_PEPPER = "scan-pepper-0123456789";
       delete process.env.QTRUST_RPC_URLS;
       delete process.env.QTRUST_BASE_SEPOLIA_RPC;
       delete process.env.QTRUST_BASE_MAINNET_RPC;
