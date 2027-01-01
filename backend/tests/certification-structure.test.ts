@@ -20,6 +20,16 @@ import {
 import { canonicalJson, issuerKeyPair } from "../src/services/vc.js";
 import { registerCertifyRoutes } from "../src/routes/certify.js";
 
+
+const FRESH = {
+  source: "indexer" as const,
+  observedHead: null,
+  snapshotBlock: null,
+  snapshotVerified: false,
+  indexerReadiness: null,
+};
+
+
 /**
  * Verifier tamper matrix.
  *
@@ -85,16 +95,16 @@ const WITH_ROOT: RevocationState = {
 
 function makeDeps(): CertificationDeps {
   return {
-    summary: async () => ({
+    summary: async () => ({ ...FRESH,
       org: ORG,
       asset_count: 1,
       migration_counts: { total: 1, verified: 1, unverified: 0 },
       latest_audit: null,
       source: "indexer",
     }),
-    assets: async () => ({ items: [ASSET], total: 1, offset: 0, limit: 200 }),
-    migrations: async () => ({ items: [], total: 1, offset: 0, limit: 200 }),
-    attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
+    assets: async () => ({ ...FRESH, items: [ASSET], total: 1, offset: 0, limit: 200 }),
+    migrations: async () => ({ ...FRESH, items: [], total: 1, offset: 0, limit: 200 }),
+    attestations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
     audit: async () => ({
       org_address: ORG,
       exists: true,

@@ -36,6 +36,16 @@ import type {
   CertificationRefusedError as CertificationRefusedErrorType,
 } from "../src/services/certification.js";
 
+
+const FRESH = {
+  source: "indexer" as const,
+  observedHead: null,
+  snapshotBlock: null,
+  snapshotVerified: false,
+  indexerReadiness: null,
+};
+
+
 const ORG = "0x1111111111111111111111111111111111111111" as Address;
 const NOW = new Date("2026-10-24T12:00:00.000Z");
 const ANCHOR = {
@@ -49,14 +59,14 @@ const ANCHOR = {
 
 function stubDeps(overrides: Partial<CertificationDeps> = {}): CertificationDeps {
   return {
-    summary: async () => ({
+    summary: async () => ({ ...FRESH,
       org: ORG,
       asset_count: 1,
       migration_counts: { total: 1, verified: 1, unverified: 0 },
       latest_audit: null,
       source: "indexer",
     }),
-    assets: async () => ({
+    assets: async () => ({ ...FRESH,
       items: [
         {
           asset_id: `0x${"a".repeat(64)}`,
@@ -72,8 +82,8 @@ function stubDeps(overrides: Partial<CertificationDeps> = {}): CertificationDeps
       offset: 0,
       limit: 200,
     }),
-    migrations: async () => ({ items: [], total: 1, offset: 0, limit: 200 }),
-    attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
+    migrations: async () => ({ ...FRESH, items: [], total: 1, offset: 0, limit: 200 }),
+    attestations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
     audit: async () => ({
       org_address: ORG,
       exists: true,

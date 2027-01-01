@@ -6,6 +6,16 @@ import {
   type CertificationDeps,
 } from "../src/services/certification.js";
 
+
+const FRESH = {
+  source: "indexer" as const,
+  observedHead: null,
+  snapshotBlock: null,
+  snapshotVerified: false,
+  indexerReadiness: null,
+};
+
+
 const blockMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/config.js", async (importOriginal) => {
@@ -58,7 +68,7 @@ const ATTESTATION = {
 
 function makeDeps(): CertificationDeps {
   return {
-    summary: async () => ({
+    summary: async () => ({ ...FRESH,
       org: ORG,
       asset_count: 1,
       migration_counts: { total: 1, verified: 1, unverified: 0 },
@@ -71,9 +81,9 @@ function makeDeps(): CertificationDeps {
       },
       source: "indexer",
     }),
-    assets: async () => ({ items: [ASSET], total: 1, offset: 0, limit: 200 }),
-    migrations: async () => ({ items: [MIGRATION], total: 1, offset: 0, limit: 200 }),
-    attestations: async () => ({ items: [ATTESTATION], total: 1, offset: 0, limit: 200 }),
+    assets: async () => ({ ...FRESH, items: [ASSET], total: 1, offset: 0, limit: 200 }),
+    migrations: async () => ({ ...FRESH, items: [MIGRATION], total: 1, offset: 0, limit: 200 }),
+    attestations: async () => ({ ...FRESH, items: [ATTESTATION], total: 1, offset: 0, limit: 200 }),
     audit: async () => ({
       org_address: ORG,
       exists: true,

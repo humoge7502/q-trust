@@ -12,6 +12,16 @@ import {
   type RevocationState,
 } from "../src/services/certification.js";
 
+
+const FRESH = {
+  source: "indexer" as const,
+  observedHead: null,
+  snapshotBlock: null,
+  snapshotVerified: false,
+  indexerReadiness: null,
+};
+
+
 /**
  * Policy gates.
  *
@@ -75,16 +85,16 @@ function makeDeps(
   org: Address = ORG,
 ): CertificationDeps {
   return {
-    summary: async () => ({
+    summary: async () => ({ ...FRESH,
       org,
       asset_count: 1,
       migration_counts: { total: 1, verified: 1, unverified: 0 },
       latest_audit: audit({ org_address: org }),
       source: "indexer",
     }),
-    assets: async () => ({ items: [{ ...ASSET, org_did: org }], total: 1, offset: 0, limit: 200 }),
-    migrations: async () => ({ items: [], total: 1, offset: 0, limit: 200 }),
-    attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
+    assets: async () => ({ ...FRESH, items: [{ ...ASSET, org_did: org }], total: 1, offset: 0, limit: 200 }),
+    migrations: async () => ({ ...FRESH, items: [], total: 1, offset: 0, limit: 200 }),
+    attestations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
     audit: async () => audit({ org_address: org }),
     revocation: async () => WITH_ROOT,
     anchor: async () => ANCHORED,
@@ -240,19 +250,19 @@ describe("evidence limits", () => {
     };
     const depsWithObservedLimits = () =>
       makeDeps({
-        assets: async (_org, _offset, limit) => ({
+        assets: async (_org, _offset, limit) => ({ ...FRESH,
           items: [ASSET],
           total: 1,
           offset: 0,
           limit: record(limit),
         }),
-        migrations: async (_org, _offset, limit) => ({
+        migrations: async (_org, _offset, limit) => ({ ...FRESH,
           items: [],
           total: 1,
           offset: 0,
           limit: record(limit),
         }),
-        attestations: async (_org, _offset, limit) => ({
+        attestations: async (_org, _offset, limit) => ({ ...FRESH,
           items: [],
           total: 0,
           offset: 0,
@@ -296,7 +306,7 @@ describe("refusals per gate", () => {
     for (const policy of ["default", "regulated", "strict"]) {
       // Exact, not `toContain`: a refusal that names an extra gate the evidence
       // does not fail is a refusal an auditor cannot act on.
-      expect(await refuse(policy, { assets: async () => ({ items: [], total: 0, offset: 0, limit: 200 }) })).toEqual([
+      expect(await refuse(policy, { assets: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }) })).toEqual([
         "no registered assets — nothing to certify",
       ]);
     }
@@ -395,7 +405,7 @@ describe("refusals per gate", () => {
 
   it("enforces the verified-migration floor of the strict policy", async () => {
     const counts = (total: number, verified: number) => ({
-      summary: async () => ({
+      summary: async () => ({ ...FRESH,
         org: ORG,
         asset_count: 1,
         migration_counts: { total, verified, unverified: total - verified },
@@ -421,7 +431,7 @@ describe("refusals per gate", () => {
     const bundle = await issueCertification(
       { org: ORG, now: NOW },
       makeDeps({
-        summary: async () => ({
+        summary: async () => ({ ...FRESH,
           org: ORG,
           asset_count: 1,
           migration_counts: { total: 10, verified: 3, unverified: 7 },
@@ -524,7 +534,7 @@ describe("evidence snapshot", () => {
       { org: mixed, now: NOW },
       makeDeps({
         audit: async () => audit({ org_address: mixed }),
-        assets: async () => ({ items: [{ ...ASSET, org_did: mixed }], total: 1, offset: 0, limit: 200 }),
+        assets: async () => ({ ...FRESH, items: [{ ...ASSET, org_did: mixed }], total: 1, offset: 0, limit: 200 }),
       }),
     );
     expect(bundle.subject.org).toBe(lower);
@@ -555,7 +565,7 @@ describe("evidence snapshot", () => {
     const bundle = await issueCertification(
       { org: ORG, now: NOW },
       makeDeps({
-        attestations: async () => ({ items: [], total: 3, offset: 0, limit: 200 }),
+        attestations: async () => ({ ...FRESH, items: [], total: 3, offset: 0, limit: 200 }),
       }),
     );
     expect(bundle.claims.attestation_count).toBe(3);
@@ -611,7 +621,7 @@ describe("evidence snapshot", () => {
     const differentEvidence = await issueCertification(
       { org: ORG, now: NOW },
       makeDeps({
-        assets: async () => ({
+        assets: async () => ({ ...FRESH,
           items: [{ ...ASSET, metadata_uri: "ipfs://cbom-2" }],
           total: 1,
           offset: 0,
