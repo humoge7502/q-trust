@@ -216,7 +216,7 @@ describe("QT-63 explicit local-development mode", () => {
       });
       vi.resetModules();
       const dev = await import("../src/services/kms-provider.js");
-      expect(dev.kmsManager.listKeys().length).toBeGreaterThan(0);
+      expect((await dev.kmsManager.listKeys()).length).toBeGreaterThan(0);
 
       withEnv({
         ...STRICT_STAGING,
@@ -225,7 +225,7 @@ describe("QT-63 explicit local-development mode", () => {
       });
       vi.resetModules();
       const strict = await import("../src/services/kms-provider.js");
-      expect(strict.kmsManager.listKeys().length).toBeGreaterThan(0);
+      expect((await strict.kmsManager.listKeys()).length).toBeGreaterThan(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -359,12 +359,15 @@ describe("QT-63 explicit local-development mode", () => {
   });
 
   it("starts strict staging without Redis (shared sessions fail closed) and explicit local demo without secrets", async () => {
+    const kmsDir = mkdtempSync(path.join(tmpdir(), "qtrust-qt63-kms-"));
+    try {
     withEnv({
       ...STRICT_STAGING,
       NODE_ENV: "staging",
       [LOCAL_DEV_ENV]: undefined,
       QTRUST_JWT_SECRET: "j".repeat(32),
       QTRUST_KMS_MASTER_KEY: "a".repeat(64),
+      QTRUST_KMS_STATE_PATH: path.join(kmsDir, "strict-state.json"),
       QTRUST_BILLING_WEBHOOK_SECRET: "b".repeat(32),
       QTRUST_TENANT_KEY_PEPPER: "t".repeat(32),
       QTRUST_SCAN_TARGET_PEPPER: "s".repeat(32),
@@ -393,6 +396,7 @@ describe("QT-63 explicit local-development mode", () => {
       NODE_ENV: "staging",
       QTRUST_JWT_SECRET: "j".repeat(32),
       QTRUST_KMS_MASTER_KEY: "a".repeat(64),
+      QTRUST_KMS_STATE_PATH: path.join(kmsDir, "strict-legacy-state.json"),
       QTRUST_BILLING_WEBHOOK_SECRET: "b".repeat(32),
       QTRUST_TENANT_KEY_PEPPER: undefined,
       QTRUST_SCAN_TARGET_PEPPER: undefined,
@@ -433,6 +437,7 @@ describe("QT-63 explicit local-development mode", () => {
       QTRUST_SERVERLESS: "1",
       QTRUST_RATE_LIMIT_MAX: "0",
       QTRUST_CORS_ORIGINS: undefined,
+      QTRUST_KMS_STATE_PATH: path.join(kmsDir, "local-state.json"),
     });
     vi.resetModules();
     const localServer = await import("../src/server.js");
@@ -442,6 +447,9 @@ describe("QT-63 explicit local-development mode", () => {
       expect(res.statusCode).toBe(200);
     } finally {
       await localApp.close();
+    }
+    } finally {
+      rmSync(kmsDir, { recursive: true, force: true });
     }
   });
 });
