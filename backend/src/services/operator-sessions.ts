@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { Redis } from "ioredis";
 import { operatorSessionTtlSeconds } from "../config.js";
 import { bindingLabel, parseOrgBinding, type OrgBinding } from "./org-binding.js";
+import { isStrictSecurityMode } from "./enterprise-config.js";
 
 /**
  * Server-side operator session tokens.
@@ -36,7 +37,8 @@ import { bindingLabel, parseOrgBinding, type OrgBinding } from "./org-binding.js
  *     live session for that key (revoking a key = draining its index set).
  *   - In-memory Map — dev/local/single-instance fallback with identical
  *     semantics and lazy expiry.
- *   - Fail-closed rule — production never degrades to the in-memory store.
+ *   - Fail-closed rule — a strict deployment (production or anything without
+ *     the explicit local-dev opt-in) never degrades to the in-memory store.
  *     A session that silently "survives" a Redis outage by living in one
  *     replica's process memory is state a multi-replica deployment cannot
  *     reason about (it would vanish on the next request), so production
@@ -63,6 +65,17 @@ export function sha256Hex(value: string): string {
 
 const FINGERPRINT_SALT = "qtrust:operator-key-fingerprint:v1";
 const fingerprintCache = new Map<string, string>();
+// QT-90: the memo is keyed by a SHA-256 digest of the credential, never by the
+// credential itself, so no plaintext key is retained in this cache.
+function fingerprintCacheKey(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+/** Test seam: the memo's keys, to assert plaintext credentials are not retained. */
+export function fingerprintCacheKeysForTests(): string[] {
+  return Array.from(fingerprintCache.keys());
+}
+
 // QT-97: the cache is a memo, not a registry — bound it so distinct credentials
 // (e.g. many tenant keys) cannot grow process memory without limit.
 const MAX_FINGERPRINT_CACHE = 4096;
@@ -81,11 +94,12 @@ function boundFingerprintCache(): void {
  * persisting the secret.
  */
 export function keyFingerprint(value: string): string {
-  let fp = fingerprintCache.get(value);
+  const cacheKey = fingerprintCacheKey(value);
+  let fp = fingerprintCache.get(cacheKey);
   if (fp === undefined) {
     fp = scryptSync(value, FINGERPRINT_SALT, 32).toString("hex").slice(0, 16);
     boundFingerprintCache();
-    fingerprintCache.set(value, fp);
+    fingerprintCache.set(cacheKey, fp);
   }
   return fp;
 }
@@ -97,12 +111,13 @@ export function keyFingerprint(value: string): string {
  */
 const scryptAsync = promisify(scrypt);
 export async function keyFingerprintAsync(value: string): Promise<string> {
-  let fp = fingerprintCache.get(value);
+  const cacheKey = fingerprintCacheKey(value);
+  let fp = fingerprintCache.get(cacheKey);
   if (fp === undefined) {
     const derived = (await scryptAsync(value, FINGERPRINT_SALT, 32)) as Buffer;
     fp = derived.toString("hex").slice(0, 16);
     boundFingerprintCache();
-    fingerprintCache.set(value, fp);
+    fingerprintCache.set(cacheKey, fp);
   }
   return fp;
 }
@@ -137,10 +152,10 @@ export function isOperatorSessionToken(value: string): boolean {
   return SESSION_TOKEN_PATTERN.test(value);
 }
 
-function isProduction(): boolean {
-  // Read per call, not at module load: NODE_ENV is juggled in tests and a
-  // module-load capture would freeze whichever mode booted first.
-  return process.env.NODE_ENV === "production";
+function requiresSharedSessions(): boolean {
+  // Read per call, not at module load: the environment is juggled in tests and
+  // a module-load capture would freeze whichever mode booted first.
+  return isStrictSecurityMode(process.env);
 }
 
 // ── Redis client (lazy module singleton) ─────────────────────────────────────
@@ -376,7 +391,7 @@ export async function createSession(
 
   // Fail-closed production rule: no ready Redis => no issuance. Static keys
   // are unaffected (they never consult this store).
-  if (isProduction() && !redisReady) {
+  if (requiresSharedSessions() && !redisReady) {
     return null;
   }
 
@@ -406,7 +421,7 @@ export async function createSession(
       await pipe.exec();
       return { token, expiresAt: isoIn(ttl), ttlSeconds: ttl };
     } catch {
-      if (isProduction()) {
+      if (requiresSharedSessions()) {
         // A half-written session (token key without index entry) is worse
         // than no session — refuse instead of degrading.
         return null;
@@ -460,14 +475,14 @@ export async function validateSession(
       await pipe.exec();
       return parsed;
     } catch {
-      if (isProduction()) {
+      if (requiresSharedSessions()) {
         // An unusable store in production means no provable session —
         // fail closed (static keys remain unaffected).
         return null;
       }
       // Dev: Redis errored mid-read — fall back below.
     }
-  } else if (isProduction()) {
+  } else if (requiresSharedSessions()) {
     return null;
   }
   return memoryValidate(tokenHash);
@@ -496,10 +511,10 @@ export async function revokeSession(token: string): Promise<boolean> {
       }
       return deleted > 0;
     } catch {
-      if (isProduction()) return false;
+      if (requiresSharedSessions()) return false;
       // Dev: fall back below.
     }
-  } else if (isProduction()) {
+  } else if (requiresSharedSessions()) {
     return false;
   }
   return memoryRevoke(tokenHash);
@@ -526,10 +541,10 @@ export async function revokeSessionsForKey(keyFingerprint: string): Promise<numb
       await redis!.del(INDEX_PREFIX + keyFingerprint);
       return revoked;
     } catch {
-      if (isProduction()) return 0;
+      if (requiresSharedSessions()) return 0;
       // Dev: fall back below.
     }
-  } else if (isProduction()) {
+  } else if (requiresSharedSessions()) {
     return 0;
   }
   return memoryRevokeForKey(keyFingerprint);

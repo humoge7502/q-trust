@@ -28,12 +28,16 @@ ADR records the decisions taken and the remaining irreversible choices.
   tenant requests).
 
 ### ADR-02 — Fail-closed production configuration
-- **Decision:** production startup throws on missing/weak `QTRUST_JWT_SECRET`,
-  `QTRUST_KMS_MASTER_KEY`, or `QTRUST_BILLING_WEBHOOK_SECRET`; KMS master key
-  must be 64 hex chars; compose files use required interpolation (`:?`) and no
-  default secrets. `ml-inference` requires `QTRUST_ML_API_KEY` in production.
+- **Decision:** strict-deployment startup throws on missing/weak
+  `QTRUST_JWT_SECRET`, `QTRUST_KMS_MASTER_KEY`, or
+  `QTRUST_BILLING_WEBHOOK_SECRET` and on known development placeholders; KMS
+  master key must be 64 hex chars; compose files use required interpolation
+  (`:?`) and no default secrets. `ml-inference` requires `QTRUST_ML_API_KEY` in
+  production.
 - **Why:** known defaults and ephemeral keys lose data and allow forgery.
-- **Residual:** dev fallbacks remain only when `NODE_ENV !== "production"`.
+- **Residual:** dev fallbacks require `QTRUST_LOCAL_DEV=1` outside production;
+  a non-production `NODE_ENV` alone is not an opt-in, and the flag is ignored
+  in production.
 
 ### ADR-03 — Paid plan activation only via verified billing webhook (**HUMAN GATE: payments**)
 - **Decision:** self-serve onboarding always starts Free; paid `planTier` on

@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
  * QT-17: the fail-closed API-key policy lives in middleware/auth.ts
  * (requireApiKey reads QTRUST_API_KEYS + NODE_ENV per request). These tests
  * pin the BEHAVIOR that the deleted config.ts `API_KEY_REQUIRED` export used
- * to (incorrectly) claim to model: production fails closed with no keys
- * configured; keyless local dev stays open.
+ * to (incorrectly) claim to model: production and every other strict
+ * deployment fail closed with no keys configured; keyless access stays open
+ * only with the explicit QTRUST_LOCAL_DEV=1 opt-in.
  */
 describe("API key fail-closed behavior (requireApiKey)", () => {
   const originalEnv = { ...process.env };
@@ -43,10 +44,23 @@ describe("API key fail-closed behavior (requireApiKey)", () => {
 
   it("stays open in keyless local dev", async () => {
     process.env.NODE_ENV = "test";
+    process.env.QTRUST_LOCAL_DEV = "1";
     const app = await probeApp();
     try {
       const res = await app.inject({ method: "GET", url: "/v1/_probe" });
       expect(res.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rejects keyless calls outside explicit local dev even when NODE_ENV=test", async () => {
+    process.env.NODE_ENV = "test";
+    delete process.env.QTRUST_LOCAL_DEV;
+    const app = await probeApp();
+    try {
+      const res = await app.inject({ method: "GET", url: "/v1/_probe" });
+      expect(res.statusCode).toBe(401);
     } finally {
       await app.close();
     }
