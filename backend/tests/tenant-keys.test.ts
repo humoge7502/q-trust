@@ -389,6 +389,8 @@ describe("tenant-scoped API keys", () => {
     });
 
     it("authenticates a stored tenant key scoped to its organisation with no env static keys", async () => {
+      // QT-90: production tenant-key digests use their own pepper.
+      process.env.QTRUST_TENANT_KEY_PEPPER = "tenant-keys-test-pepper-0123456789";
       const { org, record, plaintextKey } = mint();
       const app = await appWith(() => {}, true);
       process.env.QTRUST_API_KEYS = "";
