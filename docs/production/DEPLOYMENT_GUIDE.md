@@ -125,9 +125,11 @@ runtime's `.env` file. The API container explicitly clears `POSTGRES_PASSWORD`,
 `POSTGRES_APP_PASSWORD` and `QTRUST_MIGRATION_DB_URL`, and with QT-98's `db-role` service its
 default `QTRUST_PG_URL` is derived from the distinct least-privilege `POSTGRES_APP_USER` /
 `POSTGRES_APP_PASSWORD` role (never the bootstrap-admin credential). Setting `QTRUST_PG_URL` in
-`.env` alone has no effect on Compose because the `environment:` block overrides `env_file`; use
-`QTRUST_COMPOSE_PG_URL` (read by the base file and the auto-loaded override) to point the API at a
-separately provisioned database, and keep `QTRUST_MIGRATION_DB_URL` for the owner connection.
+`.env` alone has no effect on Compose because the `environment:` block overrides `env_file`. In
+hosted mode set `QTRUST_COMPOSE_APP_PG_URL` (application-role runtime DSN) for the API and
+`QTRUST_COMPOSE_ADMIN_PG_URL` (owner-role DSN) for the `migrate` and `db-role` services; a single
+shared DSN cannot satisfy both roles. The API container always clears `QTRUST_MIGRATION_DB_URL`
+so it never receives the owner connection.
 `db-role` runs after `migrate` on every startup (including existing volumes) and grants only DML to
 the runtime role; never give the runtime container the bootstrap-admin credential in production.
 

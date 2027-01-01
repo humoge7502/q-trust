@@ -38,7 +38,7 @@ services:
       # container because QTRUST_COMPOSE_ADMIN_PG_URL carries only migrate/db-role DSN.
       - POSTGRES_PASSWORD=
       - POSTGRES_APP_PASSWORD=
-      - QTRUST_MIGRATION_DB_URL=${QTRUST_MIGRATION_DB_URL:-${QTRUST_COMPOSE_ADMIN_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}}
+      - QTRUST_MIGRATION_DB_URL=
       - QTRUST_PLANNER_URL=http://planner:8000
       - QTRUST_CODEBERT_URL=http://ml-inference:8010
       - QTRUST_PLANNER_API_KEY=${QTRUST_PLANNER_API_KEY:?QTRUST_PLANNER_API_KEY must be set in .env}
@@ -76,7 +76,7 @@ services:
     restart: "no"
     environment:
       - NODE_ENV=production
-      - QTRUST_MIGRATION_DB_URL=${QTRUST_MIGRATION_DB_URL:-${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}}
+      - QTRUST_MIGRATION_DB_URL=${QTRUST_MIGRATION_DB_URL:-${QTRUST_COMPOSE_ADMIN_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}}
     command: ["node", "dist/db/migrate.js"]
     depends_on:
       postgres:
