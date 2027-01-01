@@ -34,6 +34,9 @@ services:
       # origins, relayer key) stay for the real deployment — a demo must
       # never need a private key to boot (Mission 4.1 fix).
       - NODE_ENV=development
+      # QT-63: explicit, disposable local-development opt-in for the demo's
+      # known dev secrets and keyless flows. Never set this in a real deployment.
+      - QTRUST_LOCAL_DEV=1
       - PORT=3001
       - HOST=0.0.0.0
       # Empty = in-memory stores (demo-only; restarts clear state).
