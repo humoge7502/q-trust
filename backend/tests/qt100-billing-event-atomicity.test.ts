@@ -601,6 +601,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     const adminUrl = new URL(PG_TEST_URL);
     adminUrl.pathname = "/postgres";
     adminPool = new pg.default.Pool({ connectionString: adminUrl.toString() });
+    adminPool.on("error", () => undefined);
     await adminPool.query(
       `CREATE ROLE ${appRole} LOGIN PASSWORD '${appPassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`,
     );
@@ -631,6 +632,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     const adminDbUrl = new URL(PG_TEST_URL);
     adminDbUrl.pathname = `/${databaseName}`;
     adminDbPool = new pg.default.Pool({ connectionString: adminDbUrl.toString() });
+    adminDbPool.on("error", () => undefined);
     const migrations = readdirSync(MIGRATION_DIR)
       .filter((name) => /^\d+.*\.sql$/.test(name))
       .sort();
@@ -639,6 +641,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     }
     await grantAppRole(adminDbPool);
     pool = new pg.default.Pool({ connectionString: appUrlFor(databaseName) });
+    pool.on("error", () => undefined);
   });
 
   afterEach(async () => {
@@ -1063,6 +1066,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
       }
       await grantAppRole(childPool);
       childAppPool = new ChildPool({ connectionString: appUrlFor(missingDatabase) });
+      childAppPool.on("error", () => undefined);
       const store = new TenantStore({
         pool: childAppPool as unknown as TenantPersistencePool,
       });
