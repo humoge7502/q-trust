@@ -18,6 +18,11 @@ import {
   isSharedRedisReady,
   warnProcessLocalFallback,
 } from "./shared-redis.js";
+import {
+  DEV_BILLING_WEBHOOK_SECRET,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 export type BillingTransitionSnapshot = BillingTransitionRollback;
 
@@ -575,15 +580,19 @@ export function resolveBillingWebhookSecret(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const secret = env.QTRUST_BILLING_WEBHOOK_SECRET?.trim();
-  if (env.NODE_ENV === "production") {
-    if (!secret || secret.length < 16) {
-      throw new Error(
-        "QTRUST_BILLING_WEBHOOK_SECRET (>= 16 chars) must be configured in production",
-      );
-    }
+  const localDev = isExplicitLocalDevelopment(env);
+  if (secret && secret.length >= 16 && (localDev || secret !== DEV_BILLING_WEBHOOK_SECRET)) {
     return secret;
   }
-  return secret && secret.length > 0 ? secret : "qtrust-dev-billing-webhook-secret";
+  if (!localDev) {
+    if (secret === DEV_BILLING_WEBHOOK_SECRET) {
+      throw new Error("QTRUST_BILLING_WEBHOOK_SECRET must not use the known development placeholder");
+    }
+    throw new Error(
+      `QTRUST_BILLING_WEBHOOK_SECRET (>= 16 chars) must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+    );
+  }
+  return secret && secret.length > 0 ? secret : DEV_BILLING_WEBHOOK_SECRET;
 }
 
 function billingWebhookSecret(): string {
