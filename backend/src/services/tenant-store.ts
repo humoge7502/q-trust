@@ -28,6 +28,7 @@ import {
 
 /** QT-72: supported tenant API key scopes (explicit allowlist). */
 export const TENANT_API_KEY_SCOPES = [
+  "scan:read",
   "scan:write",
   "projects:read",
   "projects:write",
