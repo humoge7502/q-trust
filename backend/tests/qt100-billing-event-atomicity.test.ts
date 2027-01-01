@@ -314,7 +314,7 @@ describe("QT-100 billing event inbox atomicity", () => {
   });
 
   it("rolls back multiple distinct pending events together and commits them atomically on retry", async () => {
-    const { db, store, orgId } = await setup();
+    const { db, store } = await setup();
     const orgA = store.createOrganization("QT100 Multi A");
     const orgB = store.createOrganization("QT100 Multi B");
     const keptProject = store.createProject({

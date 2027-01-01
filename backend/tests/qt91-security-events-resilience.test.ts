@@ -5,6 +5,7 @@ const state = vi.hoisted(() => ({
   pools: [] as Array<{
     config: Record<string, unknown>;
     handlers: Record<string, Array<(...args: any[]) => void>>;
+    emit: (event: string, ...args: any[]) => void;
     queries: Array<{ sql: string; values?: unknown[] }>;
     client: {
       destroyed: boolean;

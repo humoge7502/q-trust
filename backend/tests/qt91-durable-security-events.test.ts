@@ -288,7 +288,7 @@ describe("QT-91 audit hook persists refusals end to end", () => {
 
   beforeAll(async () => {
     const { buildServer } = await import("../src/server.js");
-    app = await buildServer({ logger: false });
+    app = await buildServer();
     await app.ready();
   });
 
