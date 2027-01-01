@@ -12,7 +12,14 @@ import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
 import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js";
 import { fetchWithRetry } from "./services/upstream.js";
-import { appendScanHistory, hashScanTarget } from "./services/scan-history-store.js";
+import { randomUUID } from "node:crypto";
+import {
+  ScanHistoryOperationConflictError,
+  appendScanHistory,
+  hashScanTarget,
+  resolveScanOperationIdentity,
+  scanOperationPrincipal,
+} from "./services/scan-history-store.js";
 import { registerScannerRoutes } from "./routes/scanner.js";
 import { registerDependencyRoutes } from "./routes/dependencies.js";
 import { registerEngineRoutes } from "./routes/engine.js";
@@ -473,6 +480,12 @@ export async function buildServer(): Promise<FastifyInstance> {
           );
         }
       }
+      // QT-105: authenticate before deriving the operation namespace. The
+      // upstream still re-validates the same credential, but the hosted layer
+      // must not use anything from an unverified caller as an idempotency
+      // scope, and must not forward a caller-chosen operation id.
+      const verdict = await requireApiKey(request, reply);
+      if (verdict !== undefined) return reply;
       try {
         const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
         // Forward every credential header the backend can authenticate from.
@@ -481,6 +494,24 @@ export async function buildServer(): Promise<FastifyInstance> {
           const value = request.headers[name];
           if (typeof value === "string" && value) headers[name] = value;
         }
+        // QT-105: one operation id per INBOUND request, generated before the
+        // retry loop. Every tunnel retry of this request therefore shares it,
+        // so a scan the origin applied but whose response was lost cannot add
+        // a second history row when the retry succeeds.
+        const rawOperationId = randomUUID();
+        // The upstream is the operator-side instance of this same backend, and
+        // it records its own history row. Forwarding the server-generated raw
+        // id lets both layers derive the same principal-scoped key and
+        // converge on one row when they share the Postgres store. Any
+        // client-supplied value is overwritten, never trusted.
+        headers["x-qtrust-operation-id"] = rawOperationId;
+        const operation = resolveScanOperationIdentity(
+          scanOperationPrincipal(request.operatorAuth),
+          request.method,
+          path,
+          rawOperationId,
+          request.body,
+        );
         // Always server-generated; any caller-supplied value was never copied
         // above and is therefore ignored. The header name is the literal wire
         // name of PROXY_ACCOUNTING_HEADER (asserted by the QT-80 integration
@@ -536,8 +567,18 @@ export async function buildServer(): Promise<FastifyInstance> {
               type: path.slice("/v1/scan/".length),
               timestamp: new Date().toISOString(),
               count: findings,
+            }, 2_000, {
+              operationId: operation.operationId,
+              operationNamespace: operation.operationNamespace,
+              requestHash: operation.requestHash,
             });
           } catch (err) {
+            if (err instanceof ScanHistoryOperationConflictError) {
+              return reply.code(409).send({
+                error: err.message,
+                code: "scan_operation_conflict",
+              });
+            }
             server.log.warn({ err, path }, "proxied scan history append failed");
           }
         }
