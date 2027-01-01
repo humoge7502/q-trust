@@ -39,6 +39,7 @@ import {
 import { kmsManager } from "../services/kms-provider.js";
 import { trackAnalytics } from "../services/analytics.js";
 import { PACKAGE_VERSION } from "../config.js";
+import { isExplicitLocalDevelopment } from "../services/enterprise-config.js";
 
 /**
  * Stages 4 & 5 — Enterprise Multi-Tenant API Routes.
@@ -299,8 +300,8 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       }
       const issued = signEmailVerificationToken({ userId: user.id, email: user.email });
       // Delivery is honest: if no mail/webhook provider is configured we do
-      // not pretend an email was sent. Non-production responses may carry the
-      // token so local flows/tests can complete verification.
+      // not pretend an email was sent. Only an explicit local-development
+      // response may carry the token so local flows/tests can complete it.
       const webhookUrl = process.env.QTRUST_EMAIL_WEBHOOK_URL?.trim();
       let delivered = false;
       if (webhookUrl) {
@@ -331,7 +332,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         delivered,
         providerConfigured: Boolean(webhookUrl),
         expiresAt: issued.expiresAt,
-        ...(process.env.NODE_ENV !== "production" ? { token: issued.token } : {}),
+        ...(isExplicitLocalDevelopment() ? { token: issued.token } : {}),
       });
     },
   );
