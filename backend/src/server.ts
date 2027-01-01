@@ -41,6 +41,7 @@ import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerJsonBodyParser } from "./plugins/json-body-parser.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
+import { securityEventSink } from "./services/security-events.js";
 import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
 import { assertRuntimeConfig } from "./services/runtime-config.js";
@@ -286,6 +287,11 @@ export async function buildServer(): Promise<FastifyInstance> {
     await stopEvidenceAnchorScheduler?.();
     try {
       await tenantStore.flush();
+    } catch {
+      // best-effort on shutdown
+    }
+    try {
+      await securityEventSink.close();
     } catch {
       // best-effort on shutdown
     }
