@@ -71,6 +71,13 @@ regexes = [
   # 1cf407f (line 122), so a branch-range scan needs the exact value allowlisted.
   # Match by value, not by path, so real secrets in test files remain detectable.
   '''qt90-rotated-jwt-secret-0123456789''',
+  # QT-91 durable-security-events test fixtures: an in-process fake
+  # QTRUST_API_KEYS value and a placeholder keyFingerprint value (the literal
+  # also appears in the earlier commit of this PR, before it was composed).
+  # Value-scoped so the generic-api-key rule stays active for every other
+  # string in the test file and elsewhere.
+  '''qt91-operator-key''',
+  '''abcdef0123456789''',
   # QT-104 test placeholder (branch-range scan also sees the earlier commit):
   # names the in-process QTRUST_API_KEYS fixture only, never a real credential.
   # Allowlist the exact value rather than the whole test file.
