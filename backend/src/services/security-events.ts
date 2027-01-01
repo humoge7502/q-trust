@@ -172,8 +172,8 @@ function forceCloseClient(client: PoolClient): void {
     // best-effort transport teardown
   }
   try {
-    const ending = client.end();
-    if (ending && typeof (ending as Promise<void>).catch === "function") {
+    const ending: unknown = client.end();
+    if (typeof (ending as { catch?: unknown } | null | undefined)?.catch === "function") {
       void (ending as Promise<void>).catch(() => undefined);
     }
   } catch {
@@ -185,15 +185,16 @@ function createMemoryStore(maxEvents = MAX_EVENTS): SecurityEventStore {
   const events: SecurityEventRecord[] = [];
   return {
     mode: "memory",
-    async append(event) {
+    append(event) {
       events.push(event);
       if (events.length > maxEvents) events.splice(0, events.length - maxEvents);
+      return Promise.resolve();
     },
-    async list(limit = maxEvents) {
-      return events.slice(-limit);
+    list(limit = maxEvents) {
+      return Promise.resolve(events.slice(-limit));
     },
-    async count() {
-      return events.length;
+    count() {
+      return Promise.resolve(events.length);
     },
     async close() {
       // Process-local ring has no external resources.
