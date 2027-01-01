@@ -293,7 +293,39 @@ export interface VendorAttestationInfo {
   revoked: boolean;
 }
 
-export interface MigrationProgressInfo {
+export interface IndexerReadiness {
+  complete: boolean;
+  fresh: boolean;
+  stale: boolean;
+  observedCursor: string | null;
+  currentHead: string | null;
+  lagBlocks: number | null;
+  reason:
+    | "fresh"
+    | "stale"
+    | "cursor_ahead_of_head"
+    | "head_unavailable"
+    | "incomplete_streams"
+    | "wrong_chain"
+    | "scan_incomplete"
+    | "cursor_mismatch"
+    | "unavailable";
+}
+
+/** Freshness metadata shared by paginated reads, org summaries, and migration progress. */
+export interface ReadFreshness {
+  source: "indexer" | "rpc";
+  /** Chain head observed while assembling this response. */
+  observedHead: string | null;
+  /** Block every RPC read was pinned to; null for non-snapshot indexer reads. */
+  snapshotBlock: string | null;
+  /** True only when every data read was an RPC read pinned to snapshotBlock. */
+  snapshotVerified: boolean;
+  /** QT-102 readiness observation for indexer-backed reads; null for RPC responses. */
+  indexerReadiness: IndexerReadiness | null;
+}
+
+export interface MigrationProgressInfo extends ReadFreshness {
   org_address: string;
   total_migrations: number;
   verified_migrations: number;
@@ -334,7 +366,7 @@ export interface OrgMigrationsResponse {
 // Backend may return paginated shape ({ items, total, ... }) for org assets/vendors.
 // These interfaces capture both the legacy flat array shape and the paginated
 // Page shape so the frontend can handle either without breaking (schema drift guard).
-export interface Paginated<T> {
+export interface Paginated<T> extends ReadFreshness {
   items: T[];
   total: number;
   offset: number;
