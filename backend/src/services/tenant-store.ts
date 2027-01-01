@@ -7,6 +7,12 @@ import {
   hydrateNormalizedState,
   syncNormalizedState,
 } from "./tenant-normalized-store.js";
+import {
+  DEV_JWT_SECRET,
+  DEV_TENANT_KEY_PEPPER,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 /**
  * Stage 4, 5 & 6 — Multi-Tenant Enterprise Data Store.
@@ -294,13 +300,71 @@ function slugify(name: string): string {
   return base || "org";
 }
 
-/** Server-side pepper for tenant API-key digests (falls back to the JWT secret). */
+/**
+ * Server-side pepper for tenant API-key digests. QT-90 adds a dedicated
+ * purpose-scoped pepper; until an existing deployment sets it, the previous
+ * effective pepper (the JWT secret) remains the fallback so pre-existing
+ * digests keep resolving.
+ */
 function tenantKeyPepper(): string {
-  const p = process.env.QTRUST_TENANT_KEY_PEPPER?.trim();
-  if (p && p.length >= 16) return p;
-  const jwt = process.env.QTRUST_JWT_SECRET?.trim();
-  if (jwt && jwt.length >= 16) return jwt;
-  return "qtrust-tenant-key-pepper-dev-only";
+  const localDev = isExplicitLocalDevelopment();
+  const p = process.env.QTRUST_TENANT_KEY_PEPPER?.trim() ?? "";
+  if (p.length > 0) {
+    if (p.length < 16) {
+      throw new Error("QTRUST_TENANT_KEY_PEPPER must be at least 16 characters when set");
+    }
+    if (!localDev && p === DEV_TENANT_KEY_PEPPER) {
+      throw new Error("QTRUST_TENANT_KEY_PEPPER must not use the known development placeholder");
+    }
+    return p;
+  }
+  const jwt = process.env.QTRUST_JWT_SECRET?.trim() ?? "";
+  if (jwt.length >= 16) {
+    if (!localDev && jwt === DEV_JWT_SECRET) {
+      throw new Error("QTRUST_JWT_SECRET must not use the known development placeholder");
+    }
+    return jwt;
+  }
+  if (localDev) return DEV_TENANT_KEY_PEPPER;
+  throw new Error(
+    `QTRUST_TENANT_KEY_PEPPER (>= 16 chars) or QTRUST_JWT_SECRET must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+  );
+}
+
+/**
+ * QT-90 transition: accept digests made with the previously effective pepper
+ * while rolling out the dedicated one. `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` may
+ * carry one or more comma-separated retired peppers (>=16 chars); the JWT
+ * secret remains an implicit legacy candidate because it was the fallback
+ * pepper before QT-90. A successful legacy lookup is rehashed with the
+ * current pepper below, so credentials migrate without reissue.
+ */
+function legacyTenantKeyPeppers(): string[] {
+  const current = tenantKeyPepper();
+  const candidates: string[] = [];
+  const add = (value: string | undefined): void => {
+    const trimmed = value?.trim();
+    if (trimmed && trimmed.length >= 16 && trimmed !== current && !candidates.includes(trimmed)) {
+      candidates.push(trimmed);
+    }
+  };
+  for (const previous of (process.env.QTRUST_TENANT_KEY_PEPPER_PREVIOUS ?? "").split(",")) {
+    const trimmed = previous.trim();
+    if (trimmed.length === 0) continue;
+    if (trimmed.length < 16) {
+      throw new Error(
+        "QTRUST_TENANT_KEY_PEPPER_PREVIOUS entries must be at least 16 characters when set",
+      );
+    }
+    if (trimmed === DEV_TENANT_KEY_PEPPER && !isExplicitLocalDevelopment()) {
+      throw new Error(
+        "QTRUST_TENANT_KEY_PEPPER_PREVIOUS must not use the known development placeholder",
+      );
+    }
+    add(trimmed);
+  }
+  add(process.env.QTRUST_JWT_SECRET);
+  return candidates;
 }
 
 /**
@@ -1105,14 +1169,37 @@ export class TenantStore {
     if (!plaintextKey) return null;
     // API keys are 256-bit random secrets, not user passwords; the keyed
     // digest here is the same lookup digest created in createTenantApiKey.
+    const currentPepper = tenantKeyPepper();
     // codeql[js/insufficient-password-hash]
-    const presented = createHmac("sha256", tenantKeyPepper()).update(plaintextKey).digest();
+    const presented = createHmac("sha256", currentPepper).update(plaintextKey).digest();
+    const legacyPresented = legacyTenantKeyPeppers().map((pepper) => {
+      // API keys are 256-bit random secrets, not user passwords; the legacy
+      // lookup uses the same keyed HMAC-SHA256 digest, never a password hash.
+      // codeql[js/insufficient-password-hash]
+      return createHmac("sha256", pepper).update(plaintextKey).digest();
+    });
     let found: TenantApiKeyRecord | null = null;
+    let needsRehash = false;
     for (const record of this.apiKeys.values()) {
       const stored = Buffer.from(record.keyHash, "hex");
       if (stored.length === presented.length && timingSafeEqual(stored, presented)) {
         found = record;
+        needsRehash = false;
+      } else if (
+        found === null &&
+        legacyPresented.some(
+          (legacy) => stored.length === legacy.length && timingSafeEqual(stored, legacy),
+        )
+      ) {
+        found = record;
+        needsRehash = true;
       }
+    }
+    if (found && needsRehash) {
+      // Lazily upgrade the at-rest digest to the current dedicated pepper; the
+      // next snapshot flush persists it. Until then the legacy lookup remains
+      // valid, so a crash before persistence cannot lock the key out.
+      found.keyHash = presented.toString("hex");
     }
     return found;
   }
