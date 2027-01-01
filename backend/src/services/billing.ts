@@ -3,6 +3,7 @@ import {
   currentPeriodKey,
   tenantStore,
   type BillingCheckoutIntentRecord,
+
   type BillingTransitionRollback,
   type PlanTier,
   type SubscriptionRecord,
@@ -957,12 +958,14 @@ export function processBillingWebhookEvent(
     currentPeriodStart?: string;
     currentPeriodEnd?: string;
     checkoutSessionId?: string;
+
   },
   hooks?: BillingTransitionHooks,
 ): SubscriptionRecord | null {
   const existing = tenantStore.getSubscription(event.orgId);
   if (!existing) return null;
   const transition: BillingTransitionRollback = {
+
     orgId: event.orgId,
     previousSubscription: structuredClone(existing),
     previousOrgPlan: tenantStore.getOrganization(event.orgId)?.planTier ?? null,
@@ -990,6 +993,7 @@ export function processBillingWebhookEvent(
   ) {
     return existing;
   }
+
 
   let updated: SubscriptionRecord | null = null;
   if (event.type === "subscription.updated") {

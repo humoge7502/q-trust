@@ -195,6 +195,30 @@ interface PendingBillingWebhookEntry {
   transition: BillingTransitionRollback | null;
 }
 
+export type BillingWebhookProvider = "stripe" | "internal";
+
+export interface BillingWebhookInboxRecord {
+  eventKey: string;
+  provider: BillingWebhookProvider;
+  eventType: string;
+  orgId: string | null;
+  processedAt: string;
+}
+
+/** Exact in-memory transition that must be reverted if its event is not durable. */
+export interface BillingTransitionRollback {
+  orgId: string;
+  previousSubscription: SubscriptionRecord | null;
+  previousOrgPlan: PlanTier | null;
+  auditEntryId: string | null;
+}
+
+interface PendingBillingWebhookEntry {
+  record: BillingWebhookInboxRecord;
+  queuedAtMs: number;
+  transition: BillingTransitionRollback | null;
+}
+
 export interface UsageRecord {
   id: string;
   orgId: string;
@@ -342,6 +366,7 @@ async function loadCanonicalBillingCheckoutIntents(
 }
 
 /**
+
  * QT-100: a billing webhook event id was already committed by another writer.
  * Raised inside the persistence transaction so the in-memory subscription
  * transition is rolled back instead of being applied twice.
@@ -916,6 +941,7 @@ export class TenantStore {
             completion,
           );
         }
+
         await client.query("COMMIT");
         committed = true;
         if (stateChanged) {
@@ -1560,6 +1586,7 @@ export class TenantStore {
         cloneValue(completion.previousIntent),
       );
     }
+
     if (params.auditEntryId) {
       const logs = this.auditLogsByOrg.get(params.orgId);
       const index = logs?.findIndex((entry) => entry.id === params.auditEntryId) ?? -1;
@@ -1671,6 +1698,7 @@ export class TenantStore {
         delete merged.billingCheckoutIntentsByOrg;
       }
     }
+
     this.importState(merged);
     // importState resets in-memory caches. Pending billing work and the
     // processed cache are not part of the snapshot, so preserve them across

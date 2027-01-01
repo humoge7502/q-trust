@@ -12,7 +12,14 @@ import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
 import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js";
 import { fetchWithRetry } from "./services/upstream.js";
-import { appendScanHistory, hashScanTarget } from "./services/scan-history-store.js";
+import { randomUUID } from "node:crypto";
+import {
+  ScanHistoryOperationConflictError,
+  appendScanHistory,
+  hashScanTarget,
+  resolveScanOperationIdentity,
+  scanOperationPrincipal,
+} from "./services/scan-history-store.js";
 import { registerScannerRoutes } from "./routes/scanner.js";
 import { registerDependencyRoutes } from "./routes/dependencies.js";
 import { registerEngineRoutes } from "./routes/engine.js";
@@ -33,6 +40,7 @@ import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerJsonBodyParser } from "./plugins/json-body-parser.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
+import { securityEventSink } from "./services/security-events.js";
 import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
 import { assertRuntimeConfig } from "./services/runtime-config.js";
@@ -279,6 +287,11 @@ export async function buildServer(): Promise<FastifyInstance> {
     } catch {
       // best-effort on shutdown
     }
+    try {
+      await securityEventSink.close();
+    } catch {
+      // best-effort on shutdown
+    }
   });
 
   if (!processHandlersInstalled) {
@@ -433,10 +446,34 @@ export async function buildServer(): Promise<FastifyInstance> {
       ) {
         return;
       }
+      // QT-105: authenticate before deriving the operation namespace. The
+      // upstream still re-validates the same credential, but the hosted layer
+      // must not use anything from an unverified caller as an idempotency
+      // scope, and must not forward a caller-chosen operation id.
+      const verdict = await requireApiKey(request, reply);
+      if (verdict !== undefined) return reply;
       try {
         const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
         const key = request.headers["x-api-key"];
         if (typeof key === "string" && key) headers["x-api-key"] = key;
+        // QT-105: one operation id per INBOUND request, generated before the
+        // retry loop. Every tunnel retry of this request therefore shares it,
+        // so a scan the origin applied but whose response was lost cannot add
+        // a second history row when the retry succeeds.
+        const rawOperationId = randomUUID();
+        // The upstream is the operator-side instance of this same backend, and
+        // it records its own history row. Forwarding the server-generated raw
+        // id lets both layers derive the same principal-scoped key and
+        // converge on one row when they share the Postgres store. Any
+        // client-supplied value is overwritten, never trusted.
+        headers["x-qtrust-operation-id"] = rawOperationId;
+        const operation = resolveScanOperationIdentity(
+          scanOperationPrincipal(request.operatorAuth),
+          request.method,
+          path,
+          rawOperationId,
+          request.body,
+        );
         const upstream = await fetchWithRetry(`${scannerProxy}${request.url}`, {
           method: request.method,
           headers,
@@ -478,8 +515,18 @@ export async function buildServer(): Promise<FastifyInstance> {
               type: path.slice("/v1/scan/".length),
               timestamp: new Date().toISOString(),
               count: findings,
+            }, 2_000, {
+              operationId: operation.operationId,
+              operationNamespace: operation.operationNamespace,
+              requestHash: operation.requestHash,
             });
           } catch (err) {
+            if (err instanceof ScanHistoryOperationConflictError) {
+              return reply.code(409).send({
+                error: err.message,
+                code: "scan_operation_conflict",
+              });
+            }
             server.log.warn({ err, path }, "proxied scan history append failed");
           }
         }
