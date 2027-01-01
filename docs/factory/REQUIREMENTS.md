@@ -124,8 +124,11 @@ verification without letting callers self-upgrade.
   flags; returns `pending_payment`; only a signed webhook can activate paid
   tiers. **MET** — `security-hardening.test.ts`.
 - AC-08.3 Webhook HMAC verified over raw request bytes; missing/invalid
-  signature 401; replayed payload 409; production missing secret fails closed.
-  **MET** — `cto-hardening.test.ts`, `security-hardening.test.ts`.
+  signature 401; a durable event inbox commits atomically with the subscription
+  transition and acknowledges duplicates 2xx without repeating side effects;
+  production missing secret fails closed.
+  **MET** — `cto-hardening.test.ts`, `security-hardening.test.ts`,
+  `qt100-billing-*`.
 - AC-08.4 Executive report aggregates assets, readiness, compliance mapping,
   audit chain integrity, subscription utilization. **MET** —
   `stage4-5-6-enterprise.test.ts`.
