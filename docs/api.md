@@ -59,7 +59,17 @@ List endpoints use offset/limit (`backend/openapi.yaml:1037`):
 Response shape is `Page` (`backend/openapi.yaml:1200`):
 
 ```json
-{ "items": [...], "total": 42, "offset": 0, "limit": 50 }
+{
+  "items": [...],
+  "total": 42,
+  "offset": 0,
+  "limit": 50,
+  "source": "rpc",
+  "observedHead": "123456",
+  "snapshotBlock": "123456",
+  "snapshotVerified": true,
+  "indexerReadiness": null
+}
 ```
 
 Paginated routes:
@@ -68,6 +78,35 @@ Paginated routes:
 * `GET /v1/orgs/{did}/migrations`
 * `GET /v1/vendors/{did}/attestations`
 * (plus indexer-backed `GET /v1/vendors/...` and `GET /v1/migrations` views)
+
+### Read freshness and snapshots
+
+Paginated responses, `GET /v1/orgs/{did}/summary`, and
+`GET /v1/orgs/{did}/migrations`'s `progress` (and legacy
+`GET /migration/progress/{org}`) carry explicit freshness metadata:
+
+| Field | Meaning |
+|---|---|
+| `source` | `rpc` or `indexer` — the source that served this response object. |
+| `observedHead` | Chain head observed while assembling the response (an RPC head read, or the readiness check's current head). |
+| `snapshotBlock` | Block every RPC data read was pinned to; `null` for indexer-backed responses, which are not chain snapshots. |
+| `snapshotVerified` | `true` only when every data read was an RPC read pinned to `snapshotBlock`; always `false` for indexer responses. |
+| `indexerReadiness` | For indexer-backed responses, the QT-102 observation `{ complete, fresh, stale, observedCursor, currentHead, lagBlocks, reason }`; `null` for RPC responses. |
+
+An indexer response is only returned while its readiness is complete and fresh;
+stale, incomplete, wrong-chain, ahead-of-head, or unavailable indexer state
+falls back to RPC. The RPC fallback takes one head observation and pins every
+read to that block, so indexer rows cannot be spliced into an RPC response.
+`observedHead` and `snapshotBlock` are deliberately distinct fields: reading a
+head after unpinned reads is not a snapshot.
+
+RPC reads fail closed: if the head cannot be observed, a pinned read fails, or
+any child lookup fails, the endpoint returns `503` with
+`code: "chain_read_unavailable"` rather than a partial or mislabeled page.
+Freshness is reported per response object; nested objects on compound routes
+(for example `progress` and `migrations` under
+`GET /v1/orgs/{did}/migrations`) each carry their own metadata and are not a
+single atomic chain snapshot.
 
 ---
 
