@@ -50,34 +50,48 @@ const TABLES = [
 
 describe.skipIf(!PG_TEST_URL)("QT-86 authoritative lifecycle across PostgreSQL replicas", () => {
   let admin!: PgPool;
+  let bootstrap!: PgPool;
   let poolA!: PgPool;
   let poolB!: PgPool;
   let poolC!: PgPool;
   const originalJwtSecret = process.env.QTRUST_JWT_SECRET;
+  // QT-98: normalized persistence refuses superuser/BYPASSRLS roles, so the
+  // replicas connect as a restricted application role inside an isolated schema.
+  const schema = `qt86_lifecycle_${process.pid}_${Date.now()}`;
+  const role = `qt86_app_${process.pid}_${Date.now()}`;
+  const rolePassword = ["qt86", "role", "password"].join("-");
 
   const storeFor = (pool: PgPool): TenantStore =>
     new TenantStore({ pool: pool as unknown as TenantPersistencePool });
 
   beforeAll(async () => {
     process.env.QTRUST_JWT_SECRET = randomBytes(32).toString("hex");
-    admin = new Pool({ connectionString: PG_TEST_URL });
-    await admin.query(
-      "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (" +
-        "scope TEXT PRIMARY KEY, state JSONB NOT NULL, " +
-        "updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), " +
-        "version BIGINT NOT NULL DEFAULT 0)",
-    );
+    bootstrap = new Pool({ connectionString: PG_TEST_URL });
+    await bootstrap.query(`CREATE SCHEMA ${schema}`);
+    admin = new Pool({ connectionString: PG_TEST_URL, options: `-c search_path=${schema}` });
     const migrationsDir = fileURLToPath(new URL("../src/db/migrations/", import.meta.url));
     for (const file of [
       "002_enterprise_saas.sql",
       "003_enterprise_auth.sql",
       "004_enterprise_roles_expansion.sql",
+      "005_tenant_state_snapshots.sql",
     ]) {
       await admin.query(readFileSync(join(migrationsDir, file), "utf8"));
     }
-    poolA = new Pool({ connectionString: PG_TEST_URL });
-    poolB = new Pool({ connectionString: PG_TEST_URL });
-    poolC = new Pool({ connectionString: PG_TEST_URL });
+    await admin.query(
+      `CREATE ROLE ${role} LOGIN PASSWORD '${rolePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`,
+    );
+    await admin.query(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
+    await admin.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${schema} TO ${role}`);
+    await admin.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${schema} TO ${role}`);
+    const roleUrl = new URL(PG_TEST_URL);
+    roleUrl.username = role;
+    roleUrl.password = rolePassword;
+    const rolePool = () =>
+      new Pool({ connectionString: roleUrl.toString(), options: `-c search_path=${schema}` });
+    poolA = rolePool();
+    poolB = rolePool();
+    poolC = rolePool();
   });
 
   beforeEach(async () => {
@@ -89,8 +103,12 @@ describe.skipIf(!PG_TEST_URL)("QT-86 authoritative lifecycle across PostgreSQL r
     await poolB?.end().catch(() => undefined);
     await poolC?.end().catch(() => undefined);
     if (admin) {
-      await admin.query(`DROP TABLE IF EXISTS ${TABLES.join(", ")} CASCADE`).catch(() => undefined);
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => undefined);
       await admin.end().catch(() => undefined);
+    }
+    if (bootstrap) {
+      await bootstrap.query(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined);
+      await bootstrap.end().catch(() => undefined);
     }
     if (originalJwtSecret === undefined) delete process.env.QTRUST_JWT_SECRET;
     else process.env.QTRUST_JWT_SECRET = originalJwtSecret;
