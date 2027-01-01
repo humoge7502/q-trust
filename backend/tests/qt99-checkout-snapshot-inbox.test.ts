@@ -42,33 +42,55 @@ describe.skipIf(!PG_TEST_URL)(
   "QT-99 checkout intent snapshot conflicts and QT-100 pending-inbox compatibility on real PostgreSQL",
   () => {
     let adminPool: Pool;
+    let adminDbPool: Pool;
     let pool: Pool;
     let dbPool: TenantPersistencePool;
     let databaseName = "";
+    // QT-98: normalized persistence refuses superuser/BYPASSRLS roles, so the
+    // TenantStore pool connects as a restricted application role while DDL and
+    // trigger setup stay on the superuser connection.
+    const appRole = `qt99_app_${process.pid}_${Date.now()}`;
+    const appPassword = ["qt99", "app", "password"].join("-");
 
     beforeAll(async () => {
       const adminUrl = new URL(PG_TEST_URL);
       adminUrl.pathname = "/postgres";
       adminPool = new Pool({ connectionString: adminUrl.toString() });
+      await adminPool.query(
+        `CREATE ROLE ${appRole} LOGIN PASSWORD '${appPassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`,
+      );
     });
 
     beforeEach(async () => {
       databaseName = `qt99_snapshot_${process.pid}_${Date.now()}_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
       await adminPool.query(`CREATE DATABASE "${databaseName}"`);
-      const testUrl = new URL(PG_TEST_URL);
-      testUrl.pathname = `/${databaseName}`;
-      pool = new Pool({ connectionString: testUrl.toString() });
-      dbPool = pool as unknown as TenantPersistencePool;
+      const adminDbUrl = new URL(PG_TEST_URL);
+      adminDbUrl.pathname = `/${databaseName}`;
+      adminDbPool = new Pool({ connectionString: adminDbUrl.toString() });
       const migrations = readdirSync(MIGRATION_DIR)
         .filter((name) => /^\d+.*\.sql$/.test(name))
         .sort();
       for (const migration of migrations) {
-        await pool.query(readFileSync(path.join(MIGRATION_DIR, migration), "utf8"));
+        await adminDbPool.query(readFileSync(path.join(MIGRATION_DIR, migration), "utf8"));
       }
+      await adminDbPool.query(`GRANT USAGE ON SCHEMA public TO ${appRole}`);
+      await adminDbPool.query(
+        `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${appRole}`,
+      );
+      await adminDbPool.query(
+        `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${appRole}`,
+      );
+      const testUrl = new URL(PG_TEST_URL);
+      testUrl.pathname = `/${databaseName}`;
+      testUrl.username = appRole;
+      testUrl.password = appPassword;
+      pool = new Pool({ connectionString: testUrl.toString() });
+      dbPool = pool as unknown as TenantPersistencePool;
     });
 
     afterEach(async () => {
       await pool?.end();
+      await adminDbPool?.end();
       if (databaseName) {
         await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
         databaseName = "";
@@ -88,7 +110,7 @@ describe.skipIf(!PG_TEST_URL)(
     }
 
     async function createAbortTrigger(functionName: string, planTier: string): Promise<void> {
-      await pool.query(
+      await adminDbPool.query(
         `CREATE OR REPLACE FUNCTION ${functionName}() RETURNS trigger AS $$ ` +
           "BEGIN " +
           "IF EXISTS (SELECT 1 FROM jsonb_array_elements(NEW.state->'orgs') o " +
@@ -98,16 +120,16 @@ describe.skipIf(!PG_TEST_URL)(
           "RETURN NEW; " +
           "END; $$ LANGUAGE plpgsql",
       );
-      await pool.query(`DROP TRIGGER IF EXISTS ${functionName} ON tenant_state_snapshots`);
-      await pool.query(
+      await adminDbPool.query(`DROP TRIGGER IF EXISTS ${functionName} ON tenant_state_snapshots`);
+      await adminDbPool.query(
         `CREATE TRIGGER ${functionName} BEFORE UPDATE ON tenant_state_snapshots ` +
           `FOR EACH ROW EXECUTE FUNCTION ${functionName}()`,
       );
     }
 
     async function dropAbortTrigger(functionName: string): Promise<void> {
-      await pool.query(`DROP TRIGGER IF EXISTS ${functionName} ON tenant_state_snapshots`);
-      await pool.query(`DROP FUNCTION IF EXISTS ${functionName}()`);
+      await adminDbPool.query(`DROP TRIGGER IF EXISTS ${functionName} ON tenant_state_snapshots`);
+      await adminDbPool.query(`DROP FUNCTION IF EXISTS ${functionName}()`);
     }
 
     it("preserves canonical checkout intents and unrelated tenant writes across snapshot flush conflicts", async () => {
@@ -140,7 +162,7 @@ describe.skipIf(!PG_TEST_URL)(
       // A stale replica flushing only unrelated tenant state must not rewrite
       // or delete the canonical checkout-intent row.
       await replicaB.flush();
-      let rows = await pool.query(
+      let rows = await adminDbPool.query(
         "SELECT checkout_session_id, target_plan, billing_cycle " +
           "FROM billing_checkout_intents WHERE org_id = $1",
         [org.id],
@@ -170,7 +192,7 @@ describe.skipIf(!PG_TEST_URL)(
       );
       await replicaA.flush();
 
-      rows = await pool.query(
+      rows = await adminDbPool.query(
         "SELECT checkout_session_id, target_plan, billing_cycle " +
           "FROM billing_checkout_intents WHERE org_id = $1",
         [org.id],
@@ -182,13 +204,13 @@ describe.skipIf(!PG_TEST_URL)(
           billing_cycle: "monthly",
         },
       ]);
-      const snapshot = await pool.query(
+      const snapshot = await adminDbPool.query(
         "SELECT state->'billingCheckoutIntentsByOrg'->$1->>'checkoutSessionId' AS cs " +
           "FROM tenant_state_snapshots WHERE scope = 'singleton'",
         [org.id],
       );
       expect(snapshot.rows[0]?.cs).toBe("cs_pg_snapshot_canonical");
-      const projects = await pool.query(
+      const projects = await adminDbPool.query(
         "SELECT name FROM projects WHERE org_id = $1 ORDER BY name",
         [org.id],
       );
@@ -249,7 +271,7 @@ describe.skipIf(!PG_TEST_URL)(
       ).toEqual(["Divergent replica A project", "Divergent replica B project"]);
       await replicaA.flush();
 
-      const canonical = await pool.query(
+      const canonical = await adminDbPool.query(
         "SELECT checkout_session_id, target_plan, billing_cycle " +
           "FROM billing_checkout_intents WHERE org_id = $1",
         [org.id],
@@ -259,13 +281,13 @@ describe.skipIf(!PG_TEST_URL)(
         target_plan: "enterprise",
         billing_cycle: "annual",
       });
-      const snapshot = await pool.query(
+      const snapshot = await adminDbPool.query(
         "SELECT state->'billingCheckoutIntentsByOrg'->$1->>'checkoutSessionId' AS cs " +
           "FROM tenant_state_snapshots WHERE scope = 'singleton'",
         [org.id],
       );
       expect(snapshot.rows[0]?.cs).toBe("cs_pg_divergent_new");
-      const projects = await pool.query(
+      const projects = await adminDbPool.query(
         "SELECT name FROM projects WHERE org_id = $1 ORDER BY name",
         [org.id],
       );
@@ -330,12 +352,12 @@ describe.skipIf(!PG_TEST_URL)(
         expect(store.listProjects(org.id).some((project) => project.id === keptProject.id)).toBe(
           true,
         );
-        const rolledBackInbox = await pool.query(
+        const rolledBackInbox = await adminDbPool.query(
           "SELECT 1 FROM billing_webhook_events WHERE event_key = $1",
           [eventKey],
         );
         expect(rolledBackInbox.rowCount).toBe(0);
-        const rolledBackIntent = await pool.query(
+        const rolledBackIntent = await adminDbPool.query(
           "SELECT checkout_session_id FROM billing_checkout_intents WHERE org_id = $1",
           [org.id],
         );
@@ -371,12 +393,12 @@ describe.skipIf(!PG_TEST_URL)(
       expect(store.getSubscription(org.id)?.planTier).toBe("pro");
       expect(store.getBillingCheckoutIntent(org.id)).toBeNull();
       expect(store.getPendingBillingWebhookEvent(eventKey)).toBeNull();
-      const committedInbox = await pool.query(
+      const committedInbox = await adminDbPool.query(
         "SELECT 1 FROM billing_webhook_events WHERE event_key = $1",
         [eventKey],
       );
       expect(committedInbox.rowCount).toBe(1);
-      const committedIntent = await pool.query(
+      const committedIntent = await adminDbPool.query(
         "SELECT 1 FROM billing_checkout_intents WHERE org_id = $1",
         [org.id],
       );
@@ -398,7 +420,7 @@ describe.skipIf(!PG_TEST_URL)(
       );
       // Simulate another replica replacing the canonical intent after this
       // replica queued a webhook completion for the old provider session.
-      const replacement = await pool.query(
+      const replacement = await adminDbPool.query(
         "INSERT INTO billing_checkout_intents " +
           "(org_id, checkout_session_id, target_plan, billing_cycle, amount_usd, provider, " +
           "provider_session_id, checkout_url, created_at, updated_at) " +
@@ -448,7 +470,7 @@ describe.skipIf(!PG_TEST_URL)(
       );
       await store.flush();
 
-      const canonical = await pool.query(
+      const canonical = await adminDbPool.query(
         "SELECT checkout_session_id, target_plan, billing_cycle " +
           "FROM billing_checkout_intents WHERE org_id = $1",
         [org.id],
@@ -458,7 +480,7 @@ describe.skipIf(!PG_TEST_URL)(
         target_plan: "enterprise",
         billing_cycle: "annual",
       });
-      const inbox = await pool.query(
+      const inbox = await adminDbPool.query(
         "SELECT 1 FROM billing_webhook_events WHERE event_key = $1",
         [eventKey],
       );
