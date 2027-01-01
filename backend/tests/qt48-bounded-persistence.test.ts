@@ -93,8 +93,12 @@ class FakeSnapshotDb implements TenantPersistencePool {
       };
       return { rows: [{ version: "1" }], rowCount: 1 };
     }
-    // Force the normalized-schema probe to fail (its caller treats that as
-    // "schema absent"), keeping this fake focused on the snapshot row.
+    // Normalized-schema probe (QT-98): report the schema absent so hydration
+    // falls back to the snapshot row this fake is built around.
+    if (text.includes("to_regclass")) {
+      return { rows: [{ reg: null }], rowCount: 1 };
+    }
+    // Force any other unexpected statement to fail loudly.
     throw new Error(`Unexpected SQL: ${text}`);
   }
 
