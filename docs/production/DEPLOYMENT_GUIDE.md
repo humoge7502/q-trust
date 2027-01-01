@@ -25,6 +25,13 @@ The October 2026 topology (`deploy/STATUS.md`) relied on a local Windows host ru
 
 Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production startup fails closed if required secrets are missing.
 
+A non-production `NODE_ENV` is not an implicit local-development opt-in.
+Staging/test/development deployments must supply the same real JWT/KMS/billing
+secrets and known development placeholders are rejected (the purpose-scoped
+peppers stay optional during the QT-90 transition; see below).
+`QTRUST_LOCAL_DEV=1` permits disposable local/demo behavior (and is ignored
+when `NODE_ENV=production`).
+
 ### Existing Compose Volumes (QT-98 Upgrade)
 
 `/docker-entrypoint-initdb.d` scripts run only when the PostgreSQL data directory is initialized, so
@@ -55,6 +62,8 @@ RLS and FORCE RLS flags.
 | `QTRUST_MIGRATION_DB_URL` | `migrate` / deploy only | Owner/admin PostgreSQL URI for versioned migrations. Compose passes it only to the one-shot `migrate` container; the API runtime does not receive it. |
 | `QTRUST_REDIS_URL` | `api`, `planner` | Authenticated Redis 7 URI (`rediss://...`) |
 | `QTRUST_JWT_SECRET` | `api` | Random high-entropy secret (`>= 32` characters) |
+| `QTRUST_TENANT_KEY_PEPPER` / `QTRUST_SCAN_TARGET_PEPPER` | `api` | Purpose-scoped peppers (`>= 16` chars when set); optional during transition — absent falls back to `QTRUST_JWT_SECRET` so existing tenant-key digests and scan-target labels keep working |
+| `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` | `api` | Optional comma-separated retired tenant peppers accepted during rotation (lazy rehash) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |
 | `QTRUST_API_KEYS` | `api` | Comma-separated operator API keys (server-side only) |
 | `QTRUST_CORS_ORIGINS` | `api` | Exact allowed frontend origin(s), e.g. `https://app.qtrust.example` |
@@ -64,6 +73,12 @@ RLS and FORCE RLS flags.
 | `QTRUST_BILLING_WEBHOOK_SECRET` | `api` | Stripe / billing provider webhook signing secret |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
+
+**QT-90 pepper cutover (compatible upgrade):**
+1. Existing production deployments may upgrade with `QTRUST_TENANT_KEY_PEPPER` and `QTRUST_SCAN_TARGET_PEPPER` still unset. Both stores fall back to `QTRUST_JWT_SECRET` (the previous effective pepper), so existing tenant-key digests and scan-target labels keep working and boot is not rejected.
+2. Before rotating `QTRUST_JWT_SECRET`, set both dedicated peppers to that same previous effective value (normally the current `QTRUST_JWT_SECRET`, `>= 16` chars) in one release. Do **not** generate fresh random values here: that would invalidate stored tenant-key digests and silently segment scan-target labels.
+3. Once the dedicated values are in place, `QTRUST_JWT_SECRET` can be rotated without affecting tenant keys or scan labels. To rotate the tenant pepper later, set `QTRUST_TENANT_KEY_PEPPER` to a fresh value and `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` to the retired value(s); successful legacy lookups are lazily rehashed to the current pepper. Remove the previous value after the transition window.
+4. Scan-target labels are one-way and cannot be re-derived from history: changing `QTRUST_SCAN_TARGET_PEPPER` to a different value intentionally starts new labels for future scans while old rows remain. If previous pepper material is lost, existing tenant keys must be explicitly reissued; scan-target history cannot be restored. Never put these secrets in `NEXT_PUBLIC_*` variables.
 
 When chain contracts are configured, `GET /ready` also requires at least one
 replica to hold a live indexer leader lease. Followers retry automatically and
