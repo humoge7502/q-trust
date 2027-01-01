@@ -1057,6 +1057,16 @@ export class TenantStore {
     createdBy: string;
     expiresAt?: string | null;
   }): { record: TenantApiKeyRecord; plaintextKey: string } {
+    const rawSecret = randomBytes(24).toString("base64url");
+    const plaintextKey = `qt_ent_${rawSecret}`;
+    const keyPrefix = plaintextKey.slice(0, 14);
+    // API keys are 256-bit random secrets, not user passwords; a keyed
+    // HMAC-SHA256 digest is appropriate (a slow password hash would be an
+    // unnecessary per-request DoS vector).
+    // codeql[js/insufficient-password-hash]
+    // QT-63: derive the digest first so a missing or placeholder tenant pepper
+    // fails closed before any scope-validation error can mask it.
+    const keyHash = createHmac("sha256", tenantKeyPepper()).update(plaintextKey).digest("hex");
     const scopes = [...new Set(params.scopes)];
     if (scopes.length === 0) {
       throw new Error("At least one API key scope is required");
@@ -1066,14 +1076,6 @@ export class TenantStore {
     if (invalidScopes.length > 0) {
       throw new Error(`Unsupported API key scope(s): ${invalidScopes.join(", ")}`);
     }
-    const rawSecret = randomBytes(24).toString("base64url");
-    const plaintextKey = `qt_ent_${rawSecret}`;
-    const keyPrefix = plaintextKey.slice(0, 14);
-    // API keys are 256-bit random secrets, not user passwords; a keyed
-    // HMAC-SHA256 digest is appropriate (a slow password hash would be an
-    // unnecessary per-request DoS vector).
-    // codeql[js/insufficient-password-hash]
-    const keyHash = createHmac("sha256", tenantKeyPepper()).update(plaintextKey).digest("hex");
     const record: TenantApiKeyRecord = {
       id: randomUUID(),
       orgId: params.orgId,
