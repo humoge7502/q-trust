@@ -1,4 +1,4 @@
-const URL_PATTERN = /\b(?:https?|wss?):\/\/[^\s"'<>`]+/gi;
+const URL_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/gi;
 const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const SECRET_QUERY_PATTERN =
   /([?&](?:api[-_]?key|access[-_]?token|key|token|secret|password)=)[^&\s]+/gi;
