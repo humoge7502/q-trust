@@ -7,6 +7,12 @@ import {
   hydrateNormalizedState,
   syncNormalizedState,
 } from "./tenant-normalized-store.js";
+import {
+  DEV_JWT_SECRET,
+  DEV_TENANT_KEY_PEPPER,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 /**
  * Stage 4, 5 & 6 — Multi-Tenant Enterprise Data Store.
@@ -342,6 +348,7 @@ async function loadCanonicalBillingCheckoutIntents(
 }
 
 /**
+
  * QT-100: a billing webhook event id was already committed by another writer.
  * Raised inside the persistence transaction so the in-memory subscription
  * transition is rolled back instead of being applied twice.
@@ -414,13 +421,71 @@ function slugify(name: string): string {
   return base || "org";
 }
 
-/** Server-side pepper for tenant API-key digests (falls back to the JWT secret). */
+/**
+ * Server-side pepper for tenant API-key digests. QT-90 adds a dedicated
+ * purpose-scoped pepper; until an existing deployment sets it, the previous
+ * effective pepper (the JWT secret) remains the fallback so pre-existing
+ * digests keep resolving.
+ */
 function tenantKeyPepper(): string {
-  const p = process.env.QTRUST_TENANT_KEY_PEPPER?.trim();
-  if (p && p.length >= 16) return p;
-  const jwt = process.env.QTRUST_JWT_SECRET?.trim();
-  if (jwt && jwt.length >= 16) return jwt;
-  return "qtrust-tenant-key-pepper-dev-only";
+  const localDev = isExplicitLocalDevelopment();
+  const p = process.env.QTRUST_TENANT_KEY_PEPPER?.trim() ?? "";
+  if (p.length > 0) {
+    if (p.length < 16) {
+      throw new Error("QTRUST_TENANT_KEY_PEPPER must be at least 16 characters when set");
+    }
+    if (!localDev && p === DEV_TENANT_KEY_PEPPER) {
+      throw new Error("QTRUST_TENANT_KEY_PEPPER must not use the known development placeholder");
+    }
+    return p;
+  }
+  const jwt = process.env.QTRUST_JWT_SECRET?.trim() ?? "";
+  if (jwt.length >= 16) {
+    if (!localDev && jwt === DEV_JWT_SECRET) {
+      throw new Error("QTRUST_JWT_SECRET must not use the known development placeholder");
+    }
+    return jwt;
+  }
+  if (localDev) return DEV_TENANT_KEY_PEPPER;
+  throw new Error(
+    `QTRUST_TENANT_KEY_PEPPER (>= 16 chars) or QTRUST_JWT_SECRET must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+  );
+}
+
+/**
+ * QT-90 transition: accept digests made with the previously effective pepper
+ * while rolling out the dedicated one. `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` may
+ * carry one or more comma-separated retired peppers (>=16 chars); the JWT
+ * secret remains an implicit legacy candidate because it was the fallback
+ * pepper before QT-90. A successful legacy lookup is rehashed with the
+ * current pepper below, so credentials migrate without reissue.
+ */
+function legacyTenantKeyPeppers(): string[] {
+  const current = tenantKeyPepper();
+  const candidates: string[] = [];
+  const add = (value: string | undefined): void => {
+    const trimmed = value?.trim();
+    if (trimmed && trimmed.length >= 16 && trimmed !== current && !candidates.includes(trimmed)) {
+      candidates.push(trimmed);
+    }
+  };
+  for (const previous of (process.env.QTRUST_TENANT_KEY_PEPPER_PREVIOUS ?? "").split(",")) {
+    const trimmed = previous.trim();
+    if (trimmed.length === 0) continue;
+    if (trimmed.length < 16) {
+      throw new Error(
+        "QTRUST_TENANT_KEY_PEPPER_PREVIOUS entries must be at least 16 characters when set",
+      );
+    }
+    if (trimmed === DEV_TENANT_KEY_PEPPER && !isExplicitLocalDevelopment()) {
+      throw new Error(
+        "QTRUST_TENANT_KEY_PEPPER_PREVIOUS must not use the known development placeholder",
+      );
+    }
+    add(trimmed);
+  }
+  add(process.env.QTRUST_JWT_SECRET);
+  return candidates;
 }
 
 function hashAuditEntry(entry: {
@@ -759,15 +824,6 @@ export class TenantStore {
   async hydrateFromPostgres(): Promise<boolean> {
     const pool = this.persistencePool();
     if (!pool) return false;
-    await pool.query(
-      "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-    );
-    // D-02: snapshot rows carry a monotonically increasing version so a
-    // writer that started from an older snapshot fails loudly instead of
-    // overwriting newer state. Existing deployments get the column in place.
-    await pool.query(
-      "ALTER TABLE tenant_state_snapshots ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0",
-    );
     const res = await pool.query(
       "SELECT state, version FROM tenant_state_snapshots WHERE scope = 'singleton'",
     );
@@ -780,12 +836,7 @@ export class TenantStore {
     // The snapshot row stays authoritative for legacy/back-compat and extra
     // stores not yet normalized (security events), and holds the row version
     // used for D-02 conflict detection.
-    let normalized: TenantStoreSnapshot | null = null;
-    try {
-      normalized = await hydrateNormalizedState(pool);
-    } catch {
-      normalized = null;
-    }
+    const normalized = await hydrateNormalizedState(pool);
     if (normalized) {
       if (snapshotState) {
         normalized.securityEvents = [...(snapshotState.securityEvents ?? [])];
@@ -856,12 +907,6 @@ export class TenantStore {
         await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
           TENANT_SNAPSHOT_LOCK_KEY,
         ]);
-        await client.query(
-          "CREATE TABLE IF NOT EXISTS tenant_state_snapshots (scope TEXT PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-        );
-        await client.query(
-          "ALTER TABLE tenant_state_snapshots ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0",
-        );
         const existing = await client.query(
           "SELECT version FROM tenant_state_snapshots WHERE scope = 'singleton' FOR UPDATE",
         );
@@ -936,6 +981,7 @@ export class TenantStore {
             completion,
           );
         }
+
         await client.query("COMMIT");
         committed = true;
         if (stateChanged) {
@@ -1178,14 +1224,37 @@ export class TenantStore {
     if (!plaintextKey) return null;
     // API keys are 256-bit random secrets, not user passwords; the keyed
     // digest here is the same lookup digest created in createTenantApiKey.
+    const currentPepper = tenantKeyPepper();
     // codeql[js/insufficient-password-hash]
-    const presented = createHmac("sha256", tenantKeyPepper()).update(plaintextKey).digest();
+    const presented = createHmac("sha256", currentPepper).update(plaintextKey).digest();
+    const legacyPresented = legacyTenantKeyPeppers().map((pepper) => {
+      // API keys are 256-bit random secrets, not user passwords; the legacy
+      // lookup uses the same keyed HMAC-SHA256 digest, never a password hash.
+      // codeql[js/insufficient-password-hash]
+      return createHmac("sha256", pepper).update(plaintextKey).digest();
+    });
     let found: TenantApiKeyRecord | null = null;
+    let needsRehash = false;
     for (const record of this.apiKeys.values()) {
       const stored = Buffer.from(record.keyHash, "hex");
       if (stored.length === presented.length && timingSafeEqual(stored, presented)) {
         found = record;
+        needsRehash = false;
+      } else if (
+        found === null &&
+        legacyPresented.some(
+          (legacy) => stored.length === legacy.length && timingSafeEqual(stored, legacy),
+        )
+      ) {
+        found = record;
+        needsRehash = true;
       }
+    }
+    if (found && needsRehash) {
+      // Lazily upgrade the at-rest digest to the current dedicated pepper; the
+      // next snapshot flush persists it. Until then the legacy lookup remains
+      // valid, so a crash before persistence cannot lock the key out.
+      found.keyHash = presented.toString("hex");
     }
     return found;
   }
@@ -1580,6 +1649,7 @@ export class TenantStore {
         cloneValue(completion.previousIntent),
       );
     }
+
     if (params.auditEntryId) {
       const logs = this.auditLogsByOrg.get(params.orgId);
       const index = logs?.findIndex((entry) => entry.id === params.auditEntryId) ?? -1;
@@ -1691,6 +1761,7 @@ export class TenantStore {
         delete merged.billingCheckoutIntentsByOrg;
       }
     }
+
     this.importState(merged);
     // importState resets in-memory caches. Pending billing work and the
     // processed cache are not part of the snapshot, so preserve them across

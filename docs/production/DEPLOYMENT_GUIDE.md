@@ -25,13 +25,45 @@ The October 2026 topology (`deploy/STATUS.md`) relied on a local Windows host ru
 
 Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production startup fails closed if required secrets are missing.
 
+A non-production `NODE_ENV` is not an implicit local-development opt-in.
+Staging/test/development deployments must supply the same real JWT/KMS/billing
+secrets and known development placeholders are rejected (the purpose-scoped
+peppers stay optional during the QT-90 transition; see below).
+`QTRUST_LOCAL_DEV=1` permits disposable local/demo behavior (and is ignored
+when `NODE_ENV=production`).
+
+### Existing Compose Volumes (QT-98 Upgrade)
+
+`/docker-entrypoint-initdb.d` scripts run only when the PostgreSQL data directory is initialized, so
+role provisioning is not left to those scripts. Compose runs `postgres` -> `migrate` -> `db-role` ->
+`api` for both fresh and existing volumes. `db-role` runs the idempotent
+`ops/postgres/99_app_role.sh` after migrations on every startup:
+
+```bash
+docker compose up -d
+docker compose logs migrate db-role
+```
+
+Set a `POSTGRES_APP_PASSWORD` distinct from the bootstrap `POSTGRES_PASSWORD`; the two must never be
+the same. The one-shot `db-role` service creates/updates the `NOSUPERUSER NOCREATEDB NOCREATEROLE
+NOREPLICATION NOBYPASSRLS` runtime role, revokes schema `CREATE`, grants DML only, revokes all
+privileges on `schema_migrations`, and sets default privileges for future tables. The one-shot
+`migrate` service receives the bootstrap/admin URI; the runtime API container explicitly clears
+`POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` and `QTRUST_MIGRATION_DB_URL` from its inherited
+environment. The runtime role must not own tenant tables; normalized sync/hydration verifies owner,
+RLS and FORCE RLS flags.
+
 | Variable | Service | Requirement |
 |---|---|---|
 | `NODE_ENV` | `api`, `frontend` | `production` |
-| `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI (non-superuser role, SSL enabled) |
-| `QTRUST_MIGRATION_DB_URL` | `migrate` / deploy | Owner/admin PostgreSQL URI for versioned SQL migrations. Compose passes it only to the one-shot `migrate` container; the API runtime receives `QTRUST_PG_URL` only. |
+| `POSTGRES_PASSWORD` | `postgres`, `migrate`, `db-role` | Bootstrap/admin password; never passed to the runtime API container |
+| `POSTGRES_APP_USER` / `POSTGRES_APP_PASSWORD` | `db-role`, Compose interpolation | Restricted runtime role (`qtrust_app` default) and a password distinct from `POSTGRES_PASSWORD` |
+| `QTRUST_PG_URL` | `api` | PostgreSQL 16 connection URI for the non-superuser role without `BYPASSRLS`, SSL enabled; Compose uses `POSTGRES_APP_USER` / `POSTGRES_APP_PASSWORD` |
+| `QTRUST_MIGRATION_DB_URL` | `migrate` / deploy only | Owner/admin PostgreSQL URI for versioned migrations. Compose passes it only to the one-shot `migrate` container; the API runtime does not receive it. |
 | `QTRUST_REDIS_URL` | `api`, `planner` | Authenticated Redis 7 URI (`rediss://...`) |
 | `QTRUST_JWT_SECRET` | `api` | Random high-entropy secret (`>= 32` characters) |
+| `QTRUST_TENANT_KEY_PEPPER` / `QTRUST_SCAN_TARGET_PEPPER` | `api` | Purpose-scoped peppers (`>= 16` chars when set); optional during transition — absent falls back to `QTRUST_JWT_SECRET` so existing tenant-key digests and scan-target labels keep working |
+| `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` | `api` | Optional comma-separated retired tenant peppers accepted during rotation (lazy rehash) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |
 | `QTRUST_API_KEYS` | `api` | Comma-separated operator API keys (server-side only) |
 | `QTRUST_CORS_ORIGINS` | `api` | Exact allowed frontend origin(s), e.g. `https://app.qtrust.example` |
@@ -42,6 +74,12 @@ Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production st
 | `QTRUST_STRIPE_WEBHOOK_SECRET` | `api` | Stripe webhook endpoint signing secret (distinct from the internal secret) |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
+
+**QT-90 pepper cutover (compatible upgrade):**
+1. Existing production deployments may upgrade with `QTRUST_TENANT_KEY_PEPPER` and `QTRUST_SCAN_TARGET_PEPPER` still unset. Both stores fall back to `QTRUST_JWT_SECRET` (the previous effective pepper), so existing tenant-key digests and scan-target labels keep working and boot is not rejected.
+2. Before rotating `QTRUST_JWT_SECRET`, set both dedicated peppers to that same previous effective value (normally the current `QTRUST_JWT_SECRET`, `>= 16` chars) in one release. Do **not** generate fresh random values here: that would invalidate stored tenant-key digests and silently segment scan-target labels.
+3. Once the dedicated values are in place, `QTRUST_JWT_SECRET` can be rotated without affecting tenant keys or scan labels. To rotate the tenant pepper later, set `QTRUST_TENANT_KEY_PEPPER` to a fresh value and `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` to the retired value(s); successful legacy lookups are lazily rehashed to the current pepper. Remove the previous value after the transition window.
+4. Scan-target labels are one-way and cannot be re-derived from history: changing `QTRUST_SCAN_TARGET_PEPPER` to a different value intentionally starts new labels for future scans while old rows remain. If previous pepper material is lost, existing tenant keys must be explicitly reissued; scan-target history cannot be restored. Never put these secrets in `NEXT_PUBLIC_*` variables.
 
 When chain contracts are configured, `GET /ready` also requires at least one
 replica to hold a live indexer leader lease. Followers retry automatically and
@@ -59,11 +97,12 @@ cannot race the new leader.
 3. `backend/src/db/migrations/002_enterprise_saas.sql` (Multi-tenant schema + FORCE RLS)
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
-6. `backend/src/db/migrations/009_indexer_readiness.sql` (indexer readiness/cursor columns)
-7. `backend/src/db/migrations/011_billing_webhook_inbox.sql` (Durable billing webhook inbox committed atomically with subscription updates)
-8. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
-9. `backend/src/db/migrations/018_indexer_dead_letters.sql` (indexer event claims and poison-event dead letters)
-10. `backend/src/db/migrations/019_indexer_reorg_reconstruction.sql` (reorg `created_block_number` reconstruction)
+6. `backend/src/db/migrations/005_tenant_state_snapshots.sql` (tenant snapshot state and versioning)
+7. `backend/src/db/migrations/009_indexer_readiness.sql` (indexer readiness/cursor columns)
+8. `backend/src/db/migrations/011_billing_webhook_inbox.sql` (Durable billing webhook inbox committed atomically with subscription updates)
+9. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
+10. `backend/src/db/migrations/018_indexer_dead_letters.sql` (indexer event claims and poison-event dead letters)
+11. `backend/src/db/migrations/019_indexer_reorg_reconstruction.sql` (reorg `created_block_number` reconstruction)
 
 Numbered migrations from `005` onward are applied by the QT-85 migration
 runner; the billing inbox (`011`) and indexer schema migrations (`009`, `017`,
@@ -73,9 +112,8 @@ The baseline schema and legacy files `001`–`004` remain available to
 `/docker-entrypoint-initdb.d/` for fresh instances. The versioned migration
 runner (below) owns all upgrades: Compose's one-shot `migrate` service applies
 the numbered migrations in version order with the owner/service role before
-the API starts (on existing databases as well as fresh ones). Migration 018
-and migration 011 (along with 009, 017 and 019) are intentionally **not**
-mounted into initdb:
+the API starts (on existing databases as well as fresh ones). Migrations 005,
+009, 011 (billing webhook inbox), 017, 018 and 019 are intentionally **not** mounted into initdb:
 initdb runs before the one-shot migrate service, so extra indexer-owned tables
 on a fresh volume would no longer match the frozen legacy baseline
 `schema.sql` + `001`–`004` that the QT-85 runner adopts. Existing databases
@@ -83,6 +121,11 @@ must run the migration runner before starting the indexer. The indexer runtime
 role is DML-only and must not execute schema DDL; a missing or outdated schema
 disables indexing and falls back to direct RPC reads until the migration
 runner has applied the indexer-owned tables and columns.
+
+Migration `005_tenant_state_snapshots.sql` creates the snapshot table and adds
+its `version` column to existing volumes as the admin-owned migration path.
+The QT-98 `db-role` provisioning below makes the API runtime role DML-only and
+never grants schema DDL.
 
 ### Versioned Migration Runner (QT-85)
 
@@ -99,17 +142,17 @@ transaction. A partial schema, missing table/column/index/constraint/RLS policy,
 adoption is refused or rolled back and can be re-run cleanly after repair or restore.
 
 The `migrate` container receives only `QTRUST_MIGRATION_DB_URL`; it does not inherit the API
-runtime's `.env` file. The API container explicitly clears both `POSTGRES_PASSWORD` and
-`QTRUST_MIGRATION_DB_URL`, but with default Compose values both the `api` and `migrate` URLs are
-still derived from `POSTGRES_USER`/`POSTGRES_PASSWORD`, so the API receives the bootstrap
-credential in `QTRUST_PG_URL`. Clearing the two variables does not remove a credential already
-embedded in `QTRUST_PG_URL`. Setting `QTRUST_PG_URL` in `.env` alone has no effect on Compose
-because the `environment:` block overrides `env_file`; use `QTRUST_COMPOSE_PG_URL` (read by the
-base file and the auto-loaded override) to point the API at a separately provisioned database, and
-keep `QTRUST_MIGRATION_DB_URL` for the owner connection. Default Compose values therefore do
-**not** separate credentials: full runtime/migration role separation (a distinct least-privilege
-application role) is delivered by the QT-98 `db-role` provisioning rollout stacked on this migration
-runner. Never give the runtime container the bootstrap-admin credential in production.
+runtime's `.env` file. The API container explicitly clears `POSTGRES_PASSWORD`,
+`POSTGRES_APP_PASSWORD` and `QTRUST_MIGRATION_DB_URL`, and with QT-98's `db-role` service its
+default `QTRUST_PG_URL` is derived from the distinct least-privilege `POSTGRES_APP_USER` /
+`POSTGRES_APP_PASSWORD` role (never the bootstrap-admin credential). Setting `QTRUST_PG_URL` in
+`.env` alone has no effect on Compose because the `environment:` block overrides `env_file`. In
+hosted mode set `QTRUST_COMPOSE_APP_PG_URL` (application-role runtime DSN) for the API and
+`QTRUST_COMPOSE_ADMIN_PG_URL` (owner-role DSN) for the `migrate` and `db-role` services; a single
+shared DSN cannot satisfy both roles. The API container always clears `QTRUST_MIGRATION_DB_URL`
+so it never receives the owner connection.
+`db-role` runs after `migrate` on every startup (including existing volumes) and grants only DML to
+the runtime role; never give the runtime container the bootstrap-admin credential in production.
 
 ```bash
 # Development/source checkout from the repository root. The CLI reads

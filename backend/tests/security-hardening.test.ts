@@ -200,12 +200,27 @@ describe("Security hardening — billing plan activation & trusted keys", () => 
     expect(issues.some((i) => i.includes("QTRUST_JWT_SECRET"))).toBe(true);
     expect(issues.some((i) => i.includes("QTRUST_KMS_MASTER_KEY"))).toBe(true);
     expect(issues.some((i) => i.includes("QTRUST_BILLING_WEBHOOK_SECRET"))).toBe(true);
+    // QT-90 transition: existing deployments without the new purpose peppers
+    // must keep booting via the legacy JWT-derived effective pepper.
+    expect(issues.some((i) => i.includes("QTRUST_TENANT_KEY_PEPPER"))).toBe(false);
+    expect(issues.some((i) => i.includes("QTRUST_SCAN_TARGET_PEPPER"))).toBe(false);
+
+    expect(
+      enterpriseConfigIssues({
+        NODE_ENV: "production",
+        QTRUST_JWT_SECRET: "j".repeat(40),
+        QTRUST_KMS_MASTER_KEY: "a".repeat(64),
+        QTRUST_BILLING_WEBHOOK_SECRET: "b".repeat(32),
+      } as NodeJS.ProcessEnv),
+    ).toEqual([]);
 
     const ok = enterpriseConfigIssues({
       NODE_ENV: "production",
       QTRUST_JWT_SECRET: "j".repeat(40),
       QTRUST_KMS_MASTER_KEY: "a".repeat(64),
       QTRUST_BILLING_WEBHOOK_SECRET: "b".repeat(32),
+      QTRUST_TENANT_KEY_PEPPER: "c".repeat(32),
+      QTRUST_SCAN_TARGET_PEPPER: "d".repeat(32),
     } as NodeJS.ProcessEnv);
     expect(ok).toEqual([]);
   });

@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Type } from "@sinclair/typebox";
-import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { PACKAGE_VERSION } from "../config.js";
 import { isUnboundOperatorKey, requireApiKey, requireOperatorKey } from "../middleware/auth.js";
 import {
@@ -31,10 +31,14 @@ import {
   type LedgerEntry,
 } from "../services/evidence-store.js";
 import {
+  ScanHistoryOperationConflictError,
   appendScanHistory,
   hashScanTarget,
+  resolveScanOperationIdentity,
+  scanOperationPrincipal,
   scanHistoryStore,
   type ScanHistoryEntry,
+  type ScanOperationIdentity,
 } from "../services/scan-history-store.js";
 import {
   ScanRequestSchema,
@@ -182,13 +186,75 @@ export async function validateScanDirectory(rawDir: string): Promise<string> {
 }
 
 
-/** A failed history write must never fail the scan that produced it. */
-async function recordScan(log: FastifyBaseLogger, entry: ScanHistoryEntry): Promise<void> {
+/**
+ * Transient history failures must never fail the scan that produced them;
+ * reusing an operation id for a different request must be rejected.
+ */
+async function recordScan(
+  log: FastifyBaseLogger,
+  entry: ScanHistoryEntry,
+  operation?: ScanOperationIdentity,
+): Promise<void> {
   try {
-    await appendScanHistory(entry);
+    await appendScanHistory(
+      entry,
+      2_000,
+      operation
+        ? {
+            operationId: operation.operationId,
+            operationNamespace: operation.operationNamespace,
+            requestHash: operation.requestHash,
+          }
+        : undefined,
+    );
   } catch (err) {
+    if (err instanceof ScanHistoryOperationConflictError) throw err;
     log.warn({ err }, "scan history append failed");
   }
+}
+
+/**
+ * QT-105: namespace a forwarded operation id by the verified principal,
+ * method, path and canonical request body. The proxy generates the raw id and
+ * forwards it to this same backend. A caller-supplied id is never allowed to
+ * collide with another principal's history or with a different request.
+ */
+function requestedScanOperation(request: FastifyRequest): ScanOperationIdentity | undefined {
+  const raw = request.headers["x-qtrust-operation-id"];
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 200) return undefined;
+  const path = request.url.split("?")[0] ?? request.url;
+  return resolveScanOperationIdentity(
+    scanOperationPrincipal(request.operatorAuth),
+    request.method,
+    path,
+    raw,
+    request.body,
+  );
+}
+
+/**
+ * Reject reuse of an operation id for a different canonical request before
+ * the scan and its quota are consumed. A same-request retry is allowed
+ * through and the append below becomes an idempotent no-op.
+ */
+async function guardScanOperation(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<unknown> {
+  const operation = requestedScanOperation(request);
+  if (!operation) return undefined;
+  try {
+    const state = await scanHistoryStore.checkOperation(operation);
+    if (state === "conflict") {
+      return reply.code(409).send({
+        error: new ScanHistoryOperationConflictError().message,
+        code: "scan_operation_conflict",
+      });
+    }
+  } catch (err) {
+    request.log.warn({ err }, "scan operation conflict check failed");
+  }
+  return undefined;
 }
 
 /** Return a stable label without disclosing the host filesystem layout. */
@@ -203,7 +269,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/source", {
-    preHandler: [requireApiKey, requireOperatorKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, guardScanOperation, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -237,12 +303,12 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
     const findings = Array.isArray(result.findings) ? result.findings : [];
     const timestamp = new Date().toISOString();
-    await recordScan(request.log, { targetHash: hashScanTarget(resolvedDir), type: "source", timestamp, count: findings.length });
+    await recordScan(request.log, { targetHash: hashScanTarget(resolvedDir), type: "source", timestamp, count: findings.length }, requestedScanOperation(request));
     return { directory: publicScanTarget(resolvedDir), findings, scanType: "source", timestamp };
   });
 
   app.post("/v1/scan/manifests", {
-    preHandler: [requireApiKey, requireOperatorKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, guardScanOperation, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -276,12 +342,12 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
     const findings = Array.isArray(result.findings) ? result.findings : [];
     const timestamp = new Date().toISOString();
-    await recordScan(request.log, { targetHash: hashScanTarget(resolvedDir), type: "manifests", timestamp, count: findings.length });
+    await recordScan(request.log, { targetHash: hashScanTarget(resolvedDir), type: "manifests", timestamp, count: findings.length }, requestedScanOperation(request));
     return { directory: publicScanTarget(resolvedDir), findings, scanType: "manifests", timestamp };
   });
 
   app.post("/v1/scan/full", {
-    preHandler: [requireApiKey, requireOperatorKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, guardScanOperation, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanFullRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -325,12 +391,12 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     }
     const allFindings = Array.isArray(result.findings) ? result.findings : [];
     const timestamp = new Date().toISOString();
-    await recordScan(request.log, { targetHash: hashScanTarget(resolvedTarget), type: "full", timestamp, count: allFindings.length });
+    await recordScan(request.log, { targetHash: hashScanTarget(resolvedTarget), type: "full", timestamp, count: allFindings.length }, requestedScanOperation(request));
     return { target: publicScanTarget(resolvedTarget), findings: allFindings, scanType: "full", timestamp };
   });
 
   app.post("/v1/scan/repo", {
-    preHandler: [requireApiKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, guardScanOperation, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: ScanRepoRequestSchema,
@@ -358,7 +424,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
         type: scanType,
         timestamp,
         count: result.findings.length,
-      });
+      }, requestedScanOperation(request));
       return {
         repo: result.repo,
         ...(result.ref ? { ref: result.ref } : {}),
@@ -383,7 +449,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/snippet", {
-    preHandler: [requireApiKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, guardScanOperation, enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       body: ScanSnippetRequestSchema,
@@ -409,7 +475,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
       type: "snippet",
       timestamp: result.timestamp,
       count: result.findings.length,
-    });
+    }, requestedScanOperation(request));
     return result;
   });
 

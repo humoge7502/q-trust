@@ -12,7 +12,14 @@ import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
 import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js";
 import { fetchWithRetry } from "./services/upstream.js";
-import { appendScanHistory, hashScanTarget } from "./services/scan-history-store.js";
+import { randomUUID } from "node:crypto";
+import {
+  ScanHistoryOperationConflictError,
+  appendScanHistory,
+  hashScanTarget,
+  resolveScanOperationIdentity,
+  scanOperationPrincipal,
+} from "./services/scan-history-store.js";
 import { registerScannerRoutes } from "./routes/scanner.js";
 import { registerDependencyRoutes } from "./routes/dependencies.js";
 import { registerEngineRoutes } from "./routes/engine.js";
@@ -33,10 +40,13 @@ import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerJsonBodyParser } from "./plugins/json-body-parser.js";
 import { registerMetrics } from "./plugins/metrics.js";
 import { registerAuditLog } from "./plugins/audit.js";
+import { securityEventSink } from "./services/security-events.js";
 import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
 import { assertRuntimeConfig } from "./services/runtime-config.js";
 import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
+import { verifyAccessToken } from "./services/enterprise-auth.js";
+import { resolveRateLimitMax } from "./services/rate-limit-config.js";
 import { installErrorHandler } from "./services/error-handler.js";
 
 dotenv.config({ quiet: true });
@@ -103,13 +113,44 @@ export function resolveTrustProxy(): boolean | number | string {
  * probe of random URLs is still counted somewhere rather than sharing one
  * global bucket with legitimate traffic.
  */
+function verifiedBearerBucket(request: FastifyRequest): string | null {
+  const authorization = request.headers.authorization;
+  if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) return null;
+  const token = authorization.slice("Bearer ".length).trim();
+  if (!token) return null;
+  try {
+    // Signature, issuer, expiry and the process-local revocation set are
+    // verified synchronously on the request hot path. Shared-Redis revocation
+    // is still enforced by the route auth preHandler; this bucket only needs a
+    // trustworthy, stable identity, never the raw token.
+    const claims = verifyAccessToken(token);
+    if (
+      !claims ||
+      typeof claims.orgId !== "string" ||
+      claims.orgId.length === 0 ||
+      typeof claims.sub !== "string" ||
+      claims.sub.length === 0
+    ) {
+      return null;
+    }
+    return `jwt:${claims.orgId}:${claims.sub}`;
+  } catch {
+    return null;
+  }
+}
+
 export async function rateLimitKey(request: FastifyRequest): Promise<string> {
   const pattern = request.routeOptions?.url;
   const route =
     typeof pattern === "string" && pattern.length > 0
       ? pattern
       : (request.url.split("?")[0] ?? request.url);
-  return `${request.ip}:${route}:${await presentedKeyBucketForRateLimit(request)}`;
+  const apiBucket = await presentedKeyBucketForRateLimit(request);
+  const credentialBucket =
+    apiBucket !== "anon" && apiBucket !== "k?"
+      ? apiBucket
+      : (verifiedBearerBucket(request) ?? apiBucket);
+  return `${request.ip}:${route}:${credentialBucket}`;
 }
 
 /**
@@ -190,12 +231,12 @@ export async function buildServer(): Promise<FastifyInstance> {
   // F-06 durability: hydrate the in-memory TenantStore from the PostgreSQL
   // snapshot when a database is configured, and flush state changes before a
   // response is sent so a restart does not lose tenant data.
-  try {
-    if (await tenantStore.hydrateFromPostgres()) {
-      server.log.info("TenantStore hydrated from PostgreSQL snapshot");
-    }
-  } catch (err) {
-    server.log.warn({ err }, "TenantStore hydration failed; continuing in-memory");
+  // QT-98: fail startup when persistence hydration rejects (for example a
+  // privileged DB role or a failed normalized RLS check). Continuing in-memory
+  // would acknowledge tenant writes that are not durable and could fall back to
+  // the global cross-tenant snapshot.
+  if (await tenantStore.hydrateFromPostgres()) {
+    server.log.info("TenantStore hydrated from PostgreSQL snapshot");
   }
   // False positive: @fastify/rate-limit is registered globally below for every
   // route (120 req/min default); this hook persists internal tenant state and
@@ -243,6 +284,11 @@ export async function buildServer(): Promise<FastifyInstance> {
   server.addHook("onClose", async () => {
     try {
       await tenantStore.flush();
+    } catch {
+      // best-effort on shutdown
+    }
+    try {
+      await securityEventSink.close();
     } catch {
       // best-effort on shutdown
     }
@@ -305,8 +351,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   await server.register(helmet, { contentSecurityPolicy: false, hsts: { maxAge: 15552000 } });
   server.register(cors, { origin: CORS_ORIGINS.includes("*") ? true : CORS_ORIGINS, methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"] });
 
+  const rateLimitMax = resolveRateLimitMax(process.env);
   const rateLimitOptions = {
-    max: Number(process.env.QTRUST_RATE_LIMIT_MAX) || 120,
+    max: rateLimitMax,
     timeWindow: "1 minute",
     // Per-route buckets. The default key is the caller IP only, which made
     // every request from the shared tunnel count against the lowest route
@@ -324,16 +371,16 @@ export async function buildServer(): Promise<FastifyInstance> {
     // the request to this generator and inherits it into every per-route
     // limit, so this one definition covers the whole surface.
     keyGenerator: (request: FastifyRequest) => rateLimitKey(request),
-    // Redis is shared across API replicas when explicitly configured. In
-    // production a Redis storage error rejects the request rather than silently
-    // disabling abuse protection; local development remains available during a
-    // laptop Redis outage.
+    // Redis is shared across API replicas when explicitly configured. A Redis
+    // storage error must never silently disable abuse protection, so limiter
+    // errors fail closed in every environment. The Redis client's error
+    // listener logs the underlying failure.
     ...(redis ? {
       redis,
-      skipOnError: process.env.NODE_ENV !== "production",
+      skipOnError: false,
     } : {}),
   };
-  if (process.env.QTRUST_RATE_LIMIT_MAX === "0") {
+  if (rateLimitMax === 0) {
     server.register(rateLimit, { global: false });
   } else {
     server.register(rateLimit, rateLimitOptions);
@@ -399,10 +446,34 @@ export async function buildServer(): Promise<FastifyInstance> {
       ) {
         return;
       }
+      // QT-105: authenticate before deriving the operation namespace. The
+      // upstream still re-validates the same credential, but the hosted layer
+      // must not use anything from an unverified caller as an idempotency
+      // scope, and must not forward a caller-chosen operation id.
+      const verdict = await requireApiKey(request, reply);
+      if (verdict !== undefined) return reply;
       try {
         const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
         const key = request.headers["x-api-key"];
         if (typeof key === "string" && key) headers["x-api-key"] = key;
+        // QT-105: one operation id per INBOUND request, generated before the
+        // retry loop. Every tunnel retry of this request therefore shares it,
+        // so a scan the origin applied but whose response was lost cannot add
+        // a second history row when the retry succeeds.
+        const rawOperationId = randomUUID();
+        // The upstream is the operator-side instance of this same backend, and
+        // it records its own history row. Forwarding the server-generated raw
+        // id lets both layers derive the same principal-scoped key and
+        // converge on one row when they share the Postgres store. Any
+        // client-supplied value is overwritten, never trusted.
+        headers["x-qtrust-operation-id"] = rawOperationId;
+        const operation = resolveScanOperationIdentity(
+          scanOperationPrincipal(request.operatorAuth),
+          request.method,
+          path,
+          rawOperationId,
+          request.body,
+        );
         const upstream = await fetchWithRetry(`${scannerProxy}${request.url}`, {
           method: request.method,
           headers,
@@ -444,8 +515,18 @@ export async function buildServer(): Promise<FastifyInstance> {
               type: path.slice("/v1/scan/".length),
               timestamp: new Date().toISOString(),
               count: findings,
+            }, 2_000, {
+              operationId: operation.operationId,
+              operationNamespace: operation.operationNamespace,
+              requestHash: operation.requestHash,
             });
           } catch (err) {
+            if (err instanceof ScanHistoryOperationConflictError) {
+              return reply.code(409).send({
+                error: err.message,
+                code: "scan_operation_conflict",
+              });
+            }
             server.log.warn({ err, path }, "proxied scan history append failed");
           }
         }
