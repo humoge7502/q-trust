@@ -29,16 +29,15 @@ services:
       - PORT=3001
       - HOST=0.0.0.0
       - QTRUST_REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379
-      # QTRUST_COMPOSE_PG_URL points the API (and migrate, below) at the same
-      # hosted/separately provisioned database; without it Compose derives a
-      # local URL from the bootstrap role. Credential separation (distinct
-      # least-privilege app role vs owner role) requires QT-98's db-role setup.
-      - QTRUST_PG_URL=${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}
-      # The admin/migration connection is for the one-shot migrate service only.
-      # Clear both values explicitly because the shared env_file would otherwise
-      # pass the bootstrap-admin secret and host-provided migration URL into the
-      # runtime API container.
+      # QTRUST_COMPOSE_APP_PG_URL provides the API runtime connection string
+      # (application-role DSN). QTRUST_COMPOSE_ADMIN_PG_URL is used by
+      # migrate/db-role as the admin DSN; keep them separate (QT-98).
+      - QTRUST_PG_URL=${QTRUST_COMPOSE_APP_PG_URL:-postgres://${POSTGRES_APP_USER:-qtrust_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}
+      # The bootstrap-admin password, app password and migration URI belong to
+      # the one-shot migrate/db-role services only; they stay out of the runtime
+      # container because QTRUST_COMPOSE_ADMIN_PG_URL carries only migrate/db-role DSN.
       - POSTGRES_PASSWORD=
+      - POSTGRES_APP_PASSWORD=
       - QTRUST_MIGRATION_DB_URL=
       - QTRUST_PLANNER_URL=http://planner:8000
       - QTRUST_CODEBERT_URL=http://ml-inference:8010
@@ -64,6 +63,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      db-role:
+        condition: service_completed_successfully
     networks:
       - qtrust-net
 
@@ -76,11 +77,32 @@ services:
     restart: "no"
     environment:
       - NODE_ENV=production
-      - QTRUST_MIGRATION_DB_URL=${QTRUST_MIGRATION_DB_URL:-${QTRUST_COMPOSE_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}}
+      - QTRUST_MIGRATION_DB_URL=${QTRUST_MIGRATION_DB_URL:-${QTRUST_COMPOSE_ADMIN_PG_URL:-postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}}}
     command: ["node", "dist/db/migrate.js"]
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - qtrust-net
+
+  db-role:
+    image: postgres:16-alpine
+    container_name: qtrust-db-role
+    restart: "no"
+    environment:
+      # Same admin URI as migrate, so a hosted-mode override provisions the
+      # role on the same database that received the migrations.
+      - QTRUST_MIGRATION_DB_URL=postgres://${POSTGRES_USER:-qtrust}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-qtrust}
+      - POSTGRES_USER=${POSTGRES_USER:-qtrust}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      - POSTGRES_APP_USER=${POSTGRES_APP_USER:-qtrust_app}
+      - POSTGRES_APP_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env and differ from POSTGRES_PASSWORD}
+    volumes:
+      - ./ops/postgres/99_app_role.sh:/opt/qtrust/99_app_role.sh:ro
+    entrypoint: ["sh", "/opt/qtrust/99_app_role.sh"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     networks:
       - qtrust-net
 

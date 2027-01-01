@@ -43,7 +43,8 @@ site is publicly reachable.
   caller's `x-api-key`, so the local API enforces the same policy. Everything
   else runs on Vercel, including planner calls through `QTRUST_PLANNER_URL`.
 - The local API container was switched to the hosted Postgres with
-  `docker-compose.override.yml` (`QTRUST_COMPOSE_PG_URL` in `.env`), so one
+  `docker-compose.override.yml` (`QTRUST_COMPOSE_APP_PG_URL` for the API runtime,
+  `QTRUST_COMPOSE_ADMIN_PG_URL` for migrate/db-role, in `.env`), so one
   Neon database backs both the local indexer and the deployed API.
 - **Public compute for anonymous visitors.** The frontend proxy
   (`frontend/src/lib/api-route-policy.ts`) classifies scanner, evidence
