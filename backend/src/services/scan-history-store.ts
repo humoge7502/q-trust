@@ -15,22 +15,46 @@
 import { createHash, createHmac } from "node:crypto";
 import pg from "pg";
 import { PG_URL } from "../config.js";
+import {
+  DEV_JWT_SECRET,
+  DEV_SCAN_TARGET_PEPPER,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 const { Pool } = pg;
 
 /**
  * Server-side pepper for scan-target labels (QT-35). Mirrors the tenant-key
- * pepper pattern: dedicated env first, then the JWT secret (required >= 32
- * chars in production), then a clearly-marked dev-only constant so local
- * runs stay deterministic. Read per call so rotation takes effect without a
- * restart of the module.
+ * pepper pattern: dedicated env first, then the previous effective pepper
+ * (the JWT secret, required >= 32 chars in production) so existing labels
+ * keep their continuity during the QT-90 transition, then a clearly-marked
+ * dev-only constant so local runs stay deterministic. Read per call so
+ * rotation takes effect without a restart of the module.
  */
 function scanTargetPepper(): string {
-  const dedicated = process.env.QTRUST_SCAN_TARGET_PEPPER?.trim();
-  if (dedicated && dedicated.length >= 16) return dedicated;
-  const jwt = process.env.QTRUST_JWT_SECRET?.trim();
-  if (jwt && jwt.length >= 16) return jwt;
-  return "qtrust-scan-target-pepper-dev-only";
+  const localDev = isExplicitLocalDevelopment();
+  const dedicated = process.env.QTRUST_SCAN_TARGET_PEPPER?.trim() ?? "";
+  if (dedicated.length > 0) {
+    if (dedicated.length < 16) {
+      throw new Error("QTRUST_SCAN_TARGET_PEPPER must be at least 16 characters when set");
+    }
+    if (!localDev && dedicated === DEV_SCAN_TARGET_PEPPER) {
+      throw new Error("QTRUST_SCAN_TARGET_PEPPER must not use the known development placeholder");
+    }
+    return dedicated;
+  }
+  const jwt = process.env.QTRUST_JWT_SECRET?.trim() ?? "";
+  if (jwt.length >= 16) {
+    if (!localDev && jwt === DEV_JWT_SECRET) {
+      throw new Error("QTRUST_JWT_SECRET must not use the known development placeholder");
+    }
+    return jwt;
+  }
+  if (localDev) return DEV_SCAN_TARGET_PEPPER;
+  throw new Error(
+    `QTRUST_SCAN_TARGET_PEPPER (>= 16 chars) or QTRUST_JWT_SECRET must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+  );
 }
 
 /**

@@ -14,6 +14,11 @@ import {
   isSharedRedisReady,
   warnProcessLocalFallback,
 } from "./shared-redis.js";
+import {
+  DEV_JWT_SECRET,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 /**
  * Stage 4 & 5 — Enterprise User Authentication & Token Service.
@@ -132,12 +137,17 @@ export function resetRevokedAccessTokens(): void {
 function jwtSecret(): Buffer {
   const raw = process.env.QTRUST_JWT_SECRET?.trim();
   if (raw && raw.length >= 32) {
+    if (!isExplicitLocalDevelopment() && raw === DEV_JWT_SECRET) {
+      throw new Error("QTRUST_JWT_SECRET must not use the known development placeholder");
+    }
     return Buffer.from(raw, "utf8");
   }
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("QTRUST_JWT_SECRET (>= 32 chars) must be configured in production");
+  if (isExplicitLocalDevelopment()) {
+    return Buffer.from(DEV_JWT_SECRET, "utf8");
   }
-  return Buffer.from("qtrust-enterprise-dev-jwt-secret-change-in-prod-v1", "utf8");
+  throw new Error(
+    `QTRUST_JWT_SECRET (>= 32 chars) must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+  );
 }
 
 /** Hash password with scrypt + random 16-byte salt. */
