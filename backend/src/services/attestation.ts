@@ -281,7 +281,7 @@ async function reconcileRelayerReceipt(
   txHash: `0x${string}`,
   scope: string,
   operation: string,
-  releaseHold: () => Promise<void> = async () => undefined,
+  releaseHold: () => Promise<void> = () => Promise.resolve(),
 ): Promise<void> {
   let backoffMs = RECEIPT_RECONCILE_RETRY_MIN_MS;
   try {
@@ -325,7 +325,7 @@ async function confirmRelayerReceipt(
   txHash: `0x${string}`,
   scope: string,
   operation: string,
-  releaseHold: () => Promise<void> = async () => undefined,
+  releaseHold: () => Promise<void> = () => Promise.resolve(),
 ) {
   let receipt: TransactionReceipt;
   try {

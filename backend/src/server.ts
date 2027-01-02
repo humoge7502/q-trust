@@ -555,7 +555,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerCertifyRoutes(server);
   await registerAssuranceRoutes(server);
   await registerRelayRoutes(server);
-  registerScannerRoutes(server);
+  await registerScannerRoutes(server);
   await registerDependencyRoutes(server);
   await registerEngineRoutes(server);
   await registerAiMigrationRoutes(server);
@@ -597,7 +597,7 @@ if (isStandalone) {
       }
       if (chainChecks.length > 0 && mismatched.length === chainChecks.length) {
         throw new Error(
-          `All configured RPC endpoints report a chain ID other than ${chainChecks[0]!.expectedChainId}`,
+          `All configured RPC endpoints report a chain ID other than ${chainChecks[0].expectedChainId}`,
         );
       }
       await startIndexer();

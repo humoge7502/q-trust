@@ -342,7 +342,7 @@ export class RelayerSerialQueue {
     }
     let lease: HeldRelayerLease | null = null;
     let renewalTimer: ReturnType<typeof setInterval> | undefined;
-    let renewalInFlight: Promise<void> | null = null;
+    const renewalState: { inFlight: Promise<void> | null } = { inFlight: null };
     try {
       lease = await this.acquireLease();
       if (lease) {
@@ -351,13 +351,13 @@ export class RelayerSerialQueue {
         renewalTimer = setInterval(() => {
           if (renewing || heldLease.isReleased) return;
           renewing = true;
-          renewalInFlight = heldLease
+          renewalState.inFlight = heldLease
             .renew()
             .then(() => undefined)
             .catch(() => undefined)
             .finally(() => {
               renewing = false;
-              renewalInFlight = null;
+              renewalState.inFlight = null;
             });
         }, this.renewalIntervalMs());
         renewalTimer.unref?.();
@@ -365,7 +365,7 @@ export class RelayerSerialQueue {
       return await task(lease ?? this.processLocalLease);
     } finally {
       if (renewalTimer) clearInterval(renewalTimer);
-      if (renewalInFlight) await renewalInFlight;
+      if (renewalState.inFlight) await renewalState.inFlight;
       if (lease) await lease.release();
       this.releaseSlot();
       this.pending -= 1;

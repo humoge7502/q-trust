@@ -70,7 +70,7 @@ export async function anchorEvidenceHead(
   const head = await store.head();
   if (!head) return null;
 
-  const evidenceRoot = `0x${head.integrityHash}` as `0x${string}`;
+  const evidenceRoot: `0x${string}` = `0x${head.integrityHash}`;
   const entryCount = BigInt(head.chainIndex);
   const owner = relayerAddress();
 
@@ -94,11 +94,17 @@ export async function anchorEvidenceHead(
       functionName: "getEvidence",
       args: [evidenceId],
     })
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    .catch((err: any) => {
+    .catch((err: unknown) => {
+      const e = err as { shortMessage?: unknown; message?: unknown } | null | undefined;
+      const message =
+        typeof e?.shortMessage === "string"
+          ? e.shortMessage
+          : typeof e?.message === "string"
+            ? e.message
+            : "";
       // A revert here means "not found"; treat it as absent. Anything else is
       // genuinely unknown, so let it propagate rather than anchoring blindly.
-      if (String(err?.shortMessage ?? err?.message ?? "").includes("EvidenceNotFound")) return null;
+      if (message.includes("EvidenceNotFound")) return null;
       throw err;
     });
   if (existing) return { evidenceId, chainIndex: head.chainIndex, integrityHash: head.integrityHash, submitted: false };
@@ -152,12 +158,15 @@ export async function readLatestAnchor(): Promise<AnchorHead | null> {
   // no legitimate revert for "not found". Swallowing a transport failure would
   // report an RPC outage as chain_head_not_anchored, hiding the outage from the
   // operator. Let it throw so the route answers evidence_anchor_unavailable.
-  const ids = (await client.readContract({
+  const rawIds: unknown = await client.readContract({
     address: registry,
     abi: EvidenceRegistryAbi,
     functionName: "getEvidenceByOwner",
     args: [relayerAddress()],
-  })) as readonly `0x${string}`[];
+  });
+  const ids: readonly `0x${string}`[] = Array.isArray(rawIds)
+    ? (rawIds as readonly `0x${string}`[])
+    : [];
   if (!ids || ids.length === 0) return null;
 
   const evidenceId = ids[ids.length - 1];
@@ -351,9 +360,7 @@ async function acquireEvidenceAnchorLease(
   if (!evidenceAnchorLeaderAllowed()) return null;
   return {
     ttlMs,
-    async renew() {
-      return true;
-    },
+    renew: () => Promise.resolve(true),
     async assertHeld() {},
     async release() {},
   };

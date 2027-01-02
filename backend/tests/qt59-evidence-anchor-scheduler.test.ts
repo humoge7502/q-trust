@@ -413,7 +413,7 @@ describe("QT-59 scheduled evidence anchoring", () => {
 
   it("bounds stalled anchor Redis renewal during shutdown", async () => {
     vi.useFakeTimers();
-    redis.client.eval.mockImplementationOnce(() => new Promise<number>(() => {}));
+    redis.client.eval.mockImplementationOnce(() => new Promise<1 | 0>(() => {}));
     const onError = vi.fn();
     const stop = startEvidenceAnchorScheduler({
       intervalMs: 10_000,
@@ -436,7 +436,7 @@ describe("QT-59 scheduled evidence anchoring", () => {
 
   it("bounds stalled anchor Redis release during shutdown", async () => {
     vi.useFakeTimers();
-    redis.client.eval.mockImplementationOnce(() => new Promise<number>(() => {}));
+    redis.client.eval.mockImplementationOnce(() => new Promise<1 | 0>(() => {}));
     const run = vi.fn().mockResolvedValue(null);
     const stop = startEvidenceAnchorScheduler({ intervalMs: 10_000, run });
     await vi.advanceTimersByTimeAsync(10_000);

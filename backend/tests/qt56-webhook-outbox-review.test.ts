@@ -254,7 +254,7 @@ describe("QT-56 review — subscription secret is mandatory in every environment
       const { registerWebhookRoutes } = await import("../src/routes/webhooks.js");
       const { default: Fastify } = await import("fastify");
       const app = Fastify({ logger: false });
-      await app.register(registerWebhookRoutes, null);
+      await registerWebhookRoutes(app, null);
       const address = `0x${"1".repeat(40)}`;
       const headers = { "x-api-key": "webhook-operator-key" };
       try {
