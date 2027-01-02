@@ -308,10 +308,18 @@ describe("verifyCredential — fail-closed", () => {
     const result = await verifyCredential(vc);
     expect(result.valid).toBe(true);
     expect(result.checked.signature).toBe(true);
-    const options = vi.mocked(https.request).mock.calls[0][0] as { hostname: string; servername: string; headers: { host: string } };
+    const rawOptions: unknown = vi.mocked(https.request).mock.calls[0][0];
+    if (typeof rawOptions !== "object" || rawOptions === null || rawOptions instanceof URL) {
+      throw new Error("expected https.request to receive connection options");
+    }
+    const options = rawOptions as https.RequestOptions;
     expect(options.hostname).toBe("93.184.216.34");
     expect(options.servername).toBe("qtrust.example");
-    expect(options.headers.host).toBe("qtrust.example");
+    const headers = options.headers;
+    if (!headers || Array.isArray(headers) || !("host" in headers)) {
+      throw new Error("expected https.request to receive a host header");
+    }
+    expect(headers.host).toBe("qtrust.example");
   });
 
   it("rejects did:web issuers when DNS resolves to a private address", async () => {

@@ -20,6 +20,16 @@ import {
   type RevocationState,
 } from "../src/services/certification.js";
 
+
+const FRESH = {
+  source: "indexer" as const,
+  observedHead: null,
+  snapshotBlock: null,
+  snapshotVerified: false,
+  indexerReadiness: null,
+};
+
+
 const ORG = "0x1111111111111111111111111111111111111111" as Address;
 const NOW = new Date("2026-10-24T12:00:00.000Z");
 
@@ -72,7 +82,7 @@ function makeDeps(overrides: Partial<CertificationDeps> = {}): CertificationDeps
     configured: true,
   };
   return {
-    summary: async () => ({
+    summary: async () => ({ ...FRESH,
       org: ORG,
       asset_count: 1,
       migration_counts: { total: 1, verified: 1, unverified: 0 },
@@ -85,9 +95,9 @@ function makeDeps(overrides: Partial<CertificationDeps> = {}): CertificationDeps
       },
       source: "indexer",
     }),
-    assets: async () => ({ items: [ASSET], total: 1, offset: 0, limit: 200 }),
-    migrations: async () => ({ items: [MIGRATION], total: 1, offset: 0, limit: 200 }),
-    attestations: async () => ({ items: [ATTESTATION], total: 1, offset: 0, limit: 200 }),
+    assets: async () => ({ ...FRESH, items: [ASSET], total: 1, offset: 0, limit: 200 }),
+    migrations: async () => ({ ...FRESH, items: [MIGRATION], total: 1, offset: 0, limit: 200 }),
+    attestations: async () => ({ ...FRESH, items: [ATTESTATION], total: 1, offset: 0, limit: 200 }),
     audit: async () => ({
       org_address: ORG,
       exists: true,
@@ -189,16 +199,16 @@ describe("certification bundle issuance", () => {
 
   it("refuses to certify an org with no registered assets", async () => {
     const deps = makeDeps({
-      summary: async () => ({
+      summary: async () => ({ ...FRESH,
         org: ORG,
         asset_count: 0,
         migration_counts: { total: 0, verified: 0, unverified: 0 },
         latest_audit: null,
         source: "rpc",
       }),
-      assets: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
-      migrations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
-      attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
+      assets: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
+      migrations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
+      attestations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
       audit: async () => ({ org_address: ORG, exists: false, result: "None", result_code: 0, timestamp: 0 }),
       // Root present + checked so the assets gate is the only refusal (Phase 6
       // made a missing/unchecked root a refusal under every policy).
@@ -271,7 +281,7 @@ describe("certification bundle issuance", () => {
 
   it("refuses under the strict policy when migrations are unverified", async () => {
     const deps = makeDeps({
-      summary: async () => ({
+      summary: async () => ({ ...FRESH,
         org: ORG,
         asset_count: 1,
         migration_counts: { total: 4, verified: 1, unverified: 3 },
@@ -308,21 +318,26 @@ describe("certification bundle issuance", () => {
       asset_id: "0x" + i.toString(16).padStart(64, "0"),
     }));
     const deps = makeDeps({
-      summary: async () => ({
+      summary: async () => ({ ...FRESH,
         org: ORG,
         asset_count: 30,
         migration_counts: { total: 0, verified: 0, unverified: 0 },
         latest_audit: null,
         source: "indexer",
       }),
-      assets: async (_org, offset, limit) => ({
-        items: many.slice(offset, offset + limit),
-        total: many.length,
-        offset,
-        limit,
-      }),
-      migrations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
-      attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
+      assets: async (_org, offset, limit) => {
+        if (offset === undefined || limit === undefined) {
+          throw new Error("expected explicit pagination parameters");
+        }
+        return { ...FRESH,
+          items: many.slice(offset, offset + limit),
+          total: many.length,
+          offset,
+          limit,
+        };
+      },
+      migrations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
+      attestations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
       audit: async () => ({ org_address: ORG, exists: false, result: "None", result_code: 0, timestamp: 0 }),
     });
     const bundle = await issueCertification(

@@ -487,9 +487,9 @@ export class RelayerGuard {
   supportsDurableHolds(): boolean {
     const persistence = this.persistence;
     return Boolean(
-      persistence?.loadPendingHolds &&
-        persistence.savePendingHold &&
-        persistence.deletePendingHold,
+      typeof persistence?.loadPendingHolds === "function" &&
+        typeof persistence.savePendingHold === "function" &&
+        typeof persistence.deletePendingHold === "function",
     );
   }
 

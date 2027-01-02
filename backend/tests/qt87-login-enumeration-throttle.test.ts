@@ -22,7 +22,7 @@ describe("QT-87 login enumeration and per-account throttling", () => {
 
   beforeAll(async () => {
     const { buildServer } = await import("../src/server.js");
-    app = await buildServer({ logger: false });
+    app = await buildServer();
     await app.ready();
   });
 

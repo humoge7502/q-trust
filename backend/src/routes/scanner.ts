@@ -102,7 +102,8 @@ async function runInspector(args: string[]): Promise<InspectorResult> {
       killSignal: "SIGKILL",
       env: subprocessEnv({ forward: ["QTRUST_INSPECTOR_PATH"] }),
     });
-    return JSON.parse(stdout);
+    const parsed: unknown = JSON.parse(stdout);
+    return parsed as InspectorResult;
   });
 }
 
@@ -263,7 +264,7 @@ function publicScanTarget(resolvedPath: string): string {
 }
 
 export async function registerScannerRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/v1/health", async () => {
+  app.get("/v1/health", () => {
     // QT-15: report the real package version (was a stale "1.0.0" literal).
     return { status: "ok", version: PACKAGE_VERSION, services: { scanner: true, risk: true, compliance: true } };
   });
@@ -485,7 +486,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     // F5 pattern applied to keyed routes and bounds CPU per endpoint.
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: RiskScoreSchema, response: { 200: ScoredFindingsResponseSchema } },
-  }, async (request) => {
+  }, (request) => {
     const { findings } = request.body as { findings: InspectorFinding[] };
     const scored = findings.map(computeRiskFinding);
     return { findings: scored };
@@ -508,7 +509,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
         }),
       },
     },
-  }, async (request) => {
+  }, (request) => {
     const { findings } = request.body as { findings: InspectorFinding[] };
     const scored = findings.map(computeRiskFinding);
     const critical = scored.filter((f) => f.riskLevel === "CRITICAL").length;
@@ -564,7 +565,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
     preHandler: [requireApiKey, enforceUsageQuota("reports")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: RiskScoreSchema },
-  }, async (request) => {
+  }, (request) => {
     const { findings } = request.body as { findings: InspectorFinding[] };
     const frameworks = ["NIST", "CNSA"];
     const reports: Record<string, any> = {};

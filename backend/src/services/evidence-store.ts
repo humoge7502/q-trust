@@ -570,7 +570,7 @@ export async function verifyStoreBatched(
   return verifyBatchedEntries(
     snapshotThroughIndex,
     options?.batchSize,
-    async (after, limit, throughIndex) => {
+    (after, limit, throughIndex) => {
       const batch: LedgerEntry[] = [];
       for (const entry of entries) {
         if (typeof entry.chainIndex === "number") {
@@ -579,7 +579,7 @@ export async function verifyStoreBatched(
         batch.push(entry);
         if (batch.length >= limit) break;
       }
-      return batch;
+      return Promise.resolve(batch);
     },
   );
 }
@@ -1005,7 +1005,7 @@ function createJsonlStore(): EvidenceStore {
 
   load();
 
-  async function readHead(): Promise<{ chainIndex: number; integrityHash: string } | null> {
+  function readHead(): { chainIndex: number; integrityHash: string } | null {
     const last = chain.length ? chain[chain.length - 1] : null;
     return last ? { chainIndex: last.chainIndex, integrityHash: last.integrityHash } : null;
   }
@@ -1016,6 +1016,8 @@ function createJsonlStore(): EvidenceStore {
       // JSONL appends are synchronous; there is no owned handle to release.
     },
     async append(data, options) {
+      // Keep validation/storage failures asynchronous like the Postgres store.
+      await Promise.resolve();
       const limits = evidenceLimitsFromEnv();
       assertEvidencePayloadBounds(data, limits);
       const orgId = options?.orgId ?? orgIdFromData(data);
@@ -1068,19 +1070,19 @@ function createJsonlStore(): EvidenceStore {
     async find(chainIndex) {
       return chain.find((entry) => entry.chainIndex === chainIndex) ?? null;
     },
-    async countForOrg(orgId) {
-      return orgTotals.get(orgId) ?? 0;
+    countForOrg(orgId) {
+      return Promise.resolve(orgTotals.get(orgId) ?? 0);
     },
     async verifyBatched(options = {}) {
       const explicitBound = normalizeThroughChainIndex(options.throughChainIndex);
       const snapshotThroughIndex =
         explicitBound !== undefined
           ? explicitBound
-          : (await readHead())?.chainIndex ?? null;
+          : readHead()?.chainIndex ?? null;
       return verifyBatchedEntries(
         snapshotThroughIndex,
         options.batchSize,
-        async (after, limit, throughIndex) => {
+        (after, limit, throughIndex) => {
           let low = 0;
           let high = chain.length;
           while (low < high) {
@@ -1098,7 +1100,7 @@ function createJsonlStore(): EvidenceStore {
             if (typeof entry.chainIndex === "number" && entry.chainIndex > throughIndex) break;
             batch.push(entry);
           }
-          return batch;
+          return Promise.resolve(batch);
         },
       );
     },

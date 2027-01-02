@@ -15,7 +15,7 @@ describe("GET /health", () => {
   it("returns liveness even when the relayer key is absent", async () => {
     const { default: Fastify } = await import("fastify");
     const app = Fastify({ logger: false });
-    await app.register(registerHealthRoutes);
+    await registerHealthRoutes(app);
 
     const response = await app.inject({ method: "GET", url: "/health" });
 
@@ -40,7 +40,7 @@ describe("GET /ready (QT-16)", () => {
   async function readyApp(deps: ReadinessDeps) {
     const { default: Fastify } = await import("fastify");
     const app = Fastify({ logger: false });
-    await app.register(registerHealthRoutes, deps);
+    await registerHealthRoutes(app, deps);
     return app;
   }
 

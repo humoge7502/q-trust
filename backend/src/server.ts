@@ -393,12 +393,12 @@ export async function buildServer(): Promise<FastifyInstance> {
   }
 
   registerSentryHooks(server);
-  registerMetrics(server);
   registerAuditLog(server);
 
   await server.register(swagger, {
     openapi: { info: { title: "Q-Trust API", version: PACKAGE_VERSION, description: "Q-Trust supply-chain verification API." }, servers: [{ url: process.env.QTRUST_PUBLIC_URL ?? "http://localhost:3001" }] },
   });
+  registerMetrics(server);
   await server.register(swaggerUi, { routePrefix: "/docs" });
 
   // REG-18: /docs (Swagger UI) and the raw OpenAPI JSON map the whole API
@@ -555,7 +555,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerCertifyRoutes(server);
   await registerAssuranceRoutes(server);
   await registerRelayRoutes(server);
-  registerScannerRoutes(server);
+  await registerScannerRoutes(server);
   await registerDependencyRoutes(server);
   await registerEngineRoutes(server);
   await registerAiMigrationRoutes(server);
@@ -597,7 +597,7 @@ if (isStandalone) {
       }
       if (chainChecks.length > 0 && mismatched.length === chainChecks.length) {
         throw new Error(
-          `All configured RPC endpoints report a chain ID other than ${chainChecks[0]!.expectedChainId}`,
+          `All configured RPC endpoints report a chain ID other than ${chainChecks[0].expectedChainId}`,
         );
       }
       await startIndexer();

@@ -6,6 +6,16 @@ import {
   type CertificationDeps,
 } from "../src/services/certification.js";
 
+
+const FRESH = {
+  source: "indexer" as const,
+  observedHead: null,
+  snapshotBlock: null,
+  snapshotVerified: false,
+  indexerReadiness: null,
+};
+
+
 const ORG = "0x1111111111111111111111111111111111111111" as Address;
 const NOW = new Date("2026-10-24T12:00:00.000Z");
 const ANCHOR_HASH = "0x" + "f".repeat(64);
@@ -44,7 +54,7 @@ const ATTESTATION = {
 
 function makeDeps(overrides: Partial<CertificationDeps> = {}): CertificationDeps {
   return {
-    summary: async () => ({
+    summary: async () => ({ ...FRESH,
       org: ORG,
       asset_count: 1,
       migration_counts: { total: 1, verified: 1, unverified: 0 },
@@ -57,9 +67,9 @@ function makeDeps(overrides: Partial<CertificationDeps> = {}): CertificationDeps
       },
       source: "indexer",
     }),
-    assets: async () => ({ items: [ASSET], total: 1, offset: 0, limit: 200 }),
-    migrations: async () => ({ items: [MIGRATION], total: 1, offset: 0, limit: 200 }),
-    attestations: async () => ({ items: [ATTESTATION], total: 1, offset: 0, limit: 200 }),
+    assets: async () => ({ ...FRESH, items: [ASSET], total: 1, offset: 0, limit: 200 }),
+    migrations: async () => ({ ...FRESH, items: [MIGRATION], total: 1, offset: 0, limit: 200 }),
+    attestations: async () => ({ ...FRESH, items: [ATTESTATION], total: 1, offset: 0, limit: 200 }),
     audit: async () => ({
       org_address: ORG,
       exists: true,
@@ -87,7 +97,7 @@ beforeEach(() => {
 describe("QT-107 certification evidence coverage", () => {
   it("signs truncation coverage metadata and caveats when pages exceed the limit", async () => {
     const deps = makeDeps({
-      summary: async () => ({
+      summary: async () => ({ ...FRESH,
         org: ORG,
         asset_count: 5,
         migration_counts: { total: 3, verified: 3, unverified: 0 },
@@ -100,9 +110,9 @@ describe("QT-107 certification evidence coverage", () => {
         },
         source: "indexer",
       }),
-      assets: async () => ({ items: [ASSET], total: 5, offset: 0, limit: 1 }),
-      migrations: async () => ({ items: [MIGRATION], total: 3, offset: 0, limit: 1 }),
-      attestations: async () => ({ items: [ATTESTATION], total: 4, offset: 0, limit: 1 }),
+      assets: async () => ({ ...FRESH, items: [ASSET], total: 5, offset: 0, limit: 1 }),
+      migrations: async () => ({ ...FRESH, items: [MIGRATION], total: 3, offset: 0, limit: 1 }),
+      attestations: async () => ({ ...FRESH, items: [ATTESTATION], total: 4, offset: 0, limit: 1 }),
     });
     const bundle = await issueCertification({ org: ORG, now: NOW, evidence_limit: 1 }, deps);
     expect(bundle.claims.evidence_coverage).toEqual({
@@ -149,7 +159,7 @@ describe("QT-107 certification evidence coverage", () => {
     ["unsafe", Number.MAX_SAFE_INTEGER + 1],
   ])("refuses to sign an evidence source with a %s total", async (_label, total) => {
     const deps = makeDeps({
-      assets: async () => ({ items: [ASSET], total, offset: 0, limit: 200 }),
+      assets: async () => ({ ...FRESH, items: [ASSET], total, offset: 0, limit: 200 }),
     });
     await expect(issueCertification({ org: ORG, now: NOW }, deps)).rejects.toThrow(
       /inconsistent asset counts/,
@@ -159,7 +169,7 @@ describe("QT-107 certification evidence coverage", () => {
   it("validates every evidence stream's page total", async () => {
     for (const field of ["assets", "migrations", "attestations"] as const) {
       const deps = makeDeps({
-        [field]: async () => ({
+        [field]: async () => ({ ...FRESH,
           items: field === "assets" ? [ASSET] : field === "migrations" ? [MIGRATION] : [ATTESTATION],
           total: 0.5,
           offset: 0,
@@ -190,7 +200,7 @@ describe("QT-107 certification evidence coverage", () => {
 
   it("requires complete to be true only for exact equality of counts", async () => {
     const deps = makeDeps({
-      assets: async () => ({ items: [ASSET], total: 2, offset: 0, limit: 1 }),
+      assets: async () => ({ ...FRESH, items: [ASSET], total: 2, offset: 0, limit: 1 }),
     });
     const bundle = await issueCertification({ org: ORG, now: NOW, evidence_limit: 1 }, deps);
     const revokedClaim = JSON.parse(JSON.stringify(bundle)) as typeof bundle;

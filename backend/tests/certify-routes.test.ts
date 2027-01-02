@@ -89,7 +89,19 @@ describe("POST /v1/certify", () => {
 
   it("maps a refused issuance to 409 with the policy reasons", async () => {
     vi.mocked(issueCertification).mockRejectedValue(
-      new CertificationRefusedError("refused", ["no registered assets"], { id: "p" }),
+      new CertificationRefusedError("refused", ["no registered assets"], {
+        id: "p",
+        version: "1.0.0",
+        description: "test policy",
+        require_asset_evidence: true,
+        require_audit: false,
+        max_audit_age_days: 365,
+        reject_failed_audit: true,
+        min_verified_migration_ratio: 0,
+        require_revocation_root: true,
+        max_validity_days: 90,
+        default_validity_days: 30,
+      }),
     );
     const app = await buildApp();
     const res = await app.inject({ method: "POST", url: "/v1/certify", payload: { org: ORG } });

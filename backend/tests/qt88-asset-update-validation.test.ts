@@ -12,7 +12,7 @@ describe("QT-88 enterprise asset PATCH validation", () => {
 
   beforeAll(async () => {
     ({ buildServer } = await import("../src/server.js"));
-    app = await buildServer({ logger: false });
+    app = await buildServer();
     await app.ready();
   });
 

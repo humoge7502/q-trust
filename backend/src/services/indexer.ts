@@ -95,7 +95,11 @@ interface OutstandingFailure {
   status: "retrying" | "dead_lettered";
 }
 
-function failureKey(specKey: string, txHash: unknown, logIndex: unknown): string {
+function failureKey(
+  specKey: string,
+  txHash: string | null | undefined,
+  logIndex: string | number | null | undefined,
+): string {
   return `${specKey}|${String(txHash ?? "").toLowerCase()}|${String(logIndex ?? 0)}`;
 }
 
@@ -546,7 +550,13 @@ async function recordApplyFailure(
 async function loadOutstandingFailures(): Promise<Map<string, OutstandingFailure>> {
   const failures = new Map<string, OutstandingFailure>();
   if (!pool) return failures;
-  const res = await pool.query(
+  const res = await pool.query<{
+    spec_key: string | null;
+    tx_hash: string | null;
+    log_index: string | number | null;
+    block_number: string | number | null;
+    status: string | null;
+  }>(
     `SELECT spec_key, tx_hash, log_index, block_number, status
        FROM indexer_dead_letters
       WHERE status IN ('retrying', 'dead_lettered')`,
@@ -640,7 +650,7 @@ function publishIndexerCompleteness(
  */
 async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
   if (!pool) return null;
-  const res = await pool.query(
+  const res = await pool.query<{ block_number: string; block_hash: string }>(
     `SELECT block_number, block_hash FROM processed_blocks ORDER BY block_number DESC LIMIT $1`,
     [REORG_CHECK_DEPTH],
   );
@@ -679,7 +689,7 @@ async function detectAndHandleReorg(spec: EventSpec): Promise<bigint | null> {
   const rewindTo = await withLeaderLease(async (client) => {
     let target = fork;
     for (const table of ["assets", "attestations", "migrations", "audits"]) {
-      const purged = await client.query(
+      const purged = await client.query<{ created_block_number: string | number | null }>(
         `DELETE FROM ${table} WHERE block_number >= $1 RETURNING created_block_number`,
         [fork],
       );
@@ -879,7 +889,7 @@ function scheduleHeartbeat(gen: number, token: string, epoch: bigint): void {
 async function acquireLeader(gen: number): Promise<boolean> {
   if (!pool || !started || gen !== indexerGeneration) return false;
   const token = randomUUID();
-  const res = await pool.query(
+  const res = await pool.query<{ lease_epoch: string | number }>(
     "INSERT INTO indexer_leader_lease (lease_name, holder_id, lease_epoch, expires_at, updated_at) " +
       "VALUES ($1, $2, 1, now() + ($3::bigint * interval '1 millisecond'), now()) " +
       "ON CONFLICT (lease_name) DO UPDATE SET " +
@@ -955,7 +965,12 @@ async function withLeaderLease<T>(
 /** Cluster readiness: true when any replica currently owns an unexpired lease. */
 export async function checkIndexerLeaseAlive(): Promise<boolean> {
   if (!pool) return false;
-  const res = await pool.query(
+  const res = await pool.query<{
+    key: string;
+    block: string;
+    chain_id: number;
+    scan_complete: boolean;
+  }>(
     "SELECT 1 FROM indexer_leader_lease WHERE lease_name=$1 AND expires_at > now()",
     [INDEXER_LEASE_NAME],
   );
@@ -998,7 +1013,7 @@ async function getUnifiedCursor(): Promise<{ cursor: bigint; hasStored: boolean 
   if (blocks.size !== 1) return { cursor: fallback, hasStored: false };
   let cursor: bigint;
   try {
-    cursor = BigInt([...blocks][0]!);
+    cursor = BigInt([...blocks][0]);
   } catch {
     return { cursor: fallback, hasStored: false };
   }
@@ -1805,7 +1820,7 @@ export async function isIndexerReadable(
 async function indexerHasUnresolvedFailure(): Promise<boolean> {
   if (!pool) return true;
   try {
-    const res = await pool.query(
+    const res = await pool.query<{ has_gap: boolean }>(
       `SELECT EXISTS (
          SELECT 1 FROM indexer_dead_letters
           WHERE status IN ('retrying', 'dead_lettered')

@@ -55,7 +55,14 @@ vi.mock("viem", async (importOriginal) => {
 const { relaySignedAudit, getAuditNonce, EIP712_AUDIT_DOMAIN, EIP712_AUDIT_TYPES } =
   await import("../src/services/attestation.js");
 const { recoverTypedDataAddress } = await import("viem");
-const { __mockCalls: calls } = await import("../src/services/rpc-pool.js");
+type RpcMockCalls = {
+  readContract: ReturnType<typeof vi.fn>;
+  writeContract: ReturnType<typeof vi.fn>;
+  waitForTransactionReceipt: ReturnType<typeof vi.fn>;
+};
+const { __mockCalls: calls } = (await import("../src/services/rpc-pool.js")) as unknown as {
+  __mockCalls: RpcMockCalls;
+};
 
 function validPayload() {
   return {

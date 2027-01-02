@@ -103,7 +103,7 @@ describe("QT-05 — evidence ledger public projection + cached verification", ()
     } = await import("../src/services/evidence-store.js");
     clearChainVerifyCacheForTests();
     const entries: LedgerEntry[] = [];
-    let listCalls = 0;
+    let batchCalls = 0;
     const store: EvidenceStore = {
       mode: "jsonl",
       async append(data) {
@@ -119,7 +119,6 @@ describe("QT-05 — evidence ledger public projection + cached verification", ()
         return full;
       },
       async list() {
-        listCalls += 1;
         return [...entries];
       },
       async listRecent(limit) {
@@ -131,19 +130,40 @@ describe("QT-05 — evidence ledger public projection + cached verification", ()
       async find(chainIndex) {
         return entries.find((e) => e.chainIndex === chainIndex) ?? null;
       },
+      async close() {
+        // JSONL owns no external handle.
+      },
+      async countForOrg() {
+        return entries.length;
+      },
+      async verifyBatched() {
+        batchCalls += 1;
+        const last = entries[entries.length - 1];
+        return {
+          valid: true,
+          chainLength: entries.length,
+          head: last ?? null,
+          snapshotThroughIndex: last?.chainIndex ?? null,
+          verifiedThroughIndex: last?.chainIndex ?? null,
+        };
+      },
+      async head() {
+        const last = entries[entries.length - 1];
+        return last ? { chainIndex: last.chainIndex, integrityHash: last.integrityHash } : null;
+      },
     };
     await store.append({ scanTarget: "x" });
     const first = await verifyChainCached(store);
     expect(first.valid).toBe(true);
     expect(first.chainLength).toBe(1);
-    const callsAfterFirst = listCalls;
+    const callsAfterFirst = batchCalls;
     const second = await verifyChainCached(store);
     expect(second.valid).toBe(true);
-    expect(listCalls).toBe(callsAfterFirst); // cache hit: no full re-list
+    expect(batchCalls).toBe(callsAfterFirst); // cache hit: no re-verification
     await store.append({ scanTarget: "y" });
     const third = await verifyChainCached(store);
     expect(third.chainLength).toBe(2);
-    expect(listCalls).toBeGreaterThan(callsAfterFirst); // head changed: re-verify
+    expect(batchCalls).toBeGreaterThan(callsAfterFirst); // head changed: re-verify
     clearChainVerifyCacheForTests();
   });
 
@@ -566,7 +586,7 @@ describe("QT-24 — subscription cap, production secret, upsert dedupe", () => {
       const { registerWebhookRoutes } = await import("../src/routes/webhooks.js");
       const { default: Fastify } = await import("fastify");
       const app = Fastify({ logger: false });
-      await app.register(registerWebhookRoutes, null);
+      await registerWebhookRoutes(app, null);
       const address = `0x${"1".repeat(40)}`;
       const headers = { "x-api-key": "webhook-operator-key" };
       try {

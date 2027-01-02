@@ -269,7 +269,7 @@ export async function presentedKeyBucketForRateLimit(
   if (!consumeSessionLookupBudget(request.ip ?? 'unknown', now)) return sync;
   try {
     const session = await validateSession(provided);
-    if (!session || !(await sessionIssuerStillValid(session))) return sync;
+    if (!session || !sessionIssuerStillValid(session)) return sync;
     const keys = configuredApiKeys();
     let bucket = `s${session.keyFingerprint}`;
     for (let i = 0; i < keys.length; i++) {
@@ -336,11 +336,11 @@ function resolveTenantKey(plaintextKey: string): TenantKeyResolution {
  *  - keyless local dev (no static keys, non-production): nothing to check
  *    against, sessions stay governed by TTL + absolute max age only.
  */
-async function sessionIssuerStillValid(session: {
+function sessionIssuerStillValid(session: {
   keyFingerprint: string;
   org?: OrgBinding;
   issuer?: 'static' | 'tenant-key';
-}): Promise<boolean> {
+}): boolean {
   const keys = configuredApiKeys();
   for (const k of keys) {
     if (safeEquals(keyFingerprint(k.key), session.keyFingerprint)) return true;
@@ -450,7 +450,7 @@ export async function requireApiKey(
     // miss, and a hit slides the session's expiry window forward
     // (sliding-window semantics live in operator-sessions.ts).
     const session = await validateSession(providedKey);
-    if (session && (await sessionIssuerStillValid(session))) {
+    if (session && sessionIssuerStillValid(session)) {
       request.operatorAuth = {
         type: 'session',
         keyFingerprint: session.keyFingerprint,
@@ -514,7 +514,7 @@ export async function requireStaticApiKey(
     // Distinguish "this is a session token" from "this is garbage" so the
     // operator sees WHY the mint failed instead of a generic 401.
     const session = await validateSession(providedKey);
-    if (session && (await sessionIssuerStillValid(session))) {
+    if (session && sessionIssuerStillValid(session)) {
       return reply.code(401).send({
         error: 'Session tokens cannot mint sessions — authenticate with a static API key',
       });

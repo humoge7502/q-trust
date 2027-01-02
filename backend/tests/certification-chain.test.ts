@@ -35,29 +35,43 @@ vi.mock("../src/services/rpc-pool.js", async (importOriginal) => {
 
 const { CertificationRefusedError, defaultDeps, issueCertification, verifyCertificationBundle } =
   await import("../src/services/certification.js");
-import type { BundleAnchor, CertificationDeps } from "../src/services/certification.js";
+import type {
+  BundleAnchor,
+  CertificationDeps,
+  CertificationRefusedError as CertificationRefusedErrorType,
+} from "../src/services/certification.js";
+
+
+const FRESH = {
+  source: "indexer" as const,
+  observedHead: null,
+  snapshotBlock: null,
+  snapshotVerified: false,
+  indexerReadiness: null,
+};
+
 
 const ORG = "0x1111111111111111111111111111111111111111" as Address;
 const NOW = new Date("2026-10-24T12:00:00.000Z");
-const ANCHOR: BundleAnchor = {
+const ANCHOR = {
   chain_id: 84532,
   chain_name: "Base Sepolia",
   block_number: 12_345_678,
   block_hash: `0x${"f".repeat(64)}`,
   block_timestamp: 1_760_001_000,
   anchored: true,
-};
+} satisfies BundleAnchor;
 
 function stubDeps(overrides: Partial<CertificationDeps> = {}): CertificationDeps {
   return {
-    summary: async () => ({
+    summary: async () => ({ ...FRESH,
       org: ORG,
       asset_count: 1,
       migration_counts: { total: 1, verified: 1, unverified: 0 },
       latest_audit: null,
       source: "indexer",
     }),
-    assets: async () => ({
+    assets: async () => ({ ...FRESH,
       items: [
         {
           asset_id: `0x${"a".repeat(64)}`,
@@ -73,8 +87,8 @@ function stubDeps(overrides: Partial<CertificationDeps> = {}): CertificationDeps
       offset: 0,
       limit: 200,
     }),
-    migrations: async () => ({ items: [], total: 1, offset: 0, limit: 200 }),
-    attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
+    migrations: async () => ({ ...FRESH, items: [], total: 1, offset: 0, limit: 200 }),
+    attestations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
     audit: async () => ({
       org_address: ORG,
       exists: true,
@@ -285,7 +299,7 @@ describe("live chain readers", () => {
       { ...stubDeps(), revocation: defaultDeps.revocation },
     ).catch((err) => err);
     expect(error).toBeInstanceOf(CertificationRefusedError);
-    expect((error as CertificationRefusedError).reasons.join(" ")).toMatch(
+    expect((error as CertificationRefusedErrorType).reasons.join(" ")).toMatch(
       /requires a published revocation root/,
     );
   });

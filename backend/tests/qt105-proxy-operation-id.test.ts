@@ -21,7 +21,6 @@ describe("QT-105 real scanner proxy operation binding", () => {
       appendScanHistory,
       hashScanTarget,
       resolveScanOperationIdentity,
-      scanHistoryStore,
       scanOperationPrincipal,
     } = await import("../src/services/scan-history-store.js");
 

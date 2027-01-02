@@ -107,6 +107,17 @@ function quoteIdentifier(identifier: string): string {
   return `"${identifier.replace(/"/g, '""')}"`;
 }
 
+/** Coerce a PostgreSQL row value to text without object-default stringification. */
+function pgText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  if (value instanceof Date) return value.toISOString();
+  return "";
+}
+
 interface SchemaSnapshot {
   relations: string[];
   columns: string[];
@@ -273,7 +284,7 @@ async function readSchemaSnapshot(
     functions: functions.rows.map((row) =>
       JSON.stringify([
         row.proname,
-        String(row.args ?? ""),
+        pgText(row.args),
         normalizeRoutineDefinition(String(row.definition), schema),
       ]),
     ),
@@ -446,9 +457,7 @@ export async function runMigrations(
         "SELECT current_schema() AS schema, current_setting('search_path') AS search_path",
       );
       const targetSchema = schemaRes.rows[0]?.schema;
-      const originalSearchPath = String(
-        schemaRes.rows[0]?.search_path ?? targetSchema ?? "",
-      );
+      const originalSearchPath = pgText(schemaRes.rows[0]?.search_path ?? targetSchema);
       if (typeof targetSchema !== "string" || targetSchema.length === 0) {
         throw new Error("Database connection has no current schema; refusing to migrate");
       }

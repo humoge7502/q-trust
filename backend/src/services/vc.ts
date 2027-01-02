@@ -61,7 +61,7 @@ export interface VerifiableCredential {
 
 export interface IssueOptions {
   subject_did: string;
-  issuer_did: string;
+  issuer_did?: string;
   schema_id?: string | null;
   claims?: Record<string, unknown>;
   expiration_date?: string | null;

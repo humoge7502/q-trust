@@ -622,7 +622,7 @@ describe("QT-98 buildServer hydration fail-closed", () => {
       .spyOn(tenantStore, "hydrateFromPostgres")
       .mockRejectedValueOnce(new Error("normalized RLS role rejected"));
     try {
-      await expect(buildServer({ logger: false })).rejects.toThrow(
+      await expect(buildServer()).rejects.toThrow(
         /normalized RLS role rejected/,
       );
     } finally {

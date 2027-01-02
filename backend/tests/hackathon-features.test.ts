@@ -11,6 +11,16 @@ import {
 import { registerReadRoutes } from "../src/routes/read.js";
 import { registerScannerRoutes } from "../src/routes/scanner.js";
 
+
+const FRESH = {
+  source: "indexer" as const,
+  observedHead: null,
+  snapshotBlock: null,
+  snapshotVerified: false,
+  indexerReadiness: null,
+};
+
+
 describe("snippet scanner (POST /v1/scan/snippet)", () => {
   it("detects classical vulnerabilities and PQC primitives across Solidity and Python", () => {
     const code = [
@@ -52,7 +62,7 @@ describe("snippet scanner (POST /v1/scan/snippet)", () => {
     const app = Fastify({ logger: false });
     await registerScannerRoutes(app);
     await app.ready();
-    const forgedPayloads: unknown[] = [
+    const forgedPayloads: Array<Record<string, unknown>> = [
       {
         code: "import hashlib; hashlib.md5(b'x')",
         filename: "a.py",
@@ -164,14 +174,14 @@ describe("objective Pareto planner (POST /v1/plan/objective)", () => {
 describe("certification TD-14 redaction & TD-16 key history / multi-anchor", () => {
   const ORG = "0x1111111111111111111111111111111111111111" as const;
   const stubDeps: CertificationDeps = {
-    summary: async () => ({
+    summary: async () => ({ ...FRESH,
       org: ORG,
       asset_count: 1,
       migration_counts: { total: 1, verified: 1, unverified: 0 },
       latest_audit: { org_address: ORG, exists: true, result: "Passed", result_code: 1, timestamp: 1_760_000_000 },
       source: "indexer",
     }),
-    assets: async () => ({
+    assets: async () => ({ ...FRESH,
       items: [
         {
           asset_id: "0x" + "ab".repeat(32),
@@ -187,8 +197,8 @@ describe("certification TD-14 redaction & TD-16 key history / multi-anchor", () 
       offset: 0,
       limit: 200,
     }),
-    migrations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
-    attestations: async () => ({ items: [], total: 0, offset: 0, limit: 200 }),
+    migrations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
+    attestations: async () => ({ ...FRESH, items: [], total: 0, offset: 0, limit: 200 }),
     audit: async () => ({ org_address: ORG, exists: true, result: "Passed", result_code: 1, timestamp: 1_760_000_000 }),
     revocation: async () => ({ checked: true, root: "0x" + "11".repeat(32), configured: true }),
     anchor: async () => ({ chain_id: 84532, chain_name: "Base Sepolia", block_number: 1, block_hash: "0x" + "22".repeat(32), block_timestamp: 1_760_000_000, anchored: true }),
