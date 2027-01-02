@@ -12,7 +12,10 @@ import {
   verifyAccessTokenShared,
 } from '../services/enterprise-auth.js';
 import { tenantStore } from '../services/tenant-store.js';
-import { revalidatedEnterpriseUserAuthoritative } from './rbac.js';
+import {
+  revalidatedEnterpriseUser,
+  revalidatedEnterpriseUserAuthoritative,
+} from './rbac.js';
 import {
   operatorOnlyViolation,
   orgScopeViolation,
