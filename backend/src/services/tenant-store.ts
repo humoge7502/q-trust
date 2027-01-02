@@ -133,6 +133,13 @@ export interface EnterpriseAuditLogRecord {
   prevHash: string;
   entryHash: string;
   createdAt: string;
+  /**
+   * Digest algorithm version. Absent (or 1) means the entry was hashed with
+   * the original insertion-order algorithm; 2 means key-order-independent
+   * canonicalization. Stored so historical entries keep verifying with the
+   * algorithm that produced them instead of being silently invalidated.
+   */
+  hashVersion?: number;
 }
 
 export interface SubscriptionRecord {
@@ -514,7 +521,52 @@ function legacyTenantKeyPeppers(): string[] {
   return candidates;
 }
 
-function hashAuditEntry(entry: {
+/**
+ * Rebuild a value with object keys in sorted order.
+ *
+ * QT-53: the audit hash covers `metadata`, which is round-tripped through
+ * Postgres `JSONB`. JSONB does not preserve key order, so the same logical
+ * object can stringify two different ways. Sorting keys makes the digest a
+ * function of content only, so a rehydrated chain still verifies while a
+ * changed value still fails.
+ */
+function canonicalizeForHash<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeForHash(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    // Null-prototype record plus defineProperty: with a plain `{}` and
+    // `out[key] = ...`, a JSON own key named "__proto__" hits the inherited
+    // setter and is not stored as data, so a change to that field could
+    // disappear from the digest entirely.
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(source).sort()) {
+      Object.defineProperty(out, key, {
+        value: canonicalizeForHash(source[key]),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out as unknown as T;
+  }
+  return value;
+}
+
+/** Digest algorithm version stamped on newly appended entries. */
+const LEGACY_AUDIT_HASH_VERSION = 1;
+const CURRENT_AUDIT_HASH_VERSION = 2;
+
+/**
+ * Original digest algorithm, retained verbatim.
+ *
+ * Entries written before versioning were hashed with insertion-ordered
+ * metadata. They must keep verifying under the algorithm that produced them:
+ * re-canonicalizing a stored entry would invalidate every historical digest
+ * and destroy the evidence value of the chain.
+ */
+function hashAuditEntryV1(entry: {
   orgId: string;
   actorEmail: string;
   action: string;
@@ -534,10 +586,58 @@ function hashAuditEntry(entry: {
     prevHash: entry.prevHash,
     createdAt: entry.createdAt,
   });
+  // codeql[js/insufficient-password-hash]
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+function hashAuditEntry(entry: {
+  orgId: string;
+  actorEmail: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  metadata: Record<string, unknown>;
+  prevHash: string;
+  createdAt: string;
+}): string {
+  const canonical = JSON.stringify({
+    orgId: entry.orgId,
+    actorEmail: entry.actorEmail,
+    action: entry.action,
+    resourceType: entry.resourceType,
+    resourceId: entry.resourceId,
+    // QT-53: metadata is persisted as JSONB, which does NOT preserve object key
+    // order — it normalises on write and returns keys in its own order. Hashing
+    // the raw object meant a rehydrated entry stringified differently and
+    // hashed differently, so every organisation with audit history reported
+    // "integrity_alert" forever and a real tamper was indistinguishable from
+    // the false positive. Sort keys first so the digest depends on content,
+    // not on storage order.
+    metadata: canonicalizeForHash(entry.metadata),
+    prevHash: entry.prevHash,
+    createdAt: entry.createdAt,
+  });
   // Integrity digest of the audit hash chain over public event fields — not
   // a password hash.
   // codeql[js/insufficient-password-hash]
   return createHash("sha256").update(canonical).digest("hex");
+}
+
+/**
+ * Verify one entry under the algorithm it was written with.
+ *
+ * Entries are never re-hashed under the current algorithm: a stored digest is
+ * evidence, and silently upgrading it would destroy the ability to show that
+ * a historical entry was not altered.
+ */
+function hashAuditEntryForVersion(
+  version: number | undefined,
+  entry: Parameters<typeof hashAuditEntry>[0],
+): string {
+  const resolved = version ?? LEGACY_AUDIT_HASH_VERSION;
+  if (resolved === LEGACY_AUDIT_HASH_VERSION) return hashAuditEntryV1(entry);
+  if (resolved === CURRENT_AUDIT_HASH_VERSION) return hashAuditEntry(entry);
+  throw new Error(`Unsupported audit hash version: ${String(version)}`);
 }
 
 /** Defensive copy so callers cannot mutate the in-memory audit chain. */
@@ -1726,6 +1826,9 @@ export class TenantStore {
       prevHash,
       entryHash,
       createdAt,
+      // Stamp the algorithm that produced entryHash so verification never has
+      // to guess, and so a future change cannot silently reinterpret history.
+      hashVersion: CURRENT_AUDIT_HASH_VERSION,
     };
     chain.push(record);
     this.auditLogsByOrg.set(params.orgId, chain);
@@ -1756,16 +1859,28 @@ export class TenantStore {
           verification.valid = false;
           break;
         }
-        const recomputed = hashAuditEntry({
-          orgId: e.orgId,
-          actorEmail: e.actorEmail,
-          action: e.action,
-          resourceType: e.resourceType,
-          resourceId: e.resourceId,
-          metadata: e.metadata,
-          prevHash: e.prevHash,
-          createdAt: e.createdAt,
-        });
+        // Verify with the algorithm the entry was written under. Historical
+        // entries (no version, or version 1) were hashed with insertion-ordered
+        // metadata; re-hashing them under the canonical form would invalidate
+        // every stored digest and turn a genuine tamper into indistinguishable
+        // noise.
+        let recomputed: string;
+        try {
+          recomputed = hashAuditEntryForVersion(e.hashVersion, {
+            orgId: e.orgId,
+            actorEmail: e.actorEmail,
+            action: e.action,
+            resourceType: e.resourceType,
+            resourceId: e.resourceId,
+            metadata: e.metadata,
+            prevHash: e.prevHash,
+            createdAt: e.createdAt,
+          });
+        } catch {
+          // Unknown digest versions are rejected, never interpreted as v2.
+          verification.valid = false;
+          break;
+        }
         this.auditEntriesVerified += 1;
         if (recomputed !== e.entryHash) {
           verification.valid = false;
