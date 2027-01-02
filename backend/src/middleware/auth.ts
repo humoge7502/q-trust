@@ -7,7 +7,10 @@ import {
   sha256Hex,
   validateSession,
 } from '../services/operator-sessions.js';
-import { verifyAccessTokenShared } from '../services/enterprise-auth.js';
+import {
+  verifyAccessTokenIgnoringFamilyRevocation,
+  verifyAccessTokenShared,
+} from '../services/enterprise-auth.js';
 import { tenantStore } from '../services/tenant-store.js';
 import { revalidatedEnterpriseUser } from './rbac.js';
 import {
@@ -564,6 +567,21 @@ export async function requireApiKeyOrEnterprise(
   const authorization = request.headers.authorization;
   if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
     const claims = await verifyAccessTokenShared(authorization.slice('Bearer '.length).trim());
+    if (!claims) {
+      // A member removal revokes their refresh family as well as the
+      // membership. Preserve the QT-52 membership_revoked error contract when
+      // the signed token's membership is gone, while generic revoked families
+      // with a live membership remain a generic 401 below.
+      const signed = verifyAccessTokenIgnoringFamilyRevocation(
+        authorization.slice('Bearer '.length).trim(),
+      );
+      if (signed && !revalidatedEnterpriseUser(signed)) {
+        return reply.code(401).send({
+          error: 'Membership is no longer active for this organisation',
+          code: 'membership_revoked',
+        });
+      }
+    }
     if (claims) {
       // QT-52: this is the second JWT entry point. Without the same
       // revalidation applied by requireEnterpriseAuth, a removed member's
