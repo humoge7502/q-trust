@@ -44,6 +44,7 @@ import {
 import { kmsManager } from "../services/kms-provider.js";
 import { trackAnalytics } from "../services/analytics.js";
 import { PACKAGE_VERSION } from "../config.js";
+import { isExplicitLocalDevelopment } from "../services/enterprise-config.js";
 
 /**
  * Stages 4 & 5 — Enterprise Multi-Tenant API Routes.
@@ -392,12 +393,13 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         purpose: "email-verification",
         expiresAt: issued.expiresAt,
       });
+
       return reply.code(200).send({
         emailVerified: false,
         delivered: delivery.delivered,
         providerConfigured: delivery.providerConfigured,
         expiresAt: issued.expiresAt,
-        ...(process.env.NODE_ENV !== "production" ? { token: issued.token } : {}),
+        ...(isExplicitLocalDevelopment() ? { token: issued.token } : {}),
       });
     },
   );
