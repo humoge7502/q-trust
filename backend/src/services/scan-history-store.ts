@@ -15,6 +15,12 @@
 import { createHash, createHmac } from "node:crypto";
 import pg from "pg";
 import { PG_URL } from "../config.js";
+import {
+  DEV_JWT_SECRET,
+  DEV_SCAN_TARGET_PEPPER,
+  LOCAL_DEV_ENV,
+  isExplicitLocalDevelopment,
+} from "./enterprise-config.js";
 
 const { Pool } = pg;
 
@@ -27,16 +33,29 @@ const { Pool } = pg;
  * rotation takes effect without a restart of the module.
  */
 function scanTargetPepper(): string {
-  const dedicated = process.env.QTRUST_SCAN_TARGET_PEPPER?.trim();
-  if (dedicated && dedicated.length >= 16) return dedicated;
-  const jwt = process.env.QTRUST_JWT_SECRET?.trim();
-  if (jwt && jwt.length >= 16) return jwt;
-  if (process.env.NODE_ENV === "production") {
-    throw new Error(
-      "QTRUST_SCAN_TARGET_PEPPER or QTRUST_JWT_SECRET (>= 16 chars) must be configured in production",
-    );
+  const localDev = isExplicitLocalDevelopment();
+  const dedicated = process.env.QTRUST_SCAN_TARGET_PEPPER?.trim() ?? "";
+  if (dedicated.length > 0) {
+    if (dedicated.length < 16) {
+      throw new Error("QTRUST_SCAN_TARGET_PEPPER must be at least 16 characters when set");
+    }
+    if (!localDev && dedicated === DEV_SCAN_TARGET_PEPPER) {
+      throw new Error("QTRUST_SCAN_TARGET_PEPPER must not use the known development placeholder");
+    }
+    return dedicated;
   }
-  return "qtrust-scan-target-pepper-dev-only";
+  const jwt = process.env.QTRUST_JWT_SECRET?.trim() ?? "";
+  if (jwt.length >= 16) {
+    if (!localDev && jwt === DEV_JWT_SECRET) {
+      throw new Error("QTRUST_JWT_SECRET must not use the known development placeholder");
+    }
+    return jwt;
+  }
+  if (localDev) return DEV_SCAN_TARGET_PEPPER;
+  throw new Error(
+    `QTRUST_SCAN_TARGET_PEPPER (>= 16 chars) or QTRUST_JWT_SECRET must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+  );
+
 }
 
 /**

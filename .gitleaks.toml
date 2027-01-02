@@ -82,4 +82,10 @@ regexes = [
   # names the in-process QTRUST_API_KEYS fixture only, never a real credential.
   # Allowlist the exact value rather than the whole test file.
   '''qt104-operator-key''',
+  # QT-90 pepper-recovery test fixtures: this synthetic, throwaway value is used
+  # only by backend/tests/qt90-separate-secrets.test.ts to exercise JWT/tenant
+  # pepper rotation; it is not a credential. It remains in earlier PR commit
+  # 1cf407f (line 122), so a branch-range scan needs the exact value allowlisted.
+  # Match by value, not by path, so real secrets in test files remain detectable.
+  '''qt90-rotated-jwt-secret-0123456789''',
 ]

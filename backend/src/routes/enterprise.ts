@@ -4,6 +4,7 @@ import { Type } from "@sinclair/typebox";
 import {
   hashPassword,
   revokeAccessTokenShared,
+  revokeRefreshFamilyShared,
   signAccessToken,
   signEmailVerificationToken,
   verifyEmailVerificationToken,
@@ -18,7 +19,8 @@ import {
 } from "../services/login-throttle.js";
 import {
   issueRefreshToken,
-  revokeRefreshToken,
+  revokeRefreshTokenShared,
+  revokeRefreshTokensForUserInOrgShared,
   rotateRefreshToken,
 } from "../services/refresh-tokens.js";
 import {
@@ -37,6 +39,7 @@ import {
 import { kmsManager } from "../services/kms-provider.js";
 import { trackAnalytics } from "../services/analytics.js";
 import { PACKAGE_VERSION } from "../config.js";
+import { isExplicitLocalDevelopment } from "../services/enterprise-config.js";
 
 /**
  * Stages 4 & 5 — Enterprise Multi-Tenant API Routes.
@@ -144,13 +147,15 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         }
         trackAnalytics(request.log, "login_succeeded", { role: membership.role });
         const org = tenantStore.getOrganization(membership.orgId);
+        const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
         const auth = signAccessToken({
           userId: user.id,
           email: user.email,
           orgId: membership.orgId,
           role: membership.role,
+          familyId: refresh.familyId,
+          familyExpiresAt: refresh.refreshTokenExpiresAt,
         });
-        const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
         tenantStore.appendAuditLog({
           orgId: membership.orgId,
           actorUserId: user.id,
@@ -189,6 +194,15 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const body = request.body as { refreshToken: string };
       const rotated = rotateRefreshToken(body.refreshToken);
       if (!rotated.ok) {
+        const sharedOk = rotated.familyId
+          ? await revokeRefreshFamilyShared(rotated.familyId)
+          : true;
+        if (!sharedOk) {
+          return reply.code(503).send({
+            error: "Session revocation store unavailable",
+            code: "session_revocation_unavailable",
+          });
+        }
         return reply.code(401).send({
           error: "Invalid, expired, or revoked refresh token",
           code: `refresh_${rotated.reason}`,
@@ -204,6 +218,8 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         email: user.email,
         orgId: membership.orgId,
         role: membership.role,
+        familyId: rotated.refresh.familyId,
+        familyExpiresAt: rotated.refresh.refreshTokenExpiresAt,
       });
       tenantStore.appendAuditLog({
         orgId: membership.orgId,
@@ -230,15 +246,29 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     async (request, reply) => {
       const claims = request.enterpriseUser!;
       const revoked = await revokeAccessTokenShared(claims.jti, claims.exp);
-      if (!revoked) {
+      const body = (request.body ?? {}) as { refreshToken?: string };
+      const refreshResult =
+        typeof body.refreshToken === "string"
+          ? await revokeRefreshTokenShared(body.refreshToken)
+          : { revoked: false, sharedOk: true };
+      // QT-108: revoke the whole family bound to this access token even when
+      // the client does not send its refresh token.
+      const familyRevoked =
+        typeof claims.familyId === "string"
+          ? tenantStore.revokeRefreshTokenFamily(claims.familyId)
+          : 0;
+      const familySharedOk =
+        typeof claims.familyId === "string"
+          ? await revokeRefreshFamilyShared(claims.familyId)
+          : true;
+      // Attempt the durable family revocation even when the per-token shared
+      // marker could not be written; the handler still fails closed below.
+      if (!revoked || !refreshResult.sharedOk || !familySharedOk) {
         return reply.code(503).send({
           error: "Session revocation store unavailable",
           code: "session_revocation_unavailable",
         });
       }
-      const body = (request.body ?? {}) as { refreshToken?: string };
-      const refreshRevoked =
-        typeof body.refreshToken === "string" ? revokeRefreshToken(body.refreshToken) : false;
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
         actorUserId: claims.sub,
@@ -247,7 +277,10 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         resourceType: "session",
         resourceId: claims.jti,
       });
-      return reply.code(200).send({ revoked: true, refreshRevoked });
+      return reply.code(200).send({
+        revoked: true,
+        refreshRevoked: refreshResult.revoked || familyRevoked > 0,
+      });
     },
   );
 
@@ -267,8 +300,8 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       }
       const issued = signEmailVerificationToken({ userId: user.id, email: user.email });
       // Delivery is honest: if no mail/webhook provider is configured we do
-      // not pretend an email was sent. Non-production responses may carry the
-      // token so local flows/tests can complete verification.
+      // not pretend an email was sent. Only an explicit local-development
+      // response may carry the token so local flows/tests can complete it.
       const webhookUrl = process.env.QTRUST_EMAIL_WEBHOOK_URL?.trim();
       let delivered = false;
       if (webhookUrl) {
@@ -299,7 +332,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         delivered,
         providerConfigured: Boolean(webhookUrl),
         expiresAt: issued.expiresAt,
-        ...(process.env.NODE_ENV !== "production" ? { token: issued.token } : {}),
+        ...(isExplicitLocalDevelopment() ? { token: issued.token } : {}),
       });
     },
   );
@@ -544,6 +577,20 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           code: "last_owner_protected",
         });
       }
+      // QT-108: removing a member ends their sessions for this organisation —
+      // every access token carries a familyId checked at verification time.
+      // Record the durable revocations before acknowledging the removal and
+      // before dropping the local family list a retry would need.
+      const revokedSessions = await revokeRefreshTokensForUserInOrgShared(
+        existing.userId,
+        claims.orgId,
+      );
+      if (!revokedSessions.sharedOk) {
+        return reply.code(503).send({
+          error: "Session revocation store unavailable",
+          code: "session_revocation_unavailable",
+        });
+      }
       const removed = tenantStore.removeMembership(claims.orgId, membershipId);
       if (!removed) {
         return reply.code(404).send({ error: "Membership not found" });
@@ -555,7 +602,11 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         action: "org.member_removed",
         resourceType: "membership",
         resourceId: removed.id,
-        metadata: { targetUserId: removed.userId, removedRole: removed.role },
+        metadata: {
+          targetUserId: removed.userId,
+          removedRole: removed.role,
+          revokedSessions: revokedSessions.count,
+        },
       });
       return reply.code(200).send({ removed: true, membershipId });
     },

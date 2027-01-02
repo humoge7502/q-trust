@@ -45,6 +45,9 @@ services:
       - QTRUST_JWT_SECRET=${QTRUST_JWT_SECRET:?QTRUST_JWT_SECRET must be set in .env (>= 32 chars)}
       # QT-90: optional during transition; absent falls back to QTRUST_JWT_SECRET
       # so existing tenant-key digests and scan-target labels keep working.
+      # QT-63: explicit short values and known dev placeholders still fail
+      # closed outside explicit QTRUST_LOCAL_DEV=1.
+
       - QTRUST_TENANT_KEY_PEPPER=${QTRUST_TENANT_KEY_PEPPER:-}
       - QTRUST_SCAN_TARGET_PEPPER=${QTRUST_SCAN_TARGET_PEPPER:-}
       - QTRUST_TENANT_KEY_PEPPER_PREVIOUS=${QTRUST_TENANT_KEY_PEPPER_PREVIOUS:-}

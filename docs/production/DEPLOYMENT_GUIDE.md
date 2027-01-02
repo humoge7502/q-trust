@@ -25,6 +25,13 @@ The October 2026 topology (`deploy/STATUS.md`) relied on a local Windows host ru
 
 Never commit `.env` or place secrets in `NEXT_PUBLIC_*` variables. Production startup fails closed if required secrets are missing.
 
+A non-production `NODE_ENV` is not an implicit local-development opt-in.
+Staging/test/development deployments must supply the same real JWT/KMS/billing
+secrets and known development placeholders are rejected (the purpose-scoped
+peppers stay optional during the QT-90 transition; see below).
+`QTRUST_LOCAL_DEV=1` permits disposable local/demo behavior (and is ignored
+when `NODE_ENV=production`).
+
 ### Existing Compose Volumes (QT-98 Upgrade)
 
 `/docker-entrypoint-initdb.d` scripts run only when the PostgreSQL data directory is initialized, so
@@ -64,6 +71,8 @@ RLS and FORCE RLS flags.
 | `QTRUST_CODEBERT_URL` / `QTRUST_ML_API_KEY` | `api`, `ml-inference` | Internal ML endpoint + shared service key |
 | `QTRUST_CODEBERT_REVISION` | `ml-inference` | Pinned Hugging Face commit SHA (`QTRUST_ML_STRICT=1` rejects `main`) |
 | `QTRUST_BILLING_WEBHOOK_SECRET` | `api` | Stripe / billing provider webhook signing secret |
+| `QTRUST_RELAYER_MIN_BALANCE_ETH`, `QTRUST_RELAYER_DAILY_SPEND_CAP_ETH`, `QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH`, `QTRUST_RELAYER_MAX_BASE_FEE_GWEI` | `api` | Required positive thresholds when `QTRUST_RELAYER_PRIVATE_KEY` is set in production; global + per-org 24 h spend caps come from receipt gas costs |
+| `QTRUST_RELAYER_MAX_QUEUE` / `QTRUST_RELAYER_QUEUE_TIMEOUT_MS` / `QTRUST_RELAYER_LOCK_TTL_MS` / `QTRUST_RELAYER_RECEIPT_TIMEOUT_MS` | `api` | Bounded EOA write queue, Redis nonce-lease TTL (defaults 32, 30 s, 60 s, 120 s), and receipt wait. The lease is renewed at TTL/3 while broadcasting and fenced immediately before each submit; lease loss fails closed. `QTRUST_REDIS_URL` is required in production for the distributed nonce lease across replicas; receipt polling/reconciliation runs outside the lease |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
 | `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
 

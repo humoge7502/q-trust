@@ -1,4 +1,5 @@
 import { Redis } from "ioredis";
+import { isStrictSecurityMode } from "./enterprise-config.js";
 
 /**
  * Lazily created Redis client shared by small stateful security primitives
@@ -7,8 +8,9 @@ import { Redis } from "ioredis";
  * server.ts creates its own client for rate limiting; those services are also
  * reachable from bare-app tests and entrypoints, so they own this singleton
  * keyed off the same `QTRUST_REDIS_URL` / `REDIS_URL` variables. When no URL
- * is configured callers fall back to their in-memory store and, in production,
- * emit a once-per-feature warning that the fallback is process-local.
+ * is configured callers fall back to their in-memory store and, outside
+ * explicit local development, emit a once-per-feature warning that the
+ * fallback is process-local (the security checks themselves fail closed).
  */
 
 let cachedUrl: string | null = null;
@@ -16,14 +18,20 @@ let cachedClient: Redis | null = null;
 let testOverride: Redis | null | undefined;
 
 export function isProduction(): boolean {
-  // Read per call: tests juggle NODE_ENV after module load.
-  return process.env.NODE_ENV === "production";
+  // Read per call: tests juggle the environment after module load. A bare
+  // NODE_ENV=staging/test/development is not trusted as an opt-in; only
+  // QTRUST_LOCAL_DEV=1 outside production gets the local fallbacks.
+  return isStrictSecurityMode(process.env);
 }
 
 export function configuredSharedRedisUrl(): string | null {
-  const raw = process.env.QTRUST_REDIS_URL ?? process.env.REDIS_URL;
-  const url = raw?.trim();
-  return url && url.length > 0 ? url : null;
+  // QT-69 review: treat a blank primary (`QTRUST_REDIS_URL=""`) as unset so
+  // the valid `REDIS_URL` fallback is used — the same rule runtime-config
+  // applies at startup (`!QTRUST_REDIS_URL?.trim() && !REDIS_URL?.trim()`).
+  const primary = process.env.QTRUST_REDIS_URL?.trim();
+  if (primary) return primary;
+  const fallback = process.env.REDIS_URL?.trim();
+  return fallback && fallback.length > 0 ? fallback : null;
 }
 
 export function getSharedRedis(): Redis | null {

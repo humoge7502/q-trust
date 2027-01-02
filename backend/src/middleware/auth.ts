@@ -7,7 +7,10 @@ import {
   sha256Hex,
   validateSession,
 } from '../services/operator-sessions.js';
-import { verifyAccessTokenShared } from '../services/enterprise-auth.js';
+import {
+  verifyAccessTokenIgnoringFamilyRevocation,
+  verifyAccessTokenShared,
+} from '../services/enterprise-auth.js';
 import { tenantStore } from '../services/tenant-store.js';
 import { revalidatedEnterpriseUser } from './rbac.js';
 import {
@@ -16,6 +19,7 @@ import {
   parseOrgBinding,
   type OrgBinding,
 } from '../services/org-binding.js';
+import { isExplicitLocalDevelopment } from '../services/enterprise-config.js';
 
 // Tenant scoping rules live in services/org-binding.ts; re-exported here so
 // routes take authentication and authorisation from one import.
@@ -358,7 +362,7 @@ async function sessionIssuerStillValid(session: {
     const orgId = session.org.did.slice('did:qtrust:org:'.length);
     return tenantStore.getOrganization(orgId) !== null;
   }
-  if (keys.length === 0 && process.env.NODE_ENV !== 'production') return true;
+  if (keys.length === 0 && isExplicitLocalDevelopment()) return true;
   return false;
 }
 
@@ -372,7 +376,8 @@ async function sessionIssuerStillValid(session: {
  * vs per-call read) and divergent error codes (401 vs 500).
  *
  * Policy: fail-closed whenever QTRUST_API_KEYS is configured OR the process
- * runs in production; pure-local dev with no key management stays open so the
+ * has not explicitly opted into local development with QTRUST_LOCAL_DEV=1.
+ * That explicit local mode with no key management stays open so the
  * scanner/GPU demo flows work out of the box. With keys configured, a static
  * match wins; otherwise the credential is tried as a minted operator session
  * token (validateSession) before the 401.
@@ -381,7 +386,7 @@ export async function requireApiKey(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<unknown> {
-  const isProduction = process.env.NODE_ENV === 'production';
+  const localDev = isExplicitLocalDevelopment();
   const validKeys = configuredApiKeys();
   const providedHeader = request.headers['x-api-key'];
   const providedKey =
@@ -406,11 +411,11 @@ export async function requireApiKey(
         return reply.code(401).send({ error: 'Invalid or missing API key' });
       }
     }
-    if (!isProduction) {
-      // Pure-local dev with no key management configured: keep endpoints open.
+    if (localDev) {
+      // Explicit local development with no key management: keep endpoints open.
       return undefined;
     }
-    // Production with no keys configured — refuse everything (fail-closed).
+    // Any strict deployment with no keys configured — refuse (fail-closed).
     return reply
       .code(401)
       .send({ error: 'API keys not configured — write routes disabled' });
@@ -470,8 +475,9 @@ export async function requireApiKey(
 
 /**
  * Static-key-only variant of requireApiKey for the session-minting route.
- * Identical env semantics (dev-open without keys, fail-closed 401 in
- * production) with one deliberate difference: a valid SESSION token is
+ * Identical env semantics (open without keys only under explicit local
+ * development; fail-closed 401 otherwise) with one deliberate difference: a
+ * valid SESSION token is
  * rejected with a distinct 401 instead of being accepted. If a stolen token
  * could call POST /v1/auth/session it could silently renew itself forever
  * and revocation would never catch up — only a real static key may mint.
@@ -480,13 +486,13 @@ export async function requireStaticApiKey(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<unknown> {
-  const isProduction = process.env.NODE_ENV === 'production';
+  const localDev = isExplicitLocalDevelopment();
   const validKeys = configuredApiKeys();
 
   if (!validKeys.length) {
-    if (!isProduction) {
-      // Same dev-open behaviour as requireApiKey: pure-local dev with no key
-      // management configured keeps endpoints open.
+    if (localDev) {
+      // Same local-mode behaviour as requireApiKey: explicit local dev with
+      // no key management configured keeps endpoints open.
       return undefined;
     }
     return reply
@@ -561,6 +567,21 @@ export async function requireApiKeyOrEnterprise(
   const authorization = request.headers.authorization;
   if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
     const claims = await verifyAccessTokenShared(authorization.slice('Bearer '.length).trim());
+    if (!claims) {
+      // A member removal revokes their refresh family as well as the
+      // membership. Preserve the QT-52 membership_revoked error contract when
+      // the signed token's membership is gone, while generic revoked families
+      // with a live membership remain a generic 401 below.
+      const signed = verifyAccessTokenIgnoringFamilyRevocation(
+        authorization.slice('Bearer '.length).trim(),
+      );
+      if (signed && !revalidatedEnterpriseUser(signed)) {
+        return reply.code(401).send({
+          error: 'Membership is no longer active for this organisation',
+          code: 'membership_revoked',
+        });
+      }
+    }
     if (claims) {
       // QT-52: this is the second JWT entry point. Without the same
       // revalidation applied by requireEnterpriseAuth, a removed member's
