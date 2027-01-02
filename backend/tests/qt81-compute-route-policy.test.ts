@@ -81,6 +81,17 @@ describe("QT-81 compute route policy, quotas and validation", () => {
     },
   );
 
+  it("requires an API key for both PQC lab compute endpoints", async () => {
+    const bench = await app.inject({ method: "GET", url: "/v1/pqc/benchmark" });
+    const verify = await app.inject({
+      method: "POST",
+      url: "/v1/pqc/verify",
+      payload: { algorithm: "ML-DSA-65", message: "hello" },
+    });
+    expect(bench.statusCode).toBe(401);
+    expect(verify.statusCode).toBe(401);
+  });
+
   it.each([
     ["AI recommendations", "/v1/ai/recommendations", { assets: [{ name: "a", algorithm: "RSA" }] }, "ai_queries", 50],
     ["AI migration assist", "/v1/ai/migrate/assist", { code: "x", language: "typescript" }, "ai_queries", 50],
@@ -109,6 +120,25 @@ describe("QT-81 compute route policy, quotas and validation", () => {
     },
   );
 
+  it("enforces the tenant ai_queries quota on both PQC lab routes", async () => {
+    const { orgId, key } = mintTenantKey();
+    tenantStore.recordUsage(orgId, "ai_queries", 50);
+    const headers = { "x-api-key": key };
+    const bench = await app.inject({
+      method: "GET",
+      url: "/v1/pqc/benchmark",
+      headers,
+    });
+    expect(bench.statusCode).toBe(402);
+    const verify = await app.inject({
+      method: "POST",
+      url: "/v1/pqc/verify",
+      headers,
+      payload: { algorithm: "ML-DSA-65", message: "hello" },
+    });
+    expect(verify.statusCode).toBe(402);
+  });
+
   it("rejects unknown compliance frameworks instead of treating them as NIST", async () => {
     const res = await app.inject({
       method: "POST",
@@ -133,7 +163,7 @@ describe("QT-81 compute route policy, quotas and validation", () => {
 
   it.each([
     ["planner", "/v1/plans", true],
-    ["PQC verify", "/v1/pqc/verify", false],
+    ["PQC verify", "/v1/pqc/verify", true],
     ["assurance report", "/v1/assurance/report", true],
     ["certification issue", "/v1/certify", true],
     ["certification verify", "/v1/certify/verify", false],
@@ -168,6 +198,7 @@ describe("QT-81 compute route policy, quotas and validation", () => {
     const res = await app.inject({
       method: "POST",
       url: "/v1/pqc/verify",
+      headers: operatorHeaders(),
       payload: { algorithm: "not-a-pqc-algorithm", message: "hello" },
     });
     expect(res.statusCode).toBe(400);

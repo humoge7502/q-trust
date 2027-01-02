@@ -329,7 +329,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
       if (tenantStore.getUserByEmail(body.ownerEmail)) {
         return reply.code(409).send({ error: "An account with this email already exists" });
       }
-      const result = onboardEnterpriseCustomer(body);
+      const result = await onboardEnterpriseCustomer(body);
       trackAnalytics(request.log, "workspace_created", {
         plan_tier: "free",
         has_initial_project: Boolean(body.initialProjectName),

@@ -285,6 +285,13 @@ export function verifyPassword(password: string, stored: string): boolean {
 
 const scryptAsync = promisify(scrypt);
 
+/** Non-blocking password hashing for async request handlers (QT-61). */
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const salt = randomBytes(16).toString("hex");
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
+  return `scrypt$${salt}$${derived.toString("hex")}`;
+}
+
 /**
  * QT-87: a valid-format scrypt hash that no password is expected to match.
  * `verifyPasswordOrDummy` uses it so a login for an unknown account still pays

@@ -9,7 +9,7 @@ import {
   type UsageRecord,
 } from "./tenant-store.js";
 import { evaluatePostQuantumReadiness } from "./pqc-readiness.js";
-import { hashPassword, signAccessToken } from "./enterprise-auth.js";
+import { hashPasswordAsync, signAccessToken } from "./enterprise-auth.js";
 import { issueRefreshToken } from "./refresh-tokens.js";
 import {
   configuredSharedRedisUrl,
@@ -341,7 +341,7 @@ export function getSubscriptionSummary(orgId: string, now: number = Date.now()):
 }
 
 /** Customer self-serve onboarding: creates Org, Owner User, Starter Project, Subscription, Audit Entry & JWT. */
-export function onboardEnterpriseCustomer(params: {
+export async function onboardEnterpriseCustomer(params: {
   organizationName: string;
   ownerEmail: string;
   ownerName: string;
@@ -352,11 +352,23 @@ export function onboardEnterpriseCustomer(params: {
   // Defense in depth: self-serve onboarding always starts on Free. Paid tiers
   // can only be activated by a verified billing webhook.
   const tier: PlanTier = "free";
+  // QT-61 review: hash before mutating the store. Password hashing yields to
+  // the event loop; creating the organization first left an ownerless org and
+  // subscription behind when a concurrent registration for the same email
+  // won, surfacing as HTTP 500. Re-check the normalized email after the await
+  // and then create org + owner with no further await, so the losing request
+  // gets a 409 and leaves no organization behind.
+  const passwordHash = await hashPasswordAsync(params.password);
+  if (tenantStore.getUserByEmail(params.ownerEmail)) {
+    throw Object.assign(new Error("An account with this email already exists"), {
+      statusCode: 409,
+    });
+  }
   const org = tenantStore.createOrganization(params.organizationName, tier);
   const user = tenantStore.createUser({
     email: params.ownerEmail,
     fullName: params.ownerName,
-    passwordHash: hashPassword(params.password),
+    passwordHash,
   });
   tenantStore.addMembership(org.id, user.id, "owner");
 

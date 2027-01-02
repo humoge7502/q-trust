@@ -14,6 +14,7 @@ import { configuredSharedRedisUrl } from "./services/shared-redis.js";
 import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js";
 import { verifyRpcChainIds } from "./services/rpc-pool.js";
 import { fetchWithRetry } from "./services/upstream.js";
+import { stopPqcWorkerPool } from "./services/pqc-worker-pool.js";
 import { randomUUID } from "node:crypto";
 import {
   ScanHistoryOperationConflictError,
@@ -280,6 +281,15 @@ export async function buildServer(): Promise<FastifyInstance> {
       }
     }
     return payload;
+  });
+  // Stop worker threads independently so the persistence hook below keeps its
+  // CodeQL suppression scoped to the tenant-store database access.
+  server.addHook("onClose", async () => {
+    try {
+      await stopPqcWorkerPool();
+    } catch {
+      // Worker termination is best-effort during shutdown.
+    }
   });
   // False positive: global rate limiting is registered below; onClose is a
   // lifecycle hook, not a route handler.

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
-  hashPassword,
+  hashPasswordAsync,
   revokeAccessTokenShared,
   revokeRefreshFamilyShared,
   signAccessToken,
@@ -94,7 +94,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       if (tenantStore.getUserByEmail(body.email)) {
         return reply.code(409).send({ error: "Email is already registered" });
       }
-      const result = onboardEnterpriseCustomer({
+      const result = await onboardEnterpriseCustomer({
         organizationName: body.organizationName,
         ownerEmail: body.email,
         ownerName: body.fullName,
@@ -466,11 +466,30 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       }
       let user = tenantStore.getUserByEmail(body.email);
       if (!user) {
-        user = tenantStore.createUser({
-          email: body.email,
-          fullName: body.fullName,
-          passwordHash: hashPassword(body.password),
-        });
+        const passwordHash = await hashPasswordAsync(body.password);
+        // QT-61 review: password hashing yields to the event loop, so a
+        // concurrent invite can create this user or consume the last seat
+        // while we wait. Re-resolve the user and re-check the seat quota
+        // synchronously here; no await separates these checks from
+        // addMembership below, so only one concurrent invite can claim the
+        // final seat and a concurrently created user is reused (preserving
+        // its password) instead of tripping the duplicate-email guard.
+        user = tenantStore.getUserByEmail(body.email);
+        const quotaAfterHash = checkResourceQuota(claims.orgId, "seats");
+        if (!quotaAfterHash.allowed) {
+          return reply.code(402).send({
+            error: "Seat limit reached for current plan. Upgrade to add more members.",
+            code: "quota_exceeded",
+            quota: quotaAfterHash,
+          });
+        }
+        if (!user) {
+          user = tenantStore.createUser({
+            email: body.email,
+            fullName: body.fullName,
+            passwordHash,
+          });
+        }
       }
       // QT-49: addMembership *overwrites* the role of an existing membership
       // rather than creating a second one, so re-POSTing an existing member's

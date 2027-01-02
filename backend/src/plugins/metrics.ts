@@ -10,6 +10,7 @@
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import client from "prom-client";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { requireApiKey, requireOperatorKey } from "../middleware/auth.js"; // REG-18
 
 const registry = new client.Registry();
@@ -21,6 +22,7 @@ let indexerLag: client.Gauge<string> | null = null;
 let indexerDeadLetters: client.Counter<string> | null = null;
 let rpcPoolUnhealthy: client.Gauge<string> | null = null;
 let rpcPoolTotal: client.Gauge<string> | null = null;
+let eventLoopLag: client.Gauge<string> | null = null;
 let webhookDeadLetters: client.Gauge<string> | null = null;
 let initialized = false;
 
@@ -63,6 +65,12 @@ function ensureCollectors(): void {
     registers: [registry],
   });
 
+  eventLoopLag = new client.Gauge({
+    name: "qtrust_event_loop_lag_seconds",
+    help: "Mean event-loop delay observed by monitorEventLoopDelay",
+    registers: [registry],
+  });
+
   webhookDeadLetters = new client.Gauge({
     name: "webhook_outbox_dead_letters",
     help: "Webhook outbox rows currently in dead-letter state",
@@ -98,6 +106,23 @@ export function setWebhookDeadLetterCount(count: number): void {
 /** Wire process + HTTP metrics collection and the /metrics endpoint. */
 export function registerMetrics(server: FastifyInstance): void {
   ensureCollectors();
+  const delayMonitor = monitorEventLoopDelay({ resolution: 20 });
+  delayMonitor.enable();
+  const updateEventLoopLag = () => {
+    if (Number.isFinite(delayMonitor.mean)) {
+      eventLoopLag?.set(delayMonitor.mean / 1e9);
+    }
+    // Publish a bounded sampling window (the interval between reports) instead
+    // of a lifetime mean that hides new stalls as uptime grows.
+    delayMonitor.reset();
+  };
+  updateEventLoopLag();
+  const lagTimer = setInterval(updateEventLoopLag, 5_000);
+  lagTimer.unref?.();
+  server.addHook("onClose", async () => {
+    clearInterval(lagTimer);
+    delayMonitor.disable();
+  });
 
   server.addHook("onRequest", async (request: FastifyRequest) => {
     (request as unknown as Record<symbol, bigint>)[REQUEST_START] = process.hrtime.bigint();

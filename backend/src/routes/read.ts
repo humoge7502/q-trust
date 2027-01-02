@@ -24,7 +24,13 @@ import {
   plannerErrorResponse,
   plannerHealth,
 } from "../services/planner-embedded.js";
-import { runPqcBenchmarkSuite, runPqcVerifyDemo, type PqcLabAlgorithm } from "../services/pqc-lab.js";
+import type { PqcLabAlgorithm } from "../services/pqc-lab.js";
+import {
+  PqcQueueFullError,
+  PqcTaskTimeoutError,
+  runPqcBenchmarkOffThread,
+  runPqcVerifyDemoOffThread,
+} from "../services/pqc-worker-pool.js";
 import { buildPassportFromScan, getOrgPassport, type PassportAssetInput } from "../services/passport.js";
 import { generateMigrationAdvice, type AdvisorFindingInput } from "../services/advisor.js";
 import { evidenceStore, projectLedgerEntryForPublic, verifyChainCached } from "../services/evidence-store.js";
@@ -57,6 +63,22 @@ function validateDid(did: string, reply: FastifyReply): string | undefined {
     return undefined;
   }
   return did;
+}
+
+function pqcComputeErrorReply(err: unknown, reply: FastifyReply): FastifyReply | undefined {
+  if (err instanceof PqcQueueFullError) {
+    return reply.code(503).send({
+      error: "PQC compute queue is busy; retry shortly",
+      code: "pqc_compute_busy",
+    });
+  }
+  if (err instanceof PqcTaskTimeoutError) {
+    return reply.code(504).send({
+      error: "PQC compute task exceeded its execution deadline; retry",
+      code: "pqc_compute_timeout",
+    });
+  }
+  return undefined;
 }
 
 function sendReadFailure(
@@ -170,11 +192,18 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/v1/pqc/benchmark", {
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
-  }, async (request) => {
+  }, async (request, reply) => {
     const q = request.query as { message?: string };
     const message = typeof q.message === "string" && q.message.length <= 2048 ? q.message : undefined;
-    return runPqcBenchmarkSuite(message);
+    try {
+      return await runPqcBenchmarkOffThread(message);
+    } catch (err) {
+      const handled = pqcComputeErrorReply(err, reply);
+      if (handled) return handled;
+      throw err;
+    }
   });
 
   const ALLOWED_PQC_LAB_ALGORITHMS = new Set<PqcLabAlgorithm>([
@@ -190,6 +219,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   ]);
 
   app.post("/v1/pqc/verify", {
+    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: PqcVerifySchema },
   }, async (request, reply) => {
@@ -202,11 +232,17 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
     if (body.message && body.message.length > 4096) {
       return reply.status(400).send({ error: "message must be <= 4096 characters" });
     }
-    return runPqcVerifyDemo({
-      algorithm: body.algorithm as PqcLabAlgorithm,
-      message: body.message,
-      tamperTest: body.tamperTest,
-    });
+    try {
+      return await runPqcVerifyDemoOffThread({
+        algorithm: body.algorithm as PqcLabAlgorithm,
+        message: body.message,
+        tamperTest: body.tamperTest,
+      });
+    } catch (err) {
+      const handled = pqcComputeErrorReply(err, reply);
+      if (handled) return handled;
+      throw err;
+    }
   });
 
   app.post("/v1/advise", {

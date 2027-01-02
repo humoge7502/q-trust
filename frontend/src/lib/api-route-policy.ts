@@ -129,7 +129,6 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/trust-ledger", methods: GET, routeClass: "public-read" },
   { prefix: "/v1/tx/", methods: GET, routeClass: "public-read" },
   { prefix: "/v1/passport/", methods: GET, routeClass: "public-read" },
-  { prefix: "/v1/pqc/benchmark", methods: GET, routeClass: "public-read" },
 
   // ---- Stateless compute (no writes, no filesystem, backend-open) ----
   // NOTE: /v1/evaluate moved to `operator` (QT-14): the backend now gates
@@ -143,7 +142,6 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   // ---- Anonymous compute that stays public ----
   { prefix: "/v1/roadmap/generate", methods: POST, routeClass: "public-compute" },
   { prefix: "/v1/passport", methods: POST, routeClass: "public-compute" },
-  { prefix: "/v1/pqc/verify", methods: POST, routeClass: "public-compute" },
   // Stage 1 Core Engine and dependency-discovery reads stay backend-open.
   // All `/v1/ai/*` compute routes are `requireApiKey`-gated on the backend,
   // so they are `operator` (below); invariant #1 forbids a `public-*` class on
@@ -179,6 +177,8 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
   { prefix: "/v1/plans", methods: POST, routeClass: "operator" },
   { prefix: "/v1/plan/objective", methods: POST, routeClass: "operator" },
   { prefix: "/v1/gpu/", methods: GET_POST, routeClass: "operator" },
+  { prefix: "/v1/pqc/benchmark", methods: GET, routeClass: "operator" },
+  { prefix: "/v1/pqc/verify", methods: POST, routeClass: "operator" },
   { prefix: "/v1/assurance/report", methods: POST, routeClass: "operator" },
   { prefix: "/v1/compliance/evaluate", methods: POST, routeClass: "operator" },
   { prefix: "/v1/compliance/full-report", methods: POST, routeClass: "operator" },

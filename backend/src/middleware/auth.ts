@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import {
   isOperatorSessionToken,
-  keyFingerprint,
+  keyFingerprintAsync,
   revokeSession,
   sha256Hex,
   validateSession,
@@ -273,7 +273,7 @@ export async function presentedKeyBucketForRateLimit(
     const keys = configuredApiKeys();
     let bucket = `s${session.keyFingerprint}`;
     for (let i = 0; i < keys.length; i++) {
-      if (safeEquals(keyFingerprint(keys[i].key), session.keyFingerprint)) {
+      if (safeEquals(await keyFingerprintAsync(keys[i].key), session.keyFingerprint)) {
         bucket = `k${i}`;
         break;
       }
@@ -302,7 +302,7 @@ type TenantKeyResolution =
  * ignored (in dev-open mode, ignoring it would silently promote it to an
  * unbound operator credential).
  */
-function resolveTenantKey(plaintextKey: string): TenantKeyResolution {
+async function resolveTenantKey(plaintextKey: string): Promise<TenantKeyResolution> {
   const record = tenantStore.lookupTenantApiKey(plaintextKey);
   if (!record) {
     return plaintextKey.startsWith(TENANT_KEY_PREFIX)
@@ -314,7 +314,7 @@ function resolveTenantKey(plaintextKey: string): TenantKeyResolution {
     kind: 'ok',
     auth: {
       type: 'tenant',
-      keyFingerprint: keyFingerprint(plaintextKey),
+      keyFingerprint: await keyFingerprintAsync(plaintextKey),
       org: { kind: 'did', did: `did:qtrust:org:${record.orgId}` },
       tenantApiKeyId: record.id,
       scopes: [...record.scopes],
@@ -343,7 +343,7 @@ async function sessionIssuerStillValid(session: {
 }): Promise<boolean> {
   const keys = configuredApiKeys();
   for (const k of keys) {
-    if (safeEquals(keyFingerprint(k.key), session.keyFingerprint)) return true;
+    if (safeEquals(await keyFingerprintAsync(k.key), session.keyFingerprint)) return true;
   }
   // QT-50: only a session minted from a CUSTOMER tenant key may fall through to
   // the organisation check. A session minted from a static QTRUST_API_KEYS
@@ -399,7 +399,7 @@ export async function requireApiKey(
     // they still authenticate when no static keys are configured — including
     // production, where the static-key-only gate below fails closed.
     if (providedKey !== null) {
-      const tenant = resolveTenantKey(providedKey);
+      const tenant = await resolveTenantKey(providedKey);
       if (tenant.kind === 'ok') {
         request.operatorAuth = tenant.auth;
         return undefined;
@@ -434,7 +434,7 @@ export async function requireApiKey(
   if (matchedKey === null) {
     // Not a configured static key — try a customer-minted tenant API key
     // (HMAC digest lookup in TenantStore, org-scoped, revocation enforced).
-    const tenant = resolveTenantKey(providedKey);
+    const tenant = await resolveTenantKey(providedKey);
     if (tenant.kind === 'ok') {
       request.operatorAuth = tenant.auth;
       return undefined;
@@ -467,7 +467,7 @@ export async function requireApiKey(
   }
   request.operatorAuth = {
     type: 'static',
-    keyFingerprint: keyFingerprint(matchedKey.key),
+    keyFingerprint: await keyFingerprintAsync(matchedKey.key),
     ...(matchedKey.org ? { org: matchedKey.org } : {}),
   };
   return undefined;
@@ -523,7 +523,7 @@ export async function requireStaticApiKey(
   }
   request.operatorAuth = {
     type: 'static',
-    keyFingerprint: keyFingerprint(matchedKey.key),
+    keyFingerprint: await keyFingerprintAsync(matchedKey.key),
     ...(matchedKey.org ? { org: matchedKey.org } : {}),
   };
   return undefined;
@@ -596,7 +596,7 @@ export async function requireApiKeyOrEnterprise(
       request.enterpriseUser = user;
       request.operatorAuth = {
         type: 'tenant',
-        keyFingerprint: keyFingerprint(`${user.sub}:${user.orgId}`),
+        keyFingerprint: await keyFingerprintAsync(`${user.sub}:${user.orgId}`),
         org: { kind: 'did', did: `did:qtrust:org:${user.orgId}` },
         scopes: ['enterprise-jwt'],
       };
