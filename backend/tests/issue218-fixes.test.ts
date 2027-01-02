@@ -451,32 +451,81 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
   it("outbox persists before delivery, retries with the same body, dedupes by id", async () => {
     const { enqueueWebhook, processOutboxOnce, buildDeliveryBody } =
       await import("../src/services/webhook.js");
-    interface Row { id: string; url: string; secret_enc: string; body: string; attempts: number; status: string }
+    interface Row {
+      id: string;
+      url: string;
+      secret_enc: string;
+      body: string;
+      attempts: number;
+      status: string;
+      lease_owner: string | null;
+      // QT-56: claim only rows whose backoff has elapsed, like the real SQL.
+      next_attempt_at: number;
+    }
     const rows = new Map<string, Row>();
+    let clock = 1_000_000;
     const db: OutboxDb = {
       async query(sql: string, params: unknown[] = []) {
-        if (sql.includes("CREATE TABLE")) return { rows: [] };
+        if (/\b(?:CREATE|ALTER)\s+(?:TABLE|INDEX)\b/i.test(sql)) {
+          throw new Error("runtime outbox DDL is forbidden");
+        }
         if (sql.includes("INSERT INTO webhook_outbox")) {
           const [id, url, secretEnc, body] = params as [string, string, string, string];
           if (rows.has(id)) return { rows: [], rowCount: 0 };
-          rows.set(id, { id, url, secret_enc: secretEnc, body, attempts: 0, status: "pending" });
+          rows.set(id, {
+            id,
+            url,
+            secret_enc: secretEnc,
+            body,
+            attempts: 0,
+            status: "pending",
+            lease_owner: null,
+            next_attempt_at: clock - 1,
+          });
           return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes("WITH due AS")) {
+          const row = [...rows.values()].find(
+            (entry) => entry.status === "pending" && entry.next_attempt_at <= clock,
+          );
+          if (!row) return { rows: [] };
+          row.status = "processing";
+          row.lease_owner = String(params[0]);
+          return {
+            rows: [{
+              id: row.id,
+              url: row.url,
+              secret_enc: row.secret_enc,
+              body: row.body,
+              attempts: row.attempts,
+            }],
+          };
         }
         if (sql.includes("SELECT") && sql.includes("FROM webhook_outbox")) {
           return { rows: [...rows.values()].filter((r) => r.status === "pending") as unknown as Record<string, unknown>[] };
         }
         if (sql.includes("DELETE FROM webhook_outbox")) {
-          return { rows: [], rowCount: rows.delete(String(params[0])) ? 1 : 0 };
+          const row = rows.get(String(params[0]));
+          if (!row || row.lease_owner !== String(params[1])) return { rows: [], rowCount: 0 };
+          rows.delete(row.id);
+          return { rows: [], rowCount: 1 };
         }
         if (sql.includes("SET status = 'dead'")) {
           const row = rows.get(String(params[0]));
-          if (row) { row.status = "dead"; row.attempts += 1; }
-          return { rows: [], rowCount: row ? 1 : 0 };
+          if (!row || row.lease_owner !== String(params[2])) return { rows: [], rowCount: 0 };
+          row.status = "dead";
+          row.attempts += 1;
+          row.lease_owner = null;
+          return { rows: [], rowCount: 1 };
         }
         if (sql.includes("attempts = attempts + 1")) {
           const row = rows.get(String(params[0]));
-          if (row) row.attempts += 1;
-          return { rows: [], rowCount: row ? 1 : 0 };
+          if (!row || row.lease_owner !== String(params[3])) return { rows: [], rowCount: 0 };
+          row.status = "pending";
+          row.attempts += 1;
+          row.next_attempt_at = clock + Number(params[1]);
+          row.lease_owner = null;
+          return { rows: [], rowCount: 1 };
         }
         return { rows: [] };
       },
@@ -493,11 +542,15 @@ describe("QT-09 — stable webhook ids + durable outbox", () => {
       return calls >= 3; // fail, fail, succeed
     };
     expect(await processOutboxOnce(db, deliver)).toBe(0);
+    clock += 60_000; // let the retry backoff elapse
     expect(await processOutboxOnce(db, deliver)).toBe(0);
+    clock += 60_000;
     expect(rows.get("0xtx:0")?.attempts).toBe(2);
     expect(await processOutboxOnce(db, deliver)).toBe(1);
     expect(rows.has("0xtx:0")).toBe(false);
-    expect(new Set(seenBodies).size).toBe(1); // identical body/id across retries
+    const deliveredBodies = seenBodies.map((entry) => JSON.parse(entry) as { id: string; timestamp: number });
+    expect(new Set(deliveredBodies.map((entry) => entry.id)).size).toBe(1); // stable id across retries
+    expect(deliveredBodies[1]!.timestamp).toBeGreaterThanOrEqual(deliveredBodies[0]!.timestamp);
   });
 });
 
@@ -517,6 +570,15 @@ describe("QT-24 — subscription cap, production secret, upsert dedupe", () => {
       const address = `0x${"1".repeat(40)}`;
       const headers = { "x-api-key": "webhook-operator-key" };
       try {
+        // Every environment requires a signing secret; unsigned subscriptions
+        // could never receive deliveries.
+        const noSecretDev = await app.inject({
+          method: "POST", url: "/v1/webhooks/subscribe", headers,
+          payload: { address, url: "https://example.com/dev", events: ["assets"] },
+        });
+        expect(noSecretDev.statusCode).toBe(400);
+        expect(noSecretDev.json().code).toBe("secret_required");
+
         // Production requires a secret.
         process.env.NODE_ENV = "production";
         const noSecret = await app.inject({
