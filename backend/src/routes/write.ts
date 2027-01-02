@@ -1,8 +1,10 @@
 
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { orgScopeViolation, requireApiKey, requireApiKeyOrEnterprise, requireOrgScopedWrite } from "../middleware/auth.js";
 import { requireScope } from "../middleware/scopes.js";
+import { bindingLabel, subjectAddress } from "../services/org-binding.js";
 import { registerCBOM, attestProduct, recordMigration, relayerAddress } from "../services/attestation.js";
+import { RelayerBusyError, RelayerReceiptTimeoutError } from "../services/relayer-queue.js";
 import { evaluate } from "../services/evaluate.js";
 import { issueCredential, verifyCredential } from "../services/vc.js";
 import {
@@ -22,6 +24,29 @@ import {
  */
 const operatorWrite = [requireApiKeyOrEnterprise, requireOrgScopedWrite];
 
+function orgBudgetKey(value: string): string {
+  // Canonicalize equivalent address/DID forms (bare 0x address, did:ethr:0x…,
+  // did:pkh:eip155:…:0x…) to the same `org:<address>` budget bucket.
+  const address = subjectAddress(value);
+  return address ? `org:${address}` : `org:${value.trim().toLowerCase()}`;
+}
+
+function relayerBudgetScope(request: FastifyRequest, bodyOrgDid?: string): string {
+  // QT-69 review: an org-bound credential is charged to its authenticated
+  // binding. body.orgDid only authorises the write (orgScopeViolation allows
+  // descendants and address aliases); it must not select a separate tenant
+  // allowance.
+  const binding = request.operatorAuth?.org;
+  if (binding) {
+    return orgBudgetKey(bindingLabel(binding));
+  }
+  const declared = typeof bodyOrgDid === "string" ? bodyOrgDid.trim() : "";
+  if (declared) return orgBudgetKey(declared);
+  if (request.enterpriseUser?.orgId) return `enterprise:${request.enterpriseUser.orgId}`;
+  const fingerprint = request.operatorAuth?.keyFingerprint;
+  return fingerprint ? `operator:${fingerprint}` : "operator:anonymous";
+}
+
 export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/write/assets", {
     preHandler: [...operatorWrite, requireScope("assets:write")],
@@ -33,9 +58,26 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: "cbomHash (0x-prefixed) is required" });
     }
     try {
-      const result = await registerCBOM({ cbomHash: body.cbomHash, metadataURI: body.metadataURI ?? "" });
+      const result = await registerCBOM(
+        { cbomHash: body.cbomHash, metadataURI: body.metadataURI ?? "" },
+        { budgetScope: relayerBudgetScope(request, body.orgDid) },
+      );
       return { ...result, relayer: relayerAddress() };
     } catch (err) {
+      if (err instanceof RelayerBusyError) {
+        return reply
+          .header("Retry-After", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: "Relayer busy; retry later", code: err.code });
+      }
+      if (err instanceof RelayerReceiptTimeoutError) {
+        return reply.status(202).send({
+          txHash: err.txHash,
+          status: "pending",
+          code: err.code,
+          relayer: relayerAddress(),
+        });
+      }
       request.log.error(err, "CBOM registration failed");
       return reply.status(422).send({ error: "Registration failed" });
     }
@@ -51,9 +93,32 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: "productId, version and algorithm are required" });
     }
     try {
-      const result = await attestProduct({ productId: body.productId, version: body.version, algorithm: body.algorithm, supported: Boolean(body.supported), evidenceURI: body.evidenceURI ?? "" });
+      const result = await attestProduct(
+        {
+          productId: body.productId,
+          version: body.version,
+          algorithm: body.algorithm,
+          supported: Boolean(body.supported),
+          evidenceURI: body.evidenceURI ?? "",
+        },
+        { budgetScope: relayerBudgetScope(request, body.orgDid) },
+      );
       return { ...result, relayer: relayerAddress() };
     } catch (err) {
+      if (err instanceof RelayerBusyError) {
+        return reply
+          .header("Retry-After", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: "Relayer busy; retry later", code: err.code });
+      }
+      if (err instanceof RelayerReceiptTimeoutError) {
+        return reply.status(202).send({
+          txHash: err.txHash,
+          status: "pending",
+          code: err.code,
+          relayer: relayerAddress(),
+        });
+      }
       request.log.error(err, "Attestation failed");
       return reply.status(422).send({ error: "Attestation failed" });
     }
@@ -69,9 +134,33 @@ export async function registerWriteRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: "migrationId, assetId, fromAlgorithm and toAlgorithm are required" });
     }
     try {
-      const result = await recordMigration({ migrationId: body.migrationId, assetId: body.assetId, fromAlgorithm: body.fromAlgorithm, toAlgorithm: body.toAlgorithm, evidenceHash: body.evidenceHash ?? "0x" + "0".repeat(64), evidenceURI: body.evidenceURI ?? "" });
+      const result = await recordMigration(
+        {
+          migrationId: body.migrationId,
+          assetId: body.assetId,
+          fromAlgorithm: body.fromAlgorithm,
+          toAlgorithm: body.toAlgorithm,
+          evidenceHash: body.evidenceHash ?? "0x" + "0".repeat(64),
+          evidenceURI: body.evidenceURI ?? "",
+        },
+        { budgetScope: relayerBudgetScope(request, body.orgDid) },
+      );
       return { ...result, relayer: relayerAddress() };
     } catch (err) {
+      if (err instanceof RelayerBusyError) {
+        return reply
+          .header("Retry-After", String(err.retryAfterSeconds))
+          .status(503)
+          .send({ error: "Relayer busy; retry later", code: err.code });
+      }
+      if (err instanceof RelayerReceiptTimeoutError) {
+        return reply.status(202).send({
+          txHash: err.txHash,
+          status: "pending",
+          code: err.code,
+          relayer: relayerAddress(),
+        });
+      }
       request.log.error(err, "Migration recording failed");
       return reply.status(422).send({ error: "Migration recording failed" });
     }
