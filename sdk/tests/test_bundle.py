@@ -135,3 +135,41 @@ def test_merkle_is_order_independent(bundle):
 
 def test_schema_constant_is_pinned(bundle):
     assert bundle["schema"] == BUNDLE_SCHEMA
+
+
+def test_offline_verifier_does_not_require_web3(bundle, tmp_path):
+    """The offline verifier must work with only base58/pynacl/pydantic.
+
+    ``sdk/qtrust/__init__.py`` previously eagerly imported ``QTrustClient``,
+    which imports ``web3`` and ``eth_account`` at module top level. That made
+    ``python -m qtrust.bundle bundle.json`` fail with ``ModuleNotFoundError:
+    No module named 'web3'`` on a minimal verifier host. We run the verifier
+    in a subprocess where ``web3`` is blocked, proving the import path never
+    touches it.
+    """
+    import subprocess
+    import sys
+
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(bundle), encoding="utf-8")
+    script = (
+        "import builtins, sys\n"
+        "from datetime import datetime, timezone\n"
+        "_real_import = builtins.__import__\n"
+        "def _blocked(name, *args, **kwargs):\n"
+        "    if name == 'web3' or name.startswith('web3.'):\n"
+        "        raise ModuleNotFoundError(\"No module named 'web3'\")\n"
+        "    return _real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = _blocked\n"
+        "from qtrust.bundle import verify_bundle_file\n"
+        "result = verify_bundle_file(sys.argv[1], now=datetime(2026, 10, 24, 12, 0, 0, tzinfo=timezone.utc))\n"
+        "assert result.valid, result.reasons\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
