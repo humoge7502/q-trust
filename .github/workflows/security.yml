@@ -210,6 +210,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Test model manifest coverage
+        run: python3 -m unittest discover -s tests -p test_model_manifest.py
+
       - name: Verify models.sha256
         # Audit remediation: the tracked model checkpoints are binary blobs —
         # without an integrity manifest a supply-chain swap is undetectable.
