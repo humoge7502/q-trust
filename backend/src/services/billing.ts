@@ -511,6 +511,38 @@ export async function createProviderCheckoutSession(params: {
   return { provider: "stripe", providerSessionId: data.id, checkoutUrl: data.url };
 }
 
+/**
+ * QT-65: cancel the provider subscription when a tenant downgrades to free.
+ * A 404 is treated as already-cancelled so retries remain idempotent.
+ */
+export async function cancelProviderSubscription(params: {
+  providerSubscriptionId: string;
+  fetchImpl?: typeof fetch;
+  env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const env = params.env ?? process.env;
+  if (!billingProviderConfigured(env)) return;
+  if (!/^[A-Za-z0-9_-]{3,255}$/.test(params.providerSubscriptionId)) {
+    throw new Error("Invalid provider subscription id");
+  }
+  const secretKey = env.QTRUST_BILLING_PROVIDER_KEY?.trim();
+  if (!secretKey) return;
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const base = (env.QTRUST_BILLING_API_BASE?.trim() || "https://api.stripe.com").replace(/\/$/, "");
+  const res = await fetchImpl(
+    `${base}/v1/subscriptions/${encodeURIComponent(params.providerSubscriptionId)}`,
+    {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${secretKey}` },
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (res.status === 404) return;
+  if (!res.ok) {
+    throw new Error(`Billing provider subscription cancellation failed with HTTP ${res.status}`);
+  }
+}
+
 export interface BillingCheckoutResult {
   checkoutSessionId: string;
   planTier: PlanTier;
@@ -585,7 +617,6 @@ export async function createBillingCheckout(params: {
       planTier: "free",
       status: "active",
       billingCycle: params.billingCycle,
-      providerSubscriptionId: `sub_${sessionId}`,
       currentPeriodStart: now.toISOString(),
       currentPeriodEnd: new Date(now.getTime() + durationDays * 24 * 3600 * 1000).toISOString(),
     });
@@ -649,6 +680,12 @@ export function resolveBillingWebhookSecret(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const secret = env.QTRUST_BILLING_WEBHOOK_SECRET?.trim();
+  const stripeSecret = env.QTRUST_STRIPE_WEBHOOK_SECRET?.trim();
+  if (secret && stripeSecret && secret === stripeSecret) {
+    throw new Error(
+      "QTRUST_BILLING_WEBHOOK_SECRET and QTRUST_STRIPE_WEBHOOK_SECRET must be different secrets",
+    );
+  }
   const localDev = isExplicitLocalDevelopment(env);
   if (secret && secret.length >= 16 && (localDev || secret !== DEV_BILLING_WEBHOOK_SECRET)) {
     return secret;
@@ -664,16 +701,50 @@ export function resolveBillingWebhookSecret(
   return secret && secret.length > 0 ? secret : DEV_BILLING_WEBHOOK_SECRET;
 }
 
+/** QT-65: Stripe has its own webhook secret and never shares the internal HMAC. */
+export function resolveStripeWebhookSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const internal = env.QTRUST_BILLING_WEBHOOK_SECRET?.trim() ?? "";
+  const configured = env.QTRUST_STRIPE_WEBHOOK_SECRET?.trim() ?? "";
+  if (configured.length > 0 && configured.length < 16) {
+    throw new Error("QTRUST_STRIPE_WEBHOOK_SECRET must be at least 16 characters");
+  }
+  if (env.NODE_ENV === "production") {
+    if (configured.length < 16) {
+      throw new Error(
+        "QTRUST_STRIPE_WEBHOOK_SECRET (>= 16 chars) must be configured in production",
+      );
+    }
+    if (internal && internal === configured) {
+      throw new Error(
+        "QTRUST_STRIPE_WEBHOOK_SECRET must be different from QTRUST_BILLING_WEBHOOK_SECRET",
+      );
+    }
+    return configured;
+  }
+  if (configured.length > 0) return configured;
+  if (internal.length > 0) return internal;
+  return "qtrust-dev-stripe-webhook-secret";
+}
+
 function billingWebhookSecret(): string {
   return resolveBillingWebhookSecret();
 }
 
-export function signBillingWebhookPayload(rawPayload: string): string {
-  return createHmac("sha256", billingWebhookSecret()).update(rawPayload).digest("hex");
+export function signBillingWebhookPayload(
+  rawPayload: string,
+  timestamp: number | string = Math.floor(Date.now() / 1000),
+): string {
+  return createHmac("sha256", billingWebhookSecret())
+    .update(`${String(timestamp)}.${rawPayload}`)
+    .digest("hex");
 }
 
-export function verifyBillingWebhookSignature(rawPayload: string, signatureHeader: string): boolean {
-  const expected = signBillingWebhookPayload(rawPayload);
+export function verifyBillingWebhookSignature(
+  rawPayload: string,
+  signatureHeader: string,
+  timestamp: number | string,
+): boolean {
+  const expected = signBillingWebhookPayload(rawPayload, timestamp);
   const clean = signatureHeader.replace(/^sha256=/i, "").trim();
   const a = Buffer.from(clean, "utf8");
   const b = Buffer.from(expected, "utf8");
@@ -728,6 +799,17 @@ export interface StripeBillingEvent {
   data?: { object?: Record<string, unknown> };
 }
 
+const STRIPE_SUBSCRIPTION_STATUS_MAP: Record<string, SubscriptionStatus> = {
+  active: "active",
+  trialing: "trialing",
+  past_due: "past_due",
+  canceled: "canceled",
+  unpaid: "unpaid",
+  incomplete: "incomplete",
+  incomplete_expired: "incomplete_expired",
+  paused: "paused",
+};
+
 /**
  * F-12: translate a verified Stripe event into the internal subscription
  * state machine. Organisation + plan come from metadata attached at checkout
@@ -777,10 +859,6 @@ export function processStripeBillingEvent(
   const rawPlan = metadata.planTier ?? detailMeta.planTier;
   const planTier: PlanTier | undefined =
     rawPlan === "free" || rawPlan === "pro" || rawPlan === "enterprise" ? rawPlan : undefined;
-  const eventCreatedAt =
-    typeof event.created === "number" && Number.isFinite(event.created) && event.created > 0
-      ? new Date(event.created * 1000).toISOString()
-      : new Date().toISOString();
 
   // QT-101: Stripe puts the current period at top level on subscription
   // objects (older API versions) or under items[].current_period_*. The
@@ -821,7 +899,9 @@ export function processStripeBillingEvent(
     billingCycle,
     currentPeriodStart,
     currentPeriodEnd,
+    eventCreatedAt: unixToIso(event.created),
   };
+
   const processEvent = (
     input: Parameters<typeof processBillingWebhookEvent>[0],
   ) => processBillingWebhookEvent(input, hooks);
@@ -829,6 +909,10 @@ export function processStripeBillingEvent(
   let subscription: SubscriptionRecord | null = null;
   switch (event.type) {
     case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded":
+      if (object.payment_status !== "paid") {
+        return { handled: false, orgId: resolvedOrgId, subscription: null };
+      }
       subscription = processEvent({
         type: "subscription.updated",
         orgId: resolvedOrgId,
@@ -836,12 +920,12 @@ export function processStripeBillingEvent(
         planTier,
         providerCustomerId: customerId,
         providerSubscriptionId,
-        eventCreatedAt,
         checkoutSessionId: typeof object.id === "string" ? object.id : undefined,
       });
       break;
     case "customer.subscription.updated": {
-      const status = typeof object.status === "string" ? object.status : "";
+      const rawStatus = typeof object.status === "string" ? object.status : "";
+      const status = STRIPE_SUBSCRIPTION_STATUS_MAP[rawStatus] ?? "incomplete";
       if (status === "canceled" || status === "incomplete_expired") {
         subscription = processEvent({
           type: "subscription.canceled",
@@ -849,7 +933,6 @@ export function processStripeBillingEvent(
           ...periodContext,
           providerCustomerId: customerId,
           providerSubscriptionId,
-          eventCreatedAt,
         });
       } else if (status === "past_due") {
         subscription = processEvent({
@@ -858,26 +941,16 @@ export function processStripeBillingEvent(
           ...periodContext,
           providerCustomerId: customerId,
           providerSubscriptionId,
-          eventCreatedAt,
         });
       } else {
-        const normalizedStatus: SubscriptionStatus =
-          status === "active" ||
-          status === "trialing" ||
-          status === "unpaid" ||
-          status === "incomplete" ||
-          status === "paused"
-            ? status
-            : "incomplete";
         subscription = processEvent({
           type: "subscription.updated",
           orgId: resolvedOrgId,
           ...periodContext,
-          status: normalizedStatus,
+          status,
           planTier,
           providerCustomerId: customerId,
           providerSubscriptionId,
-          eventCreatedAt,
         });
       }
       break;
@@ -889,7 +962,6 @@ export function processStripeBillingEvent(
         ...periodContext,
         providerCustomerId: customerId,
         providerSubscriptionId,
-        eventCreatedAt,
       });
       break;
     case "invoice.payment_failed":
@@ -899,7 +971,6 @@ export function processStripeBillingEvent(
         ...periodContext,
         providerCustomerId: customerId,
         providerSubscriptionId,
-        eventCreatedAt,
       });
       break;
     default:

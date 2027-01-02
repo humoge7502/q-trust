@@ -121,11 +121,15 @@ describe("Security hardening — billing plan activation & trusted keys", () => 
       planTier: "pro" as const,
       providerSubscriptionId: "sub_verified_001",
     };
-    const signature = signBillingWebhookPayload(JSON.stringify(body));
+    const ts = Math.floor(Date.now() / 1000);
+    const signature = signBillingWebhookPayload(JSON.stringify(body), ts);
     const res = await server.inject({
       method: "POST",
       url: "/v1/billing/webhook",
-      headers: { "x-qtrust-billing-signature": `sha256=${signature}` },
+      headers: {
+        "x-qtrust-billing-signature": `sha256=${signature}`,
+        "x-qtrust-billing-timestamp": String(ts),
+      },
       payload: body,
     });
     expect(res.statusCode).toBe(200);

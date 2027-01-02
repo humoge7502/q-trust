@@ -156,6 +156,7 @@ describe("QT-99 idempotent checkout and provider reconciliation", () => {
       data: {
         object: {
           id: "cs_qt99_duplicate",
+          payment_status: "paid",
           customer: "cus_qt99_current",
           subscription: "sub_qt99_current",
           metadata: { orgId: organization.id, planTier: "pro" },
@@ -205,6 +206,7 @@ describe("QT-99 idempotent checkout and provider reconciliation", () => {
       data: {
         object: {
           id: "cs_qt99_base",
+          payment_status: "paid",
           customer: "cus_qt99_order",
           subscription: "sub_qt99_current",
           metadata: { orgId: organization.id, planTier: "pro" },

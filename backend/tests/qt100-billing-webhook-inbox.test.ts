@@ -43,11 +43,13 @@ describe("QT-100 durable billing webhook inbox (routes)", () => {
       orgId,
       planTier: "pro",
     });
+    const ts = Math.floor(Date.now() / 1000);
     return {
       raw,
       headers: {
         "content-type": "application/json",
-        "x-qtrust-billing-signature": `sha256=${signBillingWebhookPayload(raw)}`,
+        "x-qtrust-billing-signature": `sha256=${signBillingWebhookPayload(raw, ts)}`,
+        "x-qtrust-billing-timestamp": String(ts),
         "x-qtrust-billing-event-id": eventId,
       },
     };

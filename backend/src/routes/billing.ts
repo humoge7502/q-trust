@@ -6,6 +6,7 @@ import { requireEnterpriseAuth, requirePermission } from "../middleware/rbac.js"
 import {
   PLAN_CATALOG,
   billingProviderConfigured,
+  cancelProviderSubscription,
   createBillingCheckout,
   createProviderCheckoutSession,
   generateEnterpriseReport,
@@ -13,7 +14,7 @@ import {
   onboardEnterpriseCustomer,
   processBillingWebhookEvent,
   processStripeBillingEvent,
-  resolveBillingWebhookSecret,
+  resolveStripeWebhookSecret,
   verifyBillingWebhookSignature,
   verifyStripeWebhookSignature,
   type BillingTransitionHooks,
@@ -368,6 +369,41 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         targetPlan: PlanTier;
         billingCycle?: "monthly" | "annual";
       };
+      if (body.targetPlan === "free") {
+        const current = tenantStore.getSubscription(claims.orgId);
+        if (
+          current?.providerSubscriptionId &&
+          current.planTier !== "free" &&
+          billingProviderConfigured()
+        ) {
+          try {
+            await cancelProviderSubscription({
+              providerSubscriptionId: current.providerSubscriptionId,
+            });
+          } catch {
+            return reply.code(502).send({
+              error: "Payment provider subscription could not be cancelled; plan unchanged",
+              code: "billing_provider_cancel_failed",
+            });
+          }
+        }
+      } else {
+        const current = tenantStore.getSubscription(claims.orgId);
+        const requestedCycle = body.billingCycle ?? "monthly";
+        if (current?.providerSubscriptionId && current.planTier !== "free") {
+          const sameActivePlan =
+            current.planTier === body.targetPlan &&
+            current.billingCycle === requestedCycle &&
+            ["active", "trialing", "past_due"].includes(current.status);
+          if (!sameActivePlan) {
+            return reply.code(409).send({
+              error:
+                "Paid plan changes with an active provider subscription require provider lifecycle support; cancel to free first or use the provider portal",
+              code: "billing_provider_plan_change_unsupported",
+            });
+          }
+        }
+      }
       let checkout;
       try {
         checkout = await createBillingCheckout({
@@ -505,8 +541,7 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
       if (typeof stripeSig === "string") {
         // F-12: Stripe-signed provider webhook. Secret is the Stripe endpoint
         // signing secret (falls back to the shared billing webhook secret).
-        const secret =
-          process.env.QTRUST_STRIPE_WEBHOOK_SECRET?.trim() || resolveBillingWebhookSecret();
+        const secret = resolveStripeWebhookSecret();
         if (!verifyStripeWebhookSignature(rawPayload, stripeSig, secret)) {
           return reply.code(401).send({
             error: "Invalid Stripe webhook signature",
@@ -632,10 +667,25 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
       }
 
       const sig = request.headers["x-qtrust-billing-signature"];
-      // Verify the HMAC over the raw request bytes captured by the JSON parser
-      // (CTO-F) — re-serializing request.body would break against a real
-      // provider and depends on key order.
-      if (typeof sig !== "string" || !verifyBillingWebhookSignature(rawPayload, sig)) {
+      const tsHeader = request.headers["x-qtrust-billing-timestamp"];
+      if (typeof tsHeader !== "string" || tsHeader.trim() === "") {
+        return reply.code(401).send({
+          error: "Billing webhook timestamp is required",
+          code: "billing_webhook_timestamp_required",
+        });
+      }
+      const tsText = tsHeader.trim();
+      const ts = Number(tsText);
+      if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) {
+        return reply.code(401).send({
+          error: "Billing webhook timestamp outside the allowed 5-minute window",
+          code: "billing_webhook_stale",
+        });
+      }
+      // Verify the HMAC over timestamp + raw request bytes captured by the
+      // JSON parser (CTO-F/QT-65) — re-serializing request.body would break
+      // against a real provider and depends on key order.
+      if (typeof sig !== "string" || !verifyBillingWebhookSignature(rawPayload, sig, tsText)) {
         return reply.code(401).send({ error: "Invalid billing webhook signature" });
       }
       const internalEvent = request.body as {
@@ -654,17 +704,6 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         )
       ) {
         return reply.code(400).send({ error: "Invalid internal billing webhook event" });
-      }
-      // Optional timestamp guard when the provider sends one.
-      const tsHeader = request.headers["x-qtrust-billing-timestamp"];
-      if (typeof tsHeader === "string" && tsHeader.trim() !== "") {
-        const ts = Number(tsHeader);
-        if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) {
-          return reply.code(401).send({
-            error: "Billing webhook timestamp outside the allowed 5-minute window",
-            code: "billing_webhook_stale",
-          });
-        }
       }
       const eventId = request.headers["x-qtrust-billing-event-id"];
       const signatureKey = sig.replace(/^sha256=/i, "").trim();
@@ -694,7 +733,10 @@ export async function registerBillingRoutes(server: FastifyInstance): Promise<vo
         let updated: ReturnType<typeof processBillingWebhookEvent>;
         try {
           updated = processBillingWebhookEvent(
-            internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0],
+            {
+              ...(internalEvent as unknown as Parameters<typeof processBillingWebhookEvent>[0]),
+              eventCreatedAt: new Date(ts * 1000).toISOString(),
+            },
             hooks,
           );
         } catch (err) {

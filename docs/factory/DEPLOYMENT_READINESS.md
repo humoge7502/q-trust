@@ -59,8 +59,8 @@ Additional production settings to pin explicitly:
   explicit local development (D-06/D-08)
 - Payment provider (F-12, optional until owner approves paid pricing):
   `QTRUST_BILLING_PROVIDER=stripe`, `QTRUST_BILLING_PROVIDER_KEY`,
-  `QTRUST_BILLING_PRICING_APPROVED=1`, `QTRUST_STRIPE_WEBHOOK_SECRET` (or the
-  shared `QTRUST_BILLING_WEBHOOK_SECRET`), optional
+  `QTRUST_BILLING_PRICING_APPROVED=1`, a distinct `QTRUST_STRIPE_WEBHOOK_SECRET`
+  (Stripe events never use the internal `QTRUST_BILLING_WEBHOOK_SECRET`), optional
   `QTRUST_BILLING_SUCCESS_URL` / `QTRUST_BILLING_CANCEL_URL`. Without these,
   paid checkout stays `pending_payment` and reports `purchasable: false`
 - Email verification delivery (CTO-J, optional): `QTRUST_EMAIL_WEBHOOK_URL`
