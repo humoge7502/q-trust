@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   AuditHashSchemaError,
+  computeNormalizedSyncScope,
   hydrateNormalizedState,
   syncNormalizedState,
 } from "../src/services/tenant-normalized-store.js";
@@ -502,5 +503,119 @@ describe("F-06 normalized RLS persistence", () => {
       connect: async () => client,
     };
     expect(await hydrateNormalizedState(pool)).toBeNull();
+  });
+});
+
+describe("QT-48 scoped per-tenant normalized sync", () => {
+  const UUID_ORG_B = "44444444-4444-4444-8444-444444444444";
+
+  function twoOrgState(): TenantStoreSnapshot {
+    const base = sampleState();
+    const now = "2026-12-22T00:00:00.000Z";
+    return {
+      ...base,
+      orgs: [
+        ...(base.orgs ?? []),
+        { id: UUID_ORG_B, name: "Beta", slug: "beta", planTier: "free", createdAt: now },
+      ],
+      projects: [
+        ...(base.projects ?? []),
+        {
+          id: "p-b",
+          orgId: UUID_ORG_B,
+          name: "Beta Core",
+          description: "",
+          repositoryRef: "",
+          environment: "production",
+          crqcHorizonYears: 8,
+          createdBy: UUID_USER,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      assets: [
+        ...(base.assets ?? []),
+        {
+          id: "a-b",
+          orgId: UUID_ORG_B,
+          projectId: "p-b",
+          name: "beta-tls",
+          algorithm: "RSA-2048",
+          keySize: 2048,
+          criticality: "High",
+          location: "edge",
+          internetFacing: true,
+          dataShelfLifeYears: 7,
+          migrationStatus: "discovered",
+          notes: "",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    };
+  }
+
+  function okClient(): RecordingClient {
+    return new RecordingClient((sql) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (sql.includes("information_schema.columns")) return result([{ ok: 1 }]);
+      if (sql.includes("SELECT id FROM organizations")) {
+        return result([{ id: UUID_ORG }, { id: UUID_ORG_B }]);
+      }
+      return undefined;
+    });
+  }
+
+  it("computes a scoped org set for a single-org asset change", () => {
+    const prev = twoOrgState();
+    const next = twoOrgState();
+    const updated = next.assets!.find((a) => a.orgId === UUID_ORG);
+    expect(updated).toBeDefined();
+    updated!.notes = "changed";
+    const scope = computeNormalizedSyncScope(prev, next);
+    expect(scope).not.toBeNull();
+    expect(scope!.includeGlobal).toBe(false);
+    expect(Array.from(scope!.orgIds)).toEqual([UUID_ORG]);
+  });
+
+  it("returns null (full sync) when global tables change", () => {
+    const prev = twoOrgState();
+    const next = twoOrgState();
+    next.users = [...(next.users ?? []), {
+      id: "u2",
+      email: "second@alpha.example",
+      fullName: "Second",
+      passwordHash: "scrypt$cc$dd",
+      createdAt: "2026-12-22T00:00:00.000Z",
+    }];
+    expect(computeNormalizedSyncScope(prev, next)).toBeNull();
+  });
+
+  it("returns null when there is no prior snapshot", () => {
+    expect(computeNormalizedSyncScope(null, twoOrgState())).toBeNull();
+  });
+
+  it("syncs only the mutated tenant's normalized rows when scoped", async () => {
+    const state = twoOrgState();
+    const client = okClient();
+    const scope = { orgIds: new Set([UUID_ORG]), includeGlobal: false };
+    const ran = await syncNormalizedState(client, state, scope);
+    expect(ran).toBe(true);
+
+    // Only org A's RLS GUC is set; org B is not touched.
+    const gucOrgs = client.calls
+      .filter((c) => c.sql.includes("set_config('app.current_org_id'"))
+      .map((c) => c.params[0]);
+    expect(gucOrgs).toEqual([UUID_ORG]);
+
+    // Base/global table writes are skipped in scoped mode.
+    expect(client.calls.some((c) => /INSERT INTO organizations/i.test(c.sql))).toBe(false);
+    expect(client.calls.some((c) => /INSERT INTO users/i.test(c.sql))).toBe(false);
+    expect(client.calls.some((c) => /INSERT INTO memberships/i.test(c.sql))).toBe(false);
+    // Org B's project/asset ids never appear in any write.
+    expect(client.calls.some((c) => c.params.includes("p-b"))).toBe(false);
+    expect(client.calls.some((c) => c.params.includes("a-b"))).toBe(false);
+    // Org A's rows still sync.
+    expect(client.calls.some((c) => /INSERT INTO projects/i.test(c.sql))).toBe(true);
   });
 });

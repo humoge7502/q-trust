@@ -160,12 +160,107 @@ async function deleteOrgRows(client: Queryable, table: string, orgId: string): P
 }
 
 /**
+ * QT-48: compute which organizations actually changed between two snapshots
+ * so `syncNormalizedState` can write only the mutated tenant instead of
+ * rewriting every org's normalized rows on each flush. Returns `null` when
+ * global (non-org-scoped) tables changed — organizations, users, or
+ * memberships — or when there is no previous snapshot (full sync). When a
+ * non-null scope is returned, `includeGlobal` is false and only the listed
+ * orgs need their org-scoped tables mirrored.
+ */
+export interface NormalizedSyncScope {
+  orgIds: Set<string>;
+  includeGlobal: boolean;
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+export function computeNormalizedSyncScope(
+  prev: TenantStoreSnapshot | null,
+  next: TenantStoreSnapshot,
+): NormalizedSyncScope | null {
+  if (!prev) return null;
+  // Global tables: any change forces a full sync because removals prune rows
+  // across the whole table and shared user rows may be referenced by any org.
+  if (
+    !sameJson(prev.orgs ?? [], next.orgs ?? []) ||
+    !sameJson(prev.users ?? [], next.users ?? []) ||
+    !sameJson(prev.memberships ?? [], next.memberships ?? [])
+  ) {
+    return null;
+  }
+
+  const orgIds = new Set<string>();
+
+  const compareOrgScoped = <T extends { orgId: string }>(
+    a: T[] | undefined,
+    b: T[] | undefined,
+  ): void => {
+    const aBy = new Map<string, T[]>();
+    const bBy = new Map<string, T[]>();
+    for (const x of a ?? []) {
+      const list = aBy.get(x.orgId);
+      if (list) list.push(x);
+      else aBy.set(x.orgId, [x]);
+    }
+    for (const x of b ?? []) {
+      const list = bBy.get(x.orgId);
+      if (list) list.push(x);
+      else bBy.set(x.orgId, [x]);
+    }
+    const keys = new Set([...aBy.keys(), ...bBy.keys()]);
+    for (const key of keys) {
+      if (!sameJson(aBy.get(key) ?? [], bBy.get(key) ?? [])) {
+        orgIds.add(key);
+      }
+    }
+  };
+
+  // apiKeys, projects, assets, usageRecords: orgId-bearing arrays.
+  compareOrgScoped(prev.apiKeys, next.apiKeys);
+  compareOrgScoped(prev.projects, next.projects);
+  compareOrgScoped(prev.assets, next.assets);
+  compareOrgScoped(prev.usageRecords, next.usageRecords);
+  compareOrgScoped(prev.refreshTokens, next.refreshTokens);
+
+  // auditLogsByOrg and subscriptionsByOrg are keyed by orgId.
+  const auditKeys = new Set([
+    ...Object.keys(prev.auditLogsByOrg ?? {}),
+    ...Object.keys(next.auditLogsByOrg ?? {}),
+  ]);
+  for (const key of auditKeys) {
+    if (!sameJson(prev.auditLogsByOrg?.[key] ?? [], next.auditLogsByOrg?.[key] ?? [])) {
+      orgIds.add(key);
+    }
+  }
+  const subKeys = new Set([
+    ...Object.keys(prev.subscriptionsByOrg ?? {}),
+    ...Object.keys(next.subscriptionsByOrg ?? {}),
+  ]);
+  for (const key of subKeys) {
+    if (!sameJson(prev.subscriptionsByOrg?.[key] ?? null, next.subscriptionsByOrg?.[key] ?? null)) {
+      orgIds.add(key);
+    }
+  }
+
+  return { orgIds, includeGlobal: false };
+}
+
+/**
  * Mirror the full snapshot into normalized tables inside the caller's
  * transaction. No-op (returns false) when the migration-002 schema is absent.
+ *
+ * When `scope` is provided with `includeGlobal: false` and a non-empty
+ * `orgIds`, only those tenants' org-scoped rows are rewritten (QT-48 bounded
+ * per-tenant writes). Global tables are left untouched because a caller only
+ * supplies a scoped diff when orgs/users/memberships were unchanged.
  */
 export async function syncNormalizedState(
   client: TenantPersistenceClient,
   state: TenantStoreSnapshot,
+  scope?: NormalizedSyncScope | null,
 ): Promise<boolean> {
   if (!(await normalizedSchemaPresent(client))) return false;
   await assertRestrictedDatabaseRole(client);
@@ -175,42 +270,51 @@ export async function syncNormalizedState(
   const refreshTokensTable = await tableExists(client, "enterprise_refresh_tokens");
   await requireAuditHashVersionColumn(client);
 
-  // Base tables (no RLS): upsert current owners first so scoped FKs resolve.
-  for (const org of state.orgs ?? []) {
-    await client.query(
-      "INSERT INTO organizations (id, slug, name, plan_tier, status, created_at, updated_at) " +
-        "VALUES ($1, $2, $3, $4, 'active', $5, $5) " +
-        "ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, name = EXCLUDED.name, " +
-        "plan_tier = EXCLUDED.plan_tier, updated_at = now()",
-      [org.id, org.slug, org.name, org.planTier, org.createdAt],
-    );
-  }
-  for (const user of state.users ?? []) {
-    if (usersHaveVerification) {
+  const scopedOnly =
+    scope !== undefined &&
+    scope !== null &&
+    scope.includeGlobal === false &&
+    scope.orgIds.size > 0;
+  const scopedOrgIds: Set<string> | null = scopedOnly ? scope.orgIds : null;
+
+  if (!scopedOnly) {
+    // Base tables (no RLS): upsert current owners first so scoped FKs resolve.
+    for (const org of state.orgs ?? []) {
       await client.query(
-        "INSERT INTO users (id, email, display_name, password_hash, email_verified, email_verified_at, created_at) " +
-          "VALUES ($1, $2, $3, $4, $5, $6, $7) " +
-          "ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, display_name = EXCLUDED.display_name, " +
-          "password_hash = EXCLUDED.password_hash, email_verified = EXCLUDED.email_verified, " +
-          "email_verified_at = EXCLUDED.email_verified_at",
-        [
-          user.id,
-          user.email,
-          user.fullName,
-          user.passwordHash,
-          user.emailVerified === true,
-          user.emailVerifiedAt ?? null,
-          user.createdAt,
-        ],
+        "INSERT INTO organizations (id, slug, name, plan_tier, status, created_at, updated_at) " +
+          "VALUES ($1, $2, $3, $4, 'active', $5, $5) " +
+          "ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, name = EXCLUDED.name, " +
+          "plan_tier = EXCLUDED.plan_tier, updated_at = now()",
+        [org.id, org.slug, org.name, org.planTier, org.createdAt],
       );
-    } else {
-      await client.query(
-        "INSERT INTO users (id, email, display_name, password_hash, created_at) " +
-          "VALUES ($1, $2, $3, $4, $5) " +
-          "ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, display_name = EXCLUDED.display_name, " +
-          "password_hash = EXCLUDED.password_hash",
-        [user.id, user.email, user.fullName, user.passwordHash, user.createdAt],
-      );
+    }
+    for (const user of state.users ?? []) {
+      if (usersHaveVerification) {
+        await client.query(
+          "INSERT INTO users (id, email, display_name, password_hash, email_verified, email_verified_at, created_at) " +
+            "VALUES ($1, $2, $3, $4, $5, $6, $7) " +
+            "ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, display_name = EXCLUDED.display_name, " +
+            "password_hash = EXCLUDED.password_hash, email_verified = EXCLUDED.email_verified, " +
+            "email_verified_at = EXCLUDED.email_verified_at",
+          [
+            user.id,
+            user.email,
+            user.fullName,
+            user.passwordHash,
+            user.emailVerified === true,
+            user.emailVerifiedAt ?? null,
+            user.createdAt,
+          ],
+        );
+      } else {
+        await client.query(
+          "INSERT INTO users (id, email, display_name, password_hash, created_at) " +
+            "VALUES ($1, $2, $3, $4, $5) " +
+            "ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, display_name = EXCLUDED.display_name, " +
+            "password_hash = EXCLUDED.password_hash",
+          [user.id, user.email, user.fullName, user.passwordHash, user.createdAt],
+        );
+      }
     }
   }
 
@@ -219,7 +323,10 @@ export async function syncNormalizedState(
     existingOrgsRes.rows.map((r) => String(r.id)).filter((id) => id.length > 0),
   );
   const snapshotOrgIds = new Set((state.orgs ?? []).map((o) => o.id));
-  const allOrgIds = new Set([...existingOrgIds, ...snapshotOrgIds]);
+  // Scoped sync only visits the orgs in the scope; full sync visits every org.
+  const allOrgIds = scopedOrgIds
+    ? new Set(scopedOrgIds)
+    : new Set([...existingOrgIds, ...snapshotOrgIds]);
 
   const byOrg = <T extends { orgId: string }>(items: T[] | undefined): Map<string, T[]> => {
     const map = new Map<string, T[]>();
@@ -418,21 +525,23 @@ export async function syncNormalizedState(
     }
   }
 
-  // Memberships (no RLS): replace the set to match the snapshot.
-  const membershipIds = (state.memberships ?? []).map((m) => m.id);
-  await client.query("DELETE FROM memberships WHERE NOT (id = ANY($1::text[]))", [membershipIds]);
-  for (const m of state.memberships ?? []) {
-    await client.query(
-      "INSERT INTO memberships (id, org_id, user_id, role, created_at) VALUES ($1,$2,$3,$4,$5) " +
-        "ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role",
-      [m.id, m.orgId, m.userId, m.role, m.createdAt],
-    );
-  }
+  if (!scopedOnly) {
+    // Memberships (no RLS): replace the set to match the snapshot.
+    const membershipIds = (state.memberships ?? []).map((m) => m.id);
+    await client.query("DELETE FROM memberships WHERE NOT (id = ANY($1::text[]))", [membershipIds]);
+    for (const m of state.memberships ?? []) {
+      await client.query(
+        "INSERT INTO memberships (id, org_id, user_id, role, created_at) VALUES ($1,$2,$3,$4,$5) " +
+          "ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role",
+        [m.id, m.orgId, m.userId, m.role, m.createdAt],
+      );
+    }
 
-  const orgIds = (state.orgs ?? []).map((o) => o.id);
-  await client.query("DELETE FROM organizations WHERE NOT (id = ANY($1::text[]))", [orgIds]);
-  const userIds = (state.users ?? []).map((u) => u.id);
-  await client.query("DELETE FROM users WHERE NOT (id = ANY($1::text[]))", [userIds]);
+    const orgIds = (state.orgs ?? []).map((o) => o.id);
+    await client.query("DELETE FROM organizations WHERE NOT (id = ANY($1::text[]))", [orgIds]);
+    const userIds = (state.users ?? []).map((u) => u.id);
+    await client.query("DELETE FROM users WHERE NOT (id = ANY($1::text[]))", [userIds]);
+  }
   return true;
 }
 
