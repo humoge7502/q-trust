@@ -249,8 +249,28 @@ exports the same day; every fix ships with a regression test.
 - **OPS-1**: relayer financial guardrails (`relayer-guard.ts`) — minimum
   balance, rolling-24h gas-spend cap fed by receipt costs, EIP-1559 base-fee
   ceiling; wired into every broadcast path; 12 unit tests. Env:
+- **OPS-1 / QT-69**: relayer financial guardrails (`relayer-guard.ts`) —
+  minimum balance, rolling-24h global and per-org gas-spend caps fed by
+  receipt costs, EIP-1559 base-fee ceiling; wired into every broadcast path.
+  A bounded serial queue (`relayer-queue.ts`) serializes the relayer EOA with
+  a Redis lease across replicas, returns retryable 503 when saturated, and
+  confirms receipts/schedules reconciliation after a timeout. All relayer
+  write paths reconcile receipt spend with the tenant/org budget bucket. Env:
   `QTRUST_RELAYER_MIN_BALANCE_ETH`, `QTRUST_RELAYER_DAILY_SPEND_CAP_ETH`,
-  `QTRUST_RELAYER_MAX_BASE_FEE_GWEI`.
+  `QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH`,
+  `QTRUST_RELAYER_MAX_BASE_FEE_GWEI`, `QTRUST_RELAYER_MAX_QUEUE`,
+  `QTRUST_RELAYER_QUEUE_TIMEOUT_MS`, `QTRUST_RELAYER_LOCK_TTL_MS`,
+  `QTRUST_RELAYER_RECEIPT_TIMEOUT_MS`.
+  The four threshold values are required in production when the relayer key is
+  configured.
+  In production the queue fails closed without the shared Redis nonce lease.
+  The lease is renewed at TTL/3 while preflight+broadcast runs, and every
+  broadcast path re-proves ownership (token compare-and-pexpire) immediately
+  before submission; a lost/expired/stolen lease raises
+  `RelayerLeaseLostError` (retryable 503) before any transaction is sent. Lease
+  release is compare-and-delete so a stale holder cannot clear a successor's
+  lease. Receipt polling and timed-out receipt reconciliation run outside the
+  lease and record spend into the tenant/org bucket.
 - **S-9**: backend `did:web` resolution now resolves each issuer host once,
   rejects private/reserved addresses, connects to the validated IP directly,
   disables redirects, validates the original hostname for TLS, and caps the
