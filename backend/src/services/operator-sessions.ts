@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { Redis } from "ioredis";
 import { operatorSessionTtlSeconds } from "../config.js";
 import { bindingLabel, parseOrgBinding, type OrgBinding } from "./org-binding.js";
+import { configuredSharedRedisUrl } from "./shared-redis.js";
 import { isStrictSecurityMode } from "./enterprise-config.js";
 
 /**
@@ -168,7 +169,7 @@ let cachedClient: Redis | null | undefined;
 
 function getRedis(): Redis | null {
   if (cachedClient !== undefined) return cachedClient;
-  const url = process.env.QTRUST_REDIS_URL ?? process.env.REDIS_URL;
+  const url = configuredSharedRedisUrl();
   if (!url) {
     cachedClient = null;
     return null;
