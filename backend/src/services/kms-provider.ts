@@ -5,11 +5,24 @@ import {
   hkdfSync,
   randomBytes,
 } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import pg from "pg";
 import { ed25519 } from "@noble/curves/ed25519";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import { FileKmsStateStore } from "./kms-file-store.js";
+import {
+  GLOBAL_RING_ID,
+  KEY_ID_PATTERN,
+  ORG_ID_PATTERN,
+  PostgresKmsStateStore,
+  keyIdForRing,
+  ringIdOfKeyId,
+  type KmsPgPool,
+  type KmsStateStore,
+  type StoredKeyVersion,
+  type WrappedKeyMaterial,
+} from "./kms-state-store.js";
 import {
   DEV_KMS_MASTER_KEY,
   LOCAL_DEV_ENV,
@@ -24,19 +37,21 @@ import {
  *    with zero-downtime key rotation.
  *  - Hybrid Post-Quantum signing & fail-closed verification combining
  *    classical Ed25519 + NIST FIPS 204 ML-DSA-65 (`Hybrid-Ed25519-MLDSA65`).
- *  - Durable key derivation: every key version is derived from the master
- *    secret with HKDF-SHA256 and a per-purpose info string, so a rotated key
- *    can be re-derived after a restart (envelopes never become unreadable) and
- *    no purpose can reuse another purpose's bytes.
+ *  - Durable key material: new tenant key versions use random KEK/Ed25519/
+ *    ML-DSA seeds wrapped with AES-256-GCM under an HKDF-derived wrapping key
+ *    from the deployment master. Production persists wrapped seeds, version
+ *    status and active pointers in PostgreSQL; allocation and rotation run in
+ *    a transaction under a per-ring advisory + row lock so replicas converge
+ *    on one key per version and rotations cannot overwrite newer state.
+ *    Legacy deterministic versions remain readable/upgradeable.
  *
- * Scope: keys are per-tenant (F-11). Each organisation gets its own key
- * versions (`qtrust-kms-org-<orgId>-v<n>`) derived from the deployment
- * master secret with the full keyId in the HKDF info string, so org key
- * material is domain-separated and re-derivable after restart. The legacy
- * deployment-global ring (`qtrust-kms-v<n>`) remains for envelope
- * compatibility; enterprise routes sign/verify/rotate only through the
- * caller's org ring (see *ForOrg methods), and cross-org verification
- * fails closed.
+ * Scope: keys are per-tenant (F-11). Each organisation gets its own random
+ * key material (`qtrust-kms-org-<orgId>-v<n>`) wrapped under the deployment
+ * master, so one tenant's seed cannot be re-derived from another ring or from
+ * the key id alone. The legacy deployment-global ring (`qtrust-kms-v<n>`)
+ * remains for envelope compatibility; enterprise routes sign/verify/rotate
+ * only through the caller's org ring (see *ForOrg methods), and cross-org
+ * verification fails closed.
  */
 
 export interface ManagedKeyVersion {
@@ -57,14 +72,9 @@ interface InternalKeyMaterial {
   kek: Buffer;
   ed25519Secret: Uint8Array;
   ed25519Public: Uint8Array;
+  mlDsaSeed: Buffer;
   mlDsaSecret: Uint8Array;
   mlDsaPublic: Uint8Array;
-}
-
-interface PersistedKeyVersion {
-  keyId: string;
-  createdAt: string;
-  status: "active" | "decrypt-only";
 }
 
 export interface HybridSignatureEnvelope {
@@ -78,29 +88,153 @@ export interface HybridSignatureEnvelope {
   signedAt: string;
 }
 
-const KEY_ID_PATTERN = /^qtrust-kms-(?:org-([A-Za-z0-9-]+)-)?v(\d+)$/;
-const ORG_ID_PATTERN = /^[A-Za-z0-9-]+$/;
+export interface KmsManagerOptions {
+  env?: NodeJS.ProcessEnv;
+  now?: () => Date;
+  /** Test seam: explicit durable store. */
+  store?: KmsStateStore;
+  /** Test seam: explicit PostgreSQL pool implementing the minimal query shape. */
+  pool?: KmsPgPool;
+}
+
 const KDF_SALT = Buffer.from("qtrust-kms-salt-v1", "utf8");
+const { Pool } = pg;
 
 /** Organisation segment of a per-tenant keyId; null for legacy global keys. */
 function orgOfKeyId(keyId: string): string | null {
-  const m = KEY_ID_PATTERN.exec(keyId);
-  return m?.[1] ?? null;
+  const match = KEY_ID_PATTERN.exec(keyId);
+  return match?.[1] ?? null;
 }
 
-class EnterpriseKmsManager {
-  private keys = new Map<string, InternalKeyMaterial>();
-  private activeKeyId = "";
-  /** Active key version per organisation (per-tenant rings, F-11). */
-  private orgActiveKeyIds = new Map<string, string>();
-  private masterSeed: Buffer = Buffer.alloc(0);
-  private statePath = "";
+function resolveMasterSeed(env: NodeJS.ProcessEnv): Buffer {
+  const envMaster = env.QTRUST_KMS_MASTER_KEY?.trim() ?? "";
+  if (/^[0-9a-fA-F]{64}$/.test(envMaster)) {
+    if (!isExplicitLocalDevelopment(env) && envMaster.toLowerCase() === DEV_KMS_MASTER_KEY) {
+      throw new Error("QTRUST_KMS_MASTER_KEY must not use the known development seed");
+    }
+    return Buffer.from(envMaster, "hex");
+  }
+  if (!isExplicitLocalDevelopment(env)) {
+    // Fail closed: an ephemeral key would silently lose every encrypted
+    // envelope and signing identity on restart, and a non-production
+    // NODE_ENV is not enough to opt into a throwaway dev master key.
+    throw new Error(
+      `QTRUST_KMS_MASTER_KEY (64 hex chars) must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
+    );
+  }
+  return Buffer.from(DEV_KMS_MASTER_KEY, "hex");
+}
 
-  constructor() {
-    this.initializeMasterKey();
+function resolveStatePath(env: NodeJS.ProcessEnv): string {
+  const explicit = env.QTRUST_KMS_STATE_PATH?.trim();
+  if (explicit) return explicit;
+  const dataDir = env.QTRUST_DATA_DIR?.trim() || path.join(tmpdir(), "qtrust-data");
+  return path.join(dataDir, "kms-state.json");
+}
+
+export class EnterpriseKmsManager {
+  private readonly keys = new Map<string, InternalKeyMaterial>();
+  private readonly masterSeed: Buffer;
+  private readonly store: KmsStateStore;
+  private readonly now: () => Date;
+  private readyPromise: Promise<void> | null = null;
+  private readonly ownedPool: InstanceType<typeof Pool> | null = null;
+
+  constructor(options: KmsManagerOptions = {}) {
+    const env = options.env ?? process.env;
+    this.now = options.now ?? (() => new Date());
+    this.masterSeed = resolveMasterSeed(env);
+    const legacyStatePath =
+      env.QTRUST_KMS_STATE_PATH?.trim() || env.QTRUST_DATA_DIR?.trim()
+        ? resolveStatePath(env)
+        : null;
+    if (options.store) {
+      this.store = options.store;
+    } else if (options.pool) {
+      this.store = new PostgresKmsStateStore(
+        options.pool,
+        env.QTRUST_KMS_INIT_MODE,
+        legacyStatePath,
+        this.now,
+      );
+    } else {
+      const pgUrl = (env.QTRUST_PG_URL ?? env.DATABASE_URL ?? "").trim();
+      if (pgUrl) {
+        const pool = new Pool({
+          connectionString: pgUrl,
+          max: 3,
+          idleTimeoutMillis: 30_000,
+          connectionTimeoutMillis: 10_000,
+          keepAlive: true,
+        });
+        pool.on("error", (err) => {
+          console.error(`[pg] KMS state pool recycled an idle client: ${err.message}`);
+        });
+        this.ownedPool = pool;
+        this.store = new PostgresKmsStateStore(
+          pool as unknown as KmsPgPool,
+          env.QTRUST_KMS_INIT_MODE,
+          legacyStatePath,
+          this.now,
+        );
+      } else {
+        if (env.NODE_ENV === "production") {
+          throw new Error(
+            "QTRUST_PG_URL is required in production so KMS key state is shared across replicas",
+          );
+        }
+        this.store = new FileKmsStateStore(
+          resolveStatePath(env),
+          env.QTRUST_KMS_INIT_MODE,
+          this.now,
+        );
+      }
+    }
   }
 
-  /** HKDF-SHA256 domain-separated subkey derivation. */
+  /**
+   * Initialise the durable store. Idempotent; all public KMS operations await
+   * this before touching key material. Server boot awaits it explicitly so a
+   * missing table/state fails closed before traffic is served.
+   */
+  ready(): Promise<void> {
+    if (!this.readyPromise) {
+      this.readyPromise = this.initialize().catch((err) => {
+        this.readyPromise = null;
+        throw err;
+      });
+    }
+    return this.readyPromise;
+  }
+
+  private async initialize(): Promise<void> {
+    const { needsBootstrap } = await this.store.init({
+      wrapLegacyKey: (row) => {
+        const material = this.deriveKeyMaterial(row.keyId, row.createdAt, row.status);
+        return this.wrapKeyMaterial(material);
+      },
+    });
+    if (needsBootstrap) {
+      await this.store.getOrCreateActiveKey(GLOBAL_RING_ID, (version) =>
+        this.createKeyForRing(GLOBAL_RING_ID, version, true),
+      );
+    }
+    const global = await this.store.getActiveKey(GLOBAL_RING_ID);
+    if (!global) throw new Error("KMS global key ring is not initialized");
+    // Validate every persisted row at boot: a tampered wrapped seed, wrong
+    // master key, or inconsistent active pointer fails closed now rather than
+    // mid-request.
+    for (const row of await this.store.listAllKeys()) {
+      await this.materialFor(row);
+    }
+  }
+
+  /** Close the owned PostgreSQL pool (tests / graceful shutdown). */
+  async close(): Promise<void> {
+    if (this.ownedPool) await this.ownedPool.end();
+  }
+
+  /** HKDF-SHA256 domain-separated subkey derivation for legacy v1 keys. */
   private derivePurpose(keyId: string, purpose: string): Buffer {
     const info = Buffer.from(`qtrust-kms/v1/${keyId}/${purpose}`, "utf8");
     const out = hkdfSync("sha256", this.masterSeed, KDF_SALT, info, 32);
@@ -109,7 +243,7 @@ class EnterpriseKmsManager {
 
   private deriveKeyMaterial(
     keyId: string,
-    createdAt: string = new Date().toISOString(),
+    createdAt: string = this.now().toISOString(),
     status: "active" | "decrypt-only" = "active",
   ): InternalKeyMaterial {
     const kek = this.derivePurpose(keyId, "kek");
@@ -124,61 +258,161 @@ class EnterpriseKmsManager {
       kek,
       ed25519Secret: edSeed,
       ed25519Public,
+      mlDsaSeed: Buffer.from(mlSeed),
       mlDsaSecret: mlPair.secretKey,
       mlDsaPublic: mlPair.publicKey,
     };
   }
 
-  private stateFilePath(): string {
-    const explicit = process.env.QTRUST_KMS_STATE_PATH?.trim();
-    if (explicit) return explicit;
-    const dataDir = process.env.QTRUST_DATA_DIR?.trim() || path.join(tmpdir(), "qtrust-data");
-    return path.join(dataDir, "kms-state.json");
+  /** Fresh random material for a key version; only the wrapped seeds persist. */
+  private generateKeyMaterial(
+    keyId: string,
+    createdAt: string = this.now().toISOString(),
+    status: "active" | "decrypt-only" = "active",
+  ): InternalKeyMaterial {
+    const kek = randomBytes(32);
+    const edSeed = randomBytes(32);
+    const mlSeed = randomBytes(32);
+    const ed25519Public = ed25519.getPublicKey(edSeed);
+    const mlPair = ml_dsa65.keygen(mlSeed);
+    return {
+      keyId,
+      createdAt,
+      status,
+      kek,
+      ed25519Secret: edSeed,
+      ed25519Public,
+      mlDsaSeed: mlSeed,
+      mlDsaSecret: mlPair.secretKey,
+      mlDsaPublic: mlPair.publicKey,
+    };
   }
 
-  private loadPersistedState(): PersistedKeyVersion[] {
-    try {
-      const raw = readFileSync(this.statePath, "utf8");
-      const parsed = JSON.parse(raw) as { versions?: PersistedKeyVersion[] };
-      if (!Array.isArray(parsed.versions)) return [];
-      return parsed.versions.filter(
-        (v) => typeof v.keyId === "string" && KEY_ID_PATTERN.test(v.keyId),
-      );
-    } catch {
-      return [];
-    }
-  }
-
-  private persistState(): void {
-    try {
-      mkdirSync(path.dirname(this.statePath), { recursive: true });
-      const versions: PersistedKeyVersion[] = Array.from(this.keys.values())
-        .map((k) => ({ keyId: k.keyId, createdAt: k.createdAt, status: k.status }))
-        .sort((a, b) => this.versionOf(a.keyId) - this.versionOf(b.keyId));
-      writeFileSync(
-        this.statePath,
-        JSON.stringify({ version: 1, versions }, null, 2),
-        { mode: 0o600 },
-      );
-    } catch {
-      // Persistence is best-effort; derivation from the master still makes any
-      // created version recoverable after a restart.
-    }
-  }
-
-  private versionOf(keyId: string): number {
-    const m = KEY_ID_PATTERN.exec(keyId);
-    return m ? Number(m[2]) : 0;
-  }
-
-  /** Highest stored version for a global (null) or per-org ring. */
-  private maxVersionFor(orgId: string | null): number {
-    return Math.max(
-      0,
-      ...Array.from(this.keys.keys())
-        .filter((id) => orgOfKeyId(id) === orgId)
-        .map((id) => this.versionOf(id)),
+  private wrappingKey(): Buffer {
+    return Buffer.from(
+      hkdfSync(
+        "sha256",
+        this.masterSeed,
+        KDF_SALT,
+        Buffer.from("qtrust-kms/v2/root-wrap", "utf8"),
+        32,
+      ),
     );
+  }
+
+  private wrapKeyMaterial(k: InternalKeyMaterial): WrappedKeyMaterial {
+    const plaintext = Buffer.from(
+      JSON.stringify({
+        kek: k.kek.toString("base64url"),
+        ed25519Seed: Buffer.from(k.ed25519Secret).toString("base64url"),
+        mlDsaSeed: k.mlDsaSeed.toString("base64url"),
+      }),
+      "utf8",
+    );
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.wrappingKey(), iv, {
+      authTagLength: 16,
+    });
+    cipher.setAAD(Buffer.from(`qtrust-kms/v2/${k.keyId}`, "utf8"));
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    return {
+      iv: iv.toString("base64url"),
+      tag: cipher.getAuthTag().toString("base64url"),
+      ciphertext: ciphertext.toString("base64url"),
+    };
+  }
+
+  private unwrapKeyMaterial(
+    keyId: string,
+    createdAt: string,
+    status: "active" | "decrypt-only",
+    wrapped: WrappedKeyMaterial,
+  ): InternalKeyMaterial {
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      this.wrappingKey(),
+      Buffer.from(wrapped.iv, "base64url"),
+      { authTagLength: 16 },
+    );
+    decipher.setAAD(Buffer.from(`qtrust-kms/v2/${keyId}`, "utf8"));
+    decipher.setAuthTag(Buffer.from(wrapped.tag, "base64url"));
+    const plaintext = Buffer.concat([
+      decipher.update(Buffer.from(wrapped.ciphertext, "base64url")),
+      decipher.final(),
+    ]);
+    const parsed = JSON.parse(plaintext.toString("utf8")) as {
+      kek?: unknown;
+      ed25519Seed?: unknown;
+      mlDsaSeed?: unknown;
+    };
+    if (
+      typeof parsed.kek !== "string" ||
+      typeof parsed.ed25519Seed !== "string" ||
+      typeof parsed.mlDsaSeed !== "string"
+    ) {
+      throw new Error("Persisted KMS key material is malformed");
+    }
+    const kek = Buffer.from(parsed.kek, "base64url");
+    const edSeed = Buffer.from(parsed.ed25519Seed, "base64url");
+    const mlSeed = Buffer.from(parsed.mlDsaSeed, "base64url");
+    if (kek.length !== 32 || edSeed.length !== 32 || mlSeed.length !== 32) {
+      throw new Error("Persisted KMS key material has an invalid length");
+    }
+    const ed25519Public = ed25519.getPublicKey(edSeed);
+    const mlPair = ml_dsa65.keygen(mlSeed);
+    return {
+      keyId,
+      createdAt,
+      status,
+      kek,
+      ed25519Secret: edSeed,
+      ed25519Public,
+      mlDsaSeed: mlSeed,
+      mlDsaSecret: mlPair.secretKey,
+      mlDsaPublic: mlPair.publicKey,
+    };
+  }
+
+  private createKeyForRing(
+    ringId: string,
+    version: number,
+    legacyGlobalV1: boolean = false,
+  ): StoredKeyVersion {
+    const keyId = keyIdForRing(ringId, version);
+    const createdAt = this.now().toISOString();
+    const material =
+      legacyGlobalV1 && ringId === GLOBAL_RING_ID && version === 1
+        ? this.deriveKeyMaterial(keyId, createdAt, "active")
+        : this.generateKeyMaterial(keyId, createdAt, "active");
+    return {
+      keyId,
+      ringId,
+      version,
+      createdAt,
+      status: "active",
+      wrapped: this.wrapKeyMaterial(material),
+    };
+  }
+
+  private async materialFor(row: StoredKeyVersion): Promise<InternalKeyMaterial> {
+    const cached = this.keys.get(row.keyId);
+    if (cached) return cached;
+    const material = this.unwrapKeyMaterial(row.keyId, row.createdAt, row.status, row.wrapped);
+    this.keys.set(row.keyId, material);
+    return material;
+  }
+
+  private toPublicInfo(row: StoredKeyVersion, material: InternalKeyMaterial): ManagedKeyVersion {
+    const orgId = orgOfKeyId(row.keyId);
+    return {
+      keyId: row.keyId,
+      ...(orgId ? { orgId } : {}),
+      createdAt: row.createdAt,
+      status: row.status,
+      algorithm: "AES-256-GCM + Hybrid-Ed25519-MLDSA65",
+      ed25519PublicKeyHex: Buffer.from(material.ed25519Public).toString("hex"),
+      mlDsa65PublicKeyHex: Buffer.from(material.mlDsaPublic).toString("hex"),
+    };
   }
 
   private assertOrgId(orgId: string): void {
@@ -187,152 +421,68 @@ class EnterpriseKmsManager {
     }
   }
 
-  /** Active (or newly derived v1) key material for one organisation's ring. */
-  private ensureOrgKey(orgId: string): InternalKeyMaterial {
-    this.assertOrgId(orgId);
-    const activeKeyId = this.orgActiveKeyIds.get(orgId);
-    if (activeKeyId) {
-      const existing = this.keys.get(activeKeyId);
-      if (existing) return existing;
-    }
-    const keyId = `qtrust-kms-org-${orgId}-v1`;
-    // First use of an org's ring: derive v1 as the active key (not the
-    // decrypt-only status used when lazily re-deriving an unknown version).
-    const mat = this.keys.get(keyId) ?? this.deriveKeyMaterial(keyId);
-    mat.status = "active";
-    this.keys.set(keyId, mat);
-    this.orgActiveKeyIds.set(orgId, keyId);
-    this.persistState();
-    return mat;
-  }
-
   /** All key versions belonging to one organisation's ring, oldest first. */
-  listKeysForOrg(orgId: string): ManagedKeyVersion[] {
+  async listKeysForOrg(orgId: string): Promise<ManagedKeyVersion[]> {
     this.assertOrgId(orgId);
-    return Array.from(this.keys.values())
-      .filter((k) => orgOfKeyId(k.keyId) === orgId)
-      .sort((a, b) => this.versionOf(a.keyId) - this.versionOf(b.keyId))
-      .map((k) => this.toPublicInfo(k));
+    await this.ready();
+    const rows = await this.store.listKeys(orgId);
+    const result: ManagedKeyVersion[] = [];
+    for (const row of rows) {
+      result.push(this.toPublicInfo(row, await this.materialFor(row)));
+    }
+    return result;
   }
 
-  rotateKeyForOrg(orgId: string): ManagedKeyVersion {
+  async rotateKeyForOrg(orgId: string): Promise<ManagedKeyVersion> {
     this.assertOrgId(orgId);
-    const current = this.ensureOrgKey(orgId);
-    current.status = "decrypt-only";
-    const maxVersion = this.maxVersionFor(orgId);
-    const keyId = `qtrust-kms-org-${orgId}-v${maxVersion + 1}`;
-    const mat = this.deriveKeyMaterial(keyId);
-    this.keys.set(keyId, mat);
-    this.orgActiveKeyIds.set(orgId, keyId);
-    this.persistState();
-    return this.toPublicInfo(mat);
+    await this.ready();
+    const row = await this.store.rotateRing(orgId, (version) =>
+      this.createKeyForRing(orgId, version),
+    );
+    return this.toPublicInfo(row, await this.materialFor(row));
   }
 
-  private initializeMasterKey(): void {
-    const envMaster = process.env.QTRUST_KMS_MASTER_KEY?.trim() ?? "";
-    let seed: Buffer;
-    if (/^[0-9a-fA-F]{64}$/.test(envMaster)) {
-      if (!isExplicitLocalDevelopment() && envMaster.toLowerCase() === DEV_KMS_MASTER_KEY) {
-        throw new Error("QTRUST_KMS_MASTER_KEY must not use the known development seed");
-      }
-      seed = Buffer.from(envMaster, "hex");
-    } else if (!isExplicitLocalDevelopment()) {
-      // Fail closed: an ephemeral key would silently lose every encrypted
-      // envelope and signing identity on restart, and a non-production
-      // NODE_ENV is not enough to opt into a throwaway dev master key.
-      throw new Error(
-        `QTRUST_KMS_MASTER_KEY (64 hex chars) must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
-      );
-    } else {
-      seed = Buffer.from(DEV_KMS_MASTER_KEY, "hex");
+  /** Active (or newly generated) key material for one organisation's ring. */
+  private async ensureOrgKey(orgId: string): Promise<StoredKeyVersion> {
+    this.assertOrgId(orgId);
+    await this.ready();
+    return this.store.getOrCreateActiveKey(orgId, (version) =>
+      this.createKeyForRing(orgId, version),
+    );
+  }
+
+  async resolveKey(keyId: string): Promise<StoredKeyVersion | null> {
+    await this.ready();
+    return this.store.getKey(keyId);
+  }
+
+  async rotateKey(): Promise<ManagedKeyVersion> {
+    await this.ready();
+    const row = await this.store.rotateRing(GLOBAL_RING_ID, (version) =>
+      this.createKeyForRing(GLOBAL_RING_ID, version),
+    );
+    return this.toPublicInfo(row, await this.materialFor(row));
+  }
+
+  async listKeys(): Promise<ManagedKeyVersion[]> {
+    await this.ready();
+    const rows = await this.store.listKeys(GLOBAL_RING_ID);
+    const result: ManagedKeyVersion[] = [];
+    for (const row of rows) {
+      result.push(this.toPublicInfo(row, await this.materialFor(row)));
     }
-    this.masterSeed = seed;
-    this.statePath = this.stateFilePath();
-
-    const persisted = this.loadPersistedState();
-    if (persisted.length === 0) {
-      const v1 = this.deriveKeyMaterial("qtrust-kms-v1");
-      this.keys.set(v1.keyId, v1);
-      this.activeKeyId = v1.keyId;
-      this.persistState();
-      return;
-    }
-    for (const v of persisted) {
-      const mat = this.deriveKeyMaterial(v.keyId, v.createdAt, v.status);
-      this.keys.set(v.keyId, mat);
-      const orgId = orgOfKeyId(v.keyId);
-      if (orgId && v.status === "active") this.orgActiveKeyIds.set(orgId, v.keyId);
-    }
-    // The legacy global ring is separate from per-tenant rings: only global
-    // versions may become the global active key.
-    const globalPersisted = persisted.filter((v) => orgOfKeyId(v.keyId) === null);
-    const active = globalPersisted.find((v) => v.status === "active");
-    this.activeKeyId = active?.keyId ?? globalPersisted[globalPersisted.length - 1]?.keyId ?? "";
-    if (!this.activeKeyId) {
-      const v1 = this.deriveKeyMaterial("qtrust-kms-v1");
-      this.keys.set(v1.keyId, v1);
-      this.activeKeyId = v1.keyId;
-      this.persistState();
-    }
-  }
-
-  /**
-   * Resolve key material by id. Only versions that were created and loaded
-   * from persisted state are resolvable. Deriving an arbitrary canonical id
-   * on lookup let an attacker grow the key cache and caused CPU exhaustion;
-   * forged/nonexistent ids are rejected without mutating state.
-   */
-  private resolveKey(keyId: string): InternalKeyMaterial | undefined {
-    const existing = this.keys.get(keyId);
-    if (existing) return existing;
-    const match = KEY_ID_PATTERN.exec(keyId);
-    if (!match) return undefined;
-    const version = Number(match[2]);
-    if (!Number.isSafeInteger(version) || version < 1) return undefined;
-    const orgId = match[1] ?? null;
-    if (version > this.maxVersionFor(orgId)) return undefined;
-    // Known version range but no stored material: never synthesize a version
-    // that no rotation/persisted state authorized.
-    return undefined;
-  }
-
-  rotateKey(): ManagedKeyVersion {
-    const prev = this.keys.get(this.activeKeyId);
-    if (prev) prev.status = "decrypt-only";
-    const maxVersion = this.maxVersionFor(null);
-    const keyId = `qtrust-kms-v${maxVersion + 1}`;
-    const mat = this.deriveKeyMaterial(keyId);
-    this.keys.set(keyId, mat);
-    this.activeKeyId = keyId;
-    this.persistState();
-    return this.toPublicInfo(mat);
-  }
-
-  listKeys(): ManagedKeyVersion[] {
-    return Array.from(this.keys.values())
-      .filter((k) => orgOfKeyId(k.keyId) === null)
-      .sort((a, b) => this.versionOf(a.keyId) - this.versionOf(b.keyId))
-      .map((k) => this.toPublicInfo(k));
-  }
-
-  private toPublicInfo(k: InternalKeyMaterial): ManagedKeyVersion {
-    const orgId = orgOfKeyId(k.keyId);
-    return {
-      keyId: k.keyId,
-      ...(orgId ? { orgId } : {}),
-      createdAt: k.createdAt,
-      status: k.status,
-      algorithm: "AES-256-GCM + Hybrid-Ed25519-MLDSA65",
-      ed25519PublicKeyHex: Buffer.from(k.ed25519Public).toString("hex"),
-      mlDsa65PublicKeyHex: Buffer.from(k.mlDsaPublic).toString("hex"),
-    };
+    return result;
   }
 
   /** Versioned AES-256-GCM envelope encryption. */
-  encryptEnvelope(plaintext: string): string {
-    const active = this.keys.get(this.activeKeyId)!;
+  async encryptEnvelope(plaintext: string): Promise<string> {
+    await this.ready();
+    const active = await this.store.getOrCreateActiveKey(GLOBAL_RING_ID, (version) =>
+      this.createKeyForRing(GLOBAL_RING_ID, version, true),
+    );
+    const material = await this.materialFor(active);
     const iv = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", active.kek, iv, { authTagLength: 16 });
+    const cipher = createCipheriv("aes-256-gcm", material.kek, iv, { authTagLength: 16 });
     const ct = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
     const tag = cipher.getAuthTag();
     return [
@@ -347,10 +497,11 @@ class EnterpriseKmsManager {
 
   /** F-11: envelope-encrypt under one organisation's ring. Decryption is
    *  keyId-routed (decryptEnvelope), so org envelopes round-trip unchanged. */
-  encryptForOrg(orgId: string, plaintext: string): string {
-    const active = this.ensureOrgKey(orgId);
+  async encryptForOrg(orgId: string, plaintext: string): Promise<string> {
+    const active = await this.ensureOrgKey(orgId);
+    const material = await this.materialFor(active);
     const iv = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", active.kek, iv, { authTagLength: 16 });
+    const cipher = createCipheriv("aes-256-gcm", material.kek, iv, { authTagLength: 16 });
     const ct = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
     const tag = cipher.getAuthTag();
     return [
@@ -364,15 +515,17 @@ class EnterpriseKmsManager {
   }
 
   /** Decrypt any active or rotated `enc.v2.*` envelope (durable across restart). */
-  decryptEnvelope(envelope: string): string {
+  async decryptEnvelope(envelope: string): Promise<string> {
+    await this.ready();
     const parts = envelope.split(".");
     if (parts.length !== 6 || parts[0] !== "enc" || parts[1] !== "v2") {
       throw new Error("Invalid KMS envelope format");
     }
     const [, , keyId, ivB64, tagB64, ctB64] = parts;
-    const mat = this.resolveKey(keyId);
-    if (!mat) throw new Error("Unknown KMS keyId");
-    const decipher = createDecipheriv("aes-256-gcm", mat.kek, Buffer.from(ivB64, "base64url"), {
+    const row = await this.store.getKey(keyId);
+    if (!row) throw new Error("Unknown KMS keyId");
+    const material = await this.materialFor(row);
+    const decipher = createDecipheriv("aes-256-gcm", material.kek, Buffer.from(ivB64, "base64url"), {
       authTagLength: 16,
     });
     decipher.setAuthTag(Buffer.from(tagB64, "base64url"));
@@ -384,13 +537,18 @@ class EnterpriseKmsManager {
   }
 
   /** Sign payload with BOTH Ed25519 and NIST FIPS 204 ML-DSA-65. */
-  signHybrid(payload: string): HybridSignatureEnvelope {
-    return this.signWith(this.keys.get(this.activeKeyId)!, payload);
+  async signHybrid(payload: string): Promise<HybridSignatureEnvelope> {
+    await this.ready();
+    const active = await this.store.getOrCreateActiveKey(GLOBAL_RING_ID, (version) =>
+      this.createKeyForRing(GLOBAL_RING_ID, version, true),
+    );
+    return this.signWith(await this.materialFor(active), payload);
   }
 
   /** F-11: sign with the caller's per-tenant ring, never the global ring. */
-  signHybridForOrg(orgId: string, payload: string): HybridSignatureEnvelope {
-    return this.signWith(this.ensureOrgKey(orgId), payload);
+  async signHybridForOrg(orgId: string, payload: string): Promise<HybridSignatureEnvelope> {
+    const active = await this.ensureOrgKey(orgId);
+    return this.signWith(await this.materialFor(active), payload);
   }
 
   private signWith(active: InternalKeyMaterial, payload: string): HybridSignatureEnvelope {
@@ -406,37 +564,59 @@ class EnterpriseKmsManager {
       mlDsa65SignatureHex: Buffer.from(mlSig).toString("hex"),
       ed25519PublicKeyHex: Buffer.from(active.ed25519Public).toString("hex"),
       mlDsa65PublicKeyHex: Buffer.from(active.mlDsaPublic).toString("hex"),
-      signedAt: new Date().toISOString(),
+      signedAt: this.now().toISOString(),
     };
   }
 
   /** Fail-closed verification: BOTH classical Ed25519 AND PQC ML-DSA-65 must verify. */
-  verifyHybrid(payload: string, envelope: HybridSignatureEnvelope): {
+  async verifyHybrid(payload: string, envelope: HybridSignatureEnvelope): Promise<{
     valid: boolean;
     ed25519Valid: boolean;
     mlDsa65Valid: boolean;
     digestMatches: boolean;
     keyKnown: boolean;
     publicKeysMatch: boolean;
-  } {
+  }> {
     try {
-      const registered = this.resolveKey(envelope.keyId);
-      const keyKnown = registered !== undefined;
-      const publicKeysMatch =
-        registered !== undefined &&
-        envelope.ed25519PublicKeyHex === Buffer.from(registered.ed25519Public).toString("hex") &&
-        envelope.mlDsa65PublicKeyHex === Buffer.from(registered.mlDsaPublic).toString("hex");
-      if (!registered || !publicKeysMatch) {
+      await this.ready();
+      const row = await this.store.getKey(envelope.keyId);
+      const keyKnown = row !== null;
+      if (!row) {
         return {
           valid: false,
           ed25519Valid: false,
           mlDsa65Valid: false,
           digestMatches: false,
           keyKnown,
-          publicKeysMatch,
+          publicKeysMatch: false,
         };
       }
-
+      let registered: InternalKeyMaterial;
+      try {
+        registered = await this.materialFor(row);
+      } catch {
+        return {
+          valid: false,
+          ed25519Valid: false,
+          mlDsa65Valid: false,
+          digestMatches: false,
+          keyKnown,
+          publicKeysMatch: false,
+        };
+      }
+      const publicKeysMatch =
+        envelope.ed25519PublicKeyHex === Buffer.from(registered.ed25519Public).toString("hex") &&
+        envelope.mlDsa65PublicKeyHex === Buffer.from(registered.mlDsaPublic).toString("hex");
+      if (!publicKeysMatch) {
+        return {
+          valid: false,
+          ed25519Valid: false,
+          mlDsa65Valid: false,
+          digestMatches: false,
+          keyKnown,
+          publicKeysMatch: false,
+        };
+      }
       const msgBytes = Buffer.from(payload, "utf8");
       const actualDigest = createHash("sha256").update(msgBytes).digest("hex");
       const digestMatches = actualDigest === envelope.payloadSha256;
@@ -476,12 +656,12 @@ class EnterpriseKmsManager {
    * key (or the legacy global ring) never validates here, even when the
    * cryptography itself is sound.
    */
-  verifyHybridForOrg(
+  async verifyHybridForOrg(
     orgId: string,
     payload: string,
     envelope: HybridSignatureEnvelope,
-  ): ReturnType<EnterpriseKmsManager["verifyHybrid"]> {
-    if (!ORG_ID_PATTERN.test(orgId) || orgOfKeyId(envelope.keyId) !== orgId) {
+  ): Promise<Awaited<ReturnType<EnterpriseKmsManager["verifyHybrid"]>>> {
+    if (!ORG_ID_PATTERN.test(orgId) || ringIdOfKeyId(envelope.keyId) !== orgId) {
       return {
         valid: false,
         ed25519Valid: false,

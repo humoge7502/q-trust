@@ -227,3 +227,48 @@ the `session_unavailable` fallback still keeps the raw operator key in `sessionS
 
 Update this document after any architecture change or when
 the three open questions are answered.
+
+## Tenant KMS key custody (QT-64 update, 2026-12-29)
+
+- New tenant key versions (`qtrust-kms-org-<orgId>-v<n>`) use random KEK,
+  Ed25519 seed and ML-DSA seed material. Seeds are wrapped with AES-256-GCM
+  under an HKDF-SHA256 wrapping key derived from `QTRUST_KMS_MASTER_KEY`, with
+  the key id as AAD. Wrapped material, status and active pointers are
+  authoritative durable state; a wrong master or tampered wrapped seed fails
+  closed at boot.
+- **Production/shared topology:** `QTRUST_PG_URL` (or `DATABASE_URL`) is
+  required in production. Migration `006_kms_key_state.sql` creates
+  `kms_key_rings` and `kms_key_versions`; the runtime role needs
+  `SELECT/INSERT/UPDATE` and performs no DDL. Key allocation and rotation run
+  in one PostgreSQL transaction under a per-ring advisory lock plus
+  `SELECT ... FOR UPDATE`, with unique `(ring_id, version)` and a partial
+  unique index allowing one active key per ring. Independent replicas
+  therefore converge on the same v1, concurrent rotations serialize to
+  sequential versions instead of overwriting, and a failed transaction leaves
+  the prior active pointer and key material intact.
+- **Fail-closed initialization:** `QTRUST_KMS_INIT_MODE` defaults to
+  `existing`. A brand-new deployment must explicitly set `bootstrap` for its
+  first boot, then return to `existing`. Missing migrations/tables fail closed
+  at server boot. Shared state refuses to bootstrap when `organizations` has
+  rows (an established deployment whose KMS state disappeared) and refuses
+  rows/active pointers that are inconsistent. The legacy deterministic v1
+  global ring remains readable and upgradeable; tenant keys are random and
+  not derivable from key id + master alone.
+- **Upgrade path:** if the shared tables are empty and a pre-custody state
+  file exists, the manager imports its rows transactionally (under the global
+  ring lock) before treating the database as empty, preserving old tenant
+  signatures/envelopes; concurrent replicas racing the import converge on the
+  first committed copy.
+- **Local/test file fallback:** the `QTRUST_KMS_STATE_PATH` file store is not
+  a multi-replica topology. It takes an exclusive process lock (a second
+  writer fails closed), writes through a temp file + fsync + atomic rename,
+  and records an initialization marker so deleting/losing the state file in an
+  established file deployment fails closed instead of silently minting fresh
+  keys. File-backed creation now requires `QTRUST_KMS_INIT_MODE=bootstrap` on
+  a fresh state.
+- **Residual boundary:** this is application-level key custody backed by the
+  deployment's PostgreSQL and `QTRUST_KMS_MASTER_KEY`, not an external HSM or
+  cloud KMS. Losing the KMS tables/backups or the master key loses random
+  tenant key material; operators must back up the two KMS tables with the
+  database and protect/grant the tables and master secret accordingly. This is
+  deployment/owner action, not claimed as production-verified.

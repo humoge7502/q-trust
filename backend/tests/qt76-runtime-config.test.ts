@@ -39,6 +39,7 @@ describe("QT-76 runtime configuration validation", () => {
       QTRUST_INDEXER_FOLLOWER_RETRY_MS: "0",
       QTRUST_BILLING_PROVIDER: "paypal",
       QTRUST_USE_MAINNET: "yes",
+      QTRUST_KMS_INIT_MODE: "sometimes",
       QTRUST_RELAYER_MIN_BALANCE_ETH: "-1",
       QTRUST_RELAYER_MAX_QUEUE: "0",
       QTRUST_RELAYER_QUEUE_TIMEOUT_MS: "1",
@@ -58,6 +59,7 @@ describe("QT-76 runtime configuration validation", () => {
         expect.stringContaining("QTRUST_INDEXER_FOLLOWER_RETRY_MS"),
         expect.stringContaining("QTRUST_BILLING_PROVIDER"),
         expect.stringContaining("QTRUST_USE_MAINNET"),
+        expect.stringContaining("QTRUST_KMS_INIT_MODE"),
         expect.stringContaining("QTRUST_RELAYER_MIN_BALANCE_ETH"),
         expect.stringContaining("QTRUST_RELAYER_MAX_QUEUE"),
         expect.stringContaining("QTRUST_RELAYER_QUEUE_TIMEOUT_MS"),
@@ -130,6 +132,7 @@ describe("QT-76 runtime configuration validation", () => {
       "QTRUST_CORS_ORIGINS",
       "QTRUST_JWT_SECRET",
       "QTRUST_KMS_MASTER_KEY",
+      "QTRUST_PG_URL",
       "QTRUST_BILLING_WEBHOOK_SECRET",
       "QTRUST_TENANT_KEY_PEPPER",
       "QTRUST_SCAN_TARGET_PEPPER",
@@ -156,6 +159,9 @@ describe("QT-76 runtime configuration validation", () => {
       process.env.QTRUST_CORS_ORIGINS = "https://app.example";
       process.env.QTRUST_JWT_SECRET = "x".repeat(32);
       process.env.QTRUST_KMS_MASTER_KEY = "0".repeat(64);
+      // Production requires shared Post-KMS state; this test is about the
+      // runtime config gate running after the enterprise config gate.
+      process.env.QTRUST_PG_URL = "postgres://test";
       process.env.QTRUST_BILLING_WEBHOOK_SECRET = "webhook-secret-0123456789";
       process.env.QTRUST_TENANT_KEY_PEPPER = "tenant-pepper-0123456789";
       process.env.QTRUST_SCAN_TARGET_PEPPER = "scan-pepper-0123456789";

@@ -48,6 +48,7 @@ import { CORS_ORIGINS, allContractsConfigured } from "./config.js";
 import { assertEnterpriseConfig } from "./services/enterprise-config.js";
 import { assertRuntimeConfig } from "./services/runtime-config.js";
 import { TenantPersistenceConflictError, tenantStore } from "./services/tenant-store.js";
+import { kmsManager } from "./services/kms-provider.js";
 import { verifyAccessToken } from "./services/enterprise-auth.js";
 import { resolveRateLimitMax } from "./services/rate-limit-config.js";
 import { installErrorHandler } from "./services/error-handler.js";
@@ -180,6 +181,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   // QT-76: malformed limits/RPC/provider/indexer settings fail at boot rather
   // than during a request or background worker.
   assertRuntimeConfig();
+  // Shared KMS state must be reachable and migrated before the server serves
+  // traffic; a missing table/state in an established deployment fails closed.
+  await kmsManager.ready();
   // ajv coerceTypes:false — Mission 3 Phase 7: Fastify's default scalar
   // coercion silently turns `code: 42` into "42" before schema validation,
   // so mistyped JSON is scanned instead of rejected. Strict types at the
@@ -601,8 +605,8 @@ if (isStandalone) {
       // leaving a half-bound listener.
       gracefulShutdown(server, "SIGTERM", async () => {
         await stopIndexer();
+        await kmsManager.close();
         await stopOutboxWorker();
-
         if (redisClient) { try { await redisClient.quit(); } catch {} }
         if (pgPool) { await pgPool.end(); }
       });

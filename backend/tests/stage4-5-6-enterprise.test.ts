@@ -131,14 +131,14 @@ describe("Stages 4, 5 & 6 — Multi-Tenant Enterprise SaaS, Security & Billing",
     const token = onboard.json().accessToken as string;
 
     // Envelope encryption survives key rotation
-    const ciphertext = kmsManager.encryptEnvelope("top-secret-pqc-key-material");
+    const ciphertext = await kmsManager.encryptEnvelope("top-secret-pqc-key-material");
     const rotateRes = await server.inject({
       method: "POST",
       url: "/v1/enterprise/kms/rotate",
       headers: { authorization: `Bearer ${token}` },
     });
     expect(rotateRes.statusCode).toBe(200);
-    expect(kmsManager.decryptEnvelope(ciphertext)).toBe("top-secret-pqc-key-material");
+    expect(await kmsManager.decryptEnvelope(ciphertext)).toBe("top-secret-pqc-key-material");
 
     // Hybrid PQC sign + verify
     const payload = JSON.stringify({ org: "Quantum Vault Corp", readiness: 94 });

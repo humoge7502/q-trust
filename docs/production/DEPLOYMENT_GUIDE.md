@@ -65,6 +65,7 @@ RLS and FORCE RLS flags.
 | `QTRUST_TENANT_KEY_PEPPER` / `QTRUST_SCAN_TARGET_PEPPER` | `api` | Purpose-scoped peppers (`>= 16` chars when set); optional during transition — absent falls back to `QTRUST_JWT_SECRET` so existing tenant-key digests and scan-target labels keep working |
 | `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` | `api` | Optional comma-separated retired tenant peppers accepted during rotation (lazy rehash) |
 | `QTRUST_KMS_MASTER_KEY` | `api` | 32-byte (64 hex char) envelope master key |
+| `QTRUST_KMS_INIT_MODE` | `api` | `existing` (default) after custody is initialized; set `bootstrap` only for the first boot of a brand-new deployment |
 | `QTRUST_API_KEYS` | `api` | Comma-separated operator API keys (server-side only) |
 | `QTRUST_CORS_ORIGINS` | `api` | Exact allowed frontend origin(s), e.g. `https://app.qtrust.example` |
 | `QTRUST_PLANNER_URL` / `QTRUST_PLANNER_API_KEY` | `api`, `planner` | Internal planner endpoint + shared service key |
@@ -99,22 +100,23 @@ cannot race the new leader.
 4. `backend/src/db/migrations/003_enterprise_auth.sql` (Email verification + rotating refresh tokens)
 5. `backend/src/db/migrations/004_enterprise_roles_expansion.sql` (6-role RBAC: `owner`, `admin`, `security_engineer`, `analyst`, `auditor`, `viewer`)
 6. `backend/src/db/migrations/005_tenant_state_snapshots.sql` (tenant snapshot state and versioning)
-7. `backend/src/db/migrations/009_indexer_readiness.sql` (indexer readiness/cursor columns)
-8. `backend/src/db/migrations/011_billing_webhook_inbox.sql` (Durable billing webhook inbox committed atomically with subscription updates)
-9. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
-10. `backend/src/db/migrations/018_indexer_dead_letters.sql` (indexer event claims and poison-event dead letters)
-11. `backend/src/db/migrations/019_indexer_reorg_reconstruction.sql` (reorg `created_block_number` reconstruction)
+7. `backend/src/db/migrations/006_kms_key_state.sql` (Shared KMS custody: `kms_key_rings`, `kms_key_versions`)
+8. `backend/src/db/migrations/009_indexer_readiness.sql` (indexer readiness/cursor columns)
+9. `backend/src/db/migrations/011_billing_webhook_inbox.sql` (Durable billing webhook inbox committed atomically with subscription updates)
+10. `backend/src/db/migrations/017_indexer_leader_leases.sql` (idempotent `indexer_leader_lease` and `processed_blocks` DDL)
+11. `backend/src/db/migrations/018_indexer_dead_letters.sql` (indexer event claims and poison-event dead letters)
+12. `backend/src/db/migrations/019_indexer_reorg_reconstruction.sql` (reorg `created_block_number` reconstruction)
 
 Numbered migrations from `005` onward are applied by the QT-85 migration
-runner; the billing inbox (`011`) and indexer schema migrations (`009`, `017`,
-`018`, `019`) are not mounted into `/docker-entrypoint-initdb.d/`.
+runner; the KMS custody (`006`), billing inbox (`011`) and indexer schema
+migrations (`009`, `017`, `018`, `019`) are not mounted into `/docker-entrypoint-initdb.d/`.
 
 The baseline schema and legacy files `001`–`004` remain available to
 `/docker-entrypoint-initdb.d/` for fresh instances. The versioned migration
 runner (below) owns all upgrades: Compose's one-shot `migrate` service applies
 the numbered migrations in version order with the owner/service role before
 the API starts (on existing databases as well as fresh ones). Migrations 005,
-009, 011 (billing webhook inbox), 017, 018 and 019 are intentionally **not** mounted into initdb:
+006 (QT-64 KMS custody), 009, 011 (billing webhook inbox), 017, 018 and 019 are intentionally **not** mounted into initdb:
 initdb runs before the one-shot migrate service, so extra indexer-owned tables
 on a fresh volume would no longer match the frozen legacy baseline
 `schema.sql` + `001`–`004` that the QT-85 runner adopts. Existing databases
@@ -122,6 +124,8 @@ must run the migration runner before starting the indexer. The indexer runtime
 role is DML-only and must not execute schema DDL; a missing or outdated schema
 disables indexing and falls back to direct RPC reads until the migration
 runner has applied the indexer-owned tables and columns.
+
+**KMS custody operations (QT-64):** PostgreSQL is required in production so KMS key state is shared across replicas. Grant the non-superuser application role `SELECT, INSERT, UPDATE` on `kms_key_rings` and `kms_key_versions` (runtime code performs no DDL). On the first boot of a brand-new deployment only, set `QTRUST_KMS_INIT_MODE=bootstrap`; after initial state exists, set it back to `existing` (or remove it). `QTRUST_KMS_INIT_MODE=existing` with a missing table/state fails closed instead of minting fresh keys, and boot refuses to bootstrap over an existing deployment. If a pre-shared-custody `kms-state.json` exists at `QTRUST_KMS_STATE_PATH` (or `QTRUST_DATA_DIR/kms-state.json`) while the PostgreSQL KMS tables are empty, one replica imports it transactionally on first boot before serving; keep that file/volume mounted for that upgrade. Back up/restore both KMS tables with the rest of the database; losing them or `QTRUST_KMS_MASTER_KEY` loses random tenant key material. Apply `006_kms_key_state.sql` via the QT-85 migration runner (or an operator applying the numbered migration before boot); it is intentionally not mounted in Postgres initdb.
 
 Migration `005_tenant_state_snapshots.sql` creates the snapshot table and adds
 its `version` column to existing volumes as the admin-owned migration path.
