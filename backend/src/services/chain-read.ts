@@ -1,5 +1,7 @@
 import { BaseError, ContractFunctionRevertedError } from "viem";
-import { publicClient } from "../config.js";
+import { getPublicClient } from "./rpc-pool.js";
+
+const publicClient = getPublicClient();
 
 export type ChainReadOutcome<T> =
   | { ok: true; value: T; asOfBlock: string }

@@ -23,7 +23,7 @@ import {
   MigrationRegistryAbi,
   AuditRegistryAbi,
 } from "../lib/abis.js";
-import { CHAIN_ID, isValidAddress, isValidBytes32 } from "../config.js";
+import { CHAIN_ID, CONTRACTS, isValidAddress, isValidBytes32 } from "../config.js";
 import { getPublicClient, getWalletClient as getPooledWalletClient } from "./rpc-pool.js";
 import {
   RelayerGuard,
@@ -43,10 +43,10 @@ import {
 dotenv.config({ quiet: true });
 
 const RELAYER_KEY = process.env.QTRUST_RELAYER_PRIVATE_KEY;
-const ASSET_REGISTRY = process.env.QTRUST_ASSET_REGISTRY_ADDRESS as Address;
-const VENDOR_REGISTRY = process.env.QTRUST_VENDOR_REGISTRY_ADDRESS as Address;
-const MIGRATION_REGISTRY = process.env.QTRUST_MIGRATION_REGISTRY_ADDRESS as Address;
-const AUDIT_REGISTRY = process.env.QTRUST_AUDIT_REGISTRY_ADDRESS as Address;
+const ASSET_REGISTRY = CONTRACTS.assetRegistry;
+const VENDOR_REGISTRY = CONTRACTS.vendorRegistry;
+const MIGRATION_REGISTRY = CONTRACTS.migrationRegistry;
+const AUDIT_REGISTRY = CONTRACTS.auditRegistry;
 
 // ------------------------------------------------------------------
 // OPS-1: relayer financial guardrails. Every broadcast path funnels

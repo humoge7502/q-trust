@@ -5,11 +5,11 @@ import {
   PACKAGE_VERSION,
   PG_URL,
   isZeroAddress,
-  publicClient,
 } from "../config.js";
 import { relayerAddress, relayerConfigured } from "../services/attestation.js";
 import { checkIndexerLeaseAlive, getIndexerStatus, pool } from "../services/indexer.js";
 import { configuredSharedRedisUrl, getSharedRedis } from "../services/shared-redis.js";
+import { getPublicClient } from "../services/rpc-pool.js";
 
 /**
  * Liveness (`/health`, must stay dependency-free) vs readiness (`/ready`,
@@ -73,7 +73,7 @@ const defaultDeps: ReadinessDeps = {
     return pong === "PONG" ? "ok" : "down";
   },
   async checkRpc() {
-    return withTimeout(publicClient.getChainId(), 3000);
+    return withTimeout(getPublicClient().getChainId(), 3000);
   },
   indexerStatus: () => getIndexerStatus(),
   indexerRequired: () =>
