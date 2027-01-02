@@ -387,30 +387,6 @@ function legacyTenantKeyPeppers(): string[] {
 
 }
 
-/**
- * QT-90 transition: accept digests made with the previously effective pepper
- * while rolling out the dedicated one. `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` may
- * carry one or more comma-separated retired peppers (>=16 chars); the JWT
- * secret remains an implicit legacy candidate because it was the fallback
- * pepper before QT-90. A successful legacy lookup is rehashed with the
- * current pepper below, so credentials migrate without reissue.
- */
-function legacyTenantKeyPeppers(): string[] {
-  const current = tenantKeyPepper();
-  const candidates: string[] = [];
-  const add = (value: string | undefined): void => {
-    const trimmed = value?.trim();
-    if (trimmed && trimmed.length >= 16 && trimmed !== current && !candidates.includes(trimmed)) {
-      candidates.push(trimmed);
-    }
-  };
-  for (const previous of (process.env.QTRUST_TENANT_KEY_PEPPER_PREVIOUS ?? "").split(",")) {
-    add(previous);
-  }
-  add(process.env.QTRUST_JWT_SECRET);
-  return candidates;
-}
-
 function hashAuditEntry(entry: {
   orgId: string;
   actorEmail: string;
