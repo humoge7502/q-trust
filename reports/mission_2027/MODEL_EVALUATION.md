@@ -20,7 +20,7 @@ committed artifacts in this session; no model was retrained or re-uploaded.
 ### Explicitly non-canonical / forbidden historical numbers
 
 - `0.9395` (legacy v1) — **87.63% exact-path overlap** (1,559/1,779) with v1 training corpus (`eval_leakage_audit.json`). Must never be quoted as generalization performance.
-- `0.9525` — invalidated pre-reanalysis value; forbidden by `scripts/verify_metric_consistency.py`.
+- Correction re-audit: `0.9525` is not reproduced and is forbidden by `scripts/verify_metric_consistency.py`.
 - v3 overlap **92.24%** — likewise invalid held-out.
 - v4 sensitivity rows (`0.9208 / 0.9223 / 0.9167` keep-first/last/unique-content), raw pinned split `0.9144`, legacy 0.85 gate `0.8966`, native split `0.9077` — historical/sensitivity only.
 
