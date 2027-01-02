@@ -157,7 +157,15 @@ function sampleState(): TenantStoreSnapshot {
       },
     },
     usageRecords: [
-      { id: "u1", orgId: UUID_ORG, metric: "scans", quantity: 2, periodKey: "2026-12", recordedAt: now },
+      {
+        id: "u1",
+        orgId: UUID_ORG,
+        metric: "scans",
+        quantity: 2,
+        periodKey: "2026-12",
+        recordedAt: now,
+        operationId: "proxy-op-1",
+      },
     ],
     refreshTokens: [
       {
@@ -222,6 +230,7 @@ describe("F-06 normalized RLS persistence", () => {
     expect(byTable("subscriptions")).toHaveLength(1);
     const usageInserts = byTable("usage_records");
     expect(usageInserts).toHaveLength(1);
+    expect(usageInserts[0].params).toContain("proxy-op-1");
     // QT-48: usage rows are coalesced counters, so an existing id must have
     // its quantity updated (not silently ignored with DO NOTHING).
     expect(usageInserts[0].sql).toContain("ON CONFLICT (id) DO UPDATE SET");
@@ -365,6 +374,7 @@ describe("F-06 normalized RLS persistence", () => {
             metric: "scans",
             quantity: 2,
             period_ym: "2026-12",
+            operation_id: "proxy-op-1",
             created_at: now,
           },
         ]);
@@ -407,7 +417,11 @@ describe("F-06 normalized RLS persistence", () => {
     expect(state!.auditLogsByOrg[UUID_ORG]).toHaveLength(2);
     expect(state!.auditLogsByOrg[UUID_ORG].map((l) => l.hashVersion)).toEqual([2, 1]);
     expect(state!.subscriptionsByOrg[UUID_ORG].planTier).toBe("free");
-    expect(state!.usageRecords[0]).toMatchObject({ metric: "scans", quantity: 2 });
+    expect(state!.usageRecords[0]).toMatchObject({
+      metric: "scans",
+      quantity: 2,
+      operationId: "proxy-op-1",
+    });
     expect(state!.refreshTokens?.[0].tokenHash).toBe("token-hash");
 
     // The scoped reads ran with the tenant GUC inside a transaction.

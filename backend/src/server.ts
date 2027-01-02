@@ -39,6 +39,15 @@ import { registerWebhookRoutes } from "./routes/webhooks.js";
 import { startOutboxWorker, stopOutboxWorker } from "./services/webhook.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { gracefulShutdown, presentedKeyBucketForRateLimit, requireApiKey } from "./middleware/auth.js";
+import {
+  applyProxiedRouteGuards,
+  isMeteredProxiedRoute,
+} from "./middleware/scanner-proxy-guards.js";
+import { meteredOrgId } from "./middleware/metering.js";
+import {
+  PROXY_ACCOUNTING_SECRET_ENV,
+  createProxyAccountingToken,
+} from "./services/proxy-accounting.js";
 import { initSentry, registerSentryHooks } from "./plugins/sentry.js";
 import { registerJsonBodyParser } from "./plugins/json-body-parser.js";
 import { registerMetrics } from "./plugins/metrics.js";
@@ -163,6 +172,9 @@ export async function rateLimitKey(request: FastifyRequest): Promise<string> {
  */
 const IS_SERVERLESS = Boolean(process.env.VERCEL) || process.env.QTRUST_SERVERLESS === "1";
 
+/** QT-80: hosted scanner proxy body cap (matches the server JSON bodyLimit). */
+const MAX_HOSTED_PROXY_BODY_BYTES = 1 * 1024 * 1024;
+
 let redisClient: Redis | null = null;
 let processHandlersInstalled = false;
 
@@ -195,6 +207,7 @@ export async function buildServer(): Promise<FastifyInstance> {
           "req.headers['x-qtrust-api-key']",
           "req.headers['x-qtrust-session']",
           "req.headers.cookie",
+          "req.headers['x-qtrust-proxy-accounting']",
           "res.headers['set-cookie']",
           "headers.authorization",
           "headers['x-api-key']",
@@ -432,22 +445,49 @@ export async function buildServer(): Promise<FastifyInstance> {
   if (scannerProxy) {
     server.addHook("preHandler", async (request, reply) => {
       const path = request.url.split("?")[0] ?? "";
-      // Repository ingestion, snippet scanning, and dependency discovery run
-      // in-process (or via the hosted scanner service), never through the
-      // operator tunnel.
+      // QT-80: only registered host-compute routes are proxied, and the same
+      // auth/authorization/quota guards as local mode run BEFORE forwarding.
+      // In-process routes (repo/snippet/dependency discovery) and unknown
+      // paths fall through to normal local routing.
+      if (!(await applyProxiedRouteGuards(request, reply))) return;
+      if (reply.sent) return reply;
+      const rawBody = (request as FastifyRequest & { rawBody?: string }).rawBody;
+      const bodyToForward =
+        rawBody !== undefined
+          ? rawBody
+          : request.body === undefined
+            ? undefined
+            : JSON.stringify(request.body);
       if (
-        path === "/v1/scan/repo" ||
-        path === "/v1/scan/snippet" ||
-        path === "/v1/scan/dependencies" ||
-        path === "/v1/scan/dependencies/ecosystems"
+        bodyToForward !== undefined &&
+        Buffer.byteLength(bodyToForward, "utf8") > MAX_HOSTED_PROXY_BODY_BYTES
       ) {
-        return;
+        return reply.code(413).send({
+          error: "Request body too large for the hosted scanner proxy",
+          code: "payload_too_large",
+        });
       }
-      if (
-        !path.startsWith("/v1/scan/") &&
-        !path.startsWith("/v1/gpu/")
-      ) {
-        return;
+      // QT-80: metering happens only at the upstream route. This token is a
+      // signed operation identity (never a quota bypass) shared across all
+      // retry attempts of this one inbound request.
+      const meteredRoute = isMeteredProxiedRoute(request);
+      const meteredOrg = meteredRoute ? meteredOrgId(request) : null;
+      let accountingToken: string | undefined;
+      if (meteredOrg) {
+        const secret = process.env[PROXY_ACCOUNTING_SECRET_ENV]?.trim() ?? "";
+        if (secret) {
+          accountingToken = createProxyAccountingToken(
+            {
+              orgId: meteredOrg,
+              metric: "scans",
+              method: request.method,
+              url: request.url,
+              body: request.body,
+              keyFingerprint: request.operatorAuth?.keyFingerprint ?? "",
+            },
+            secret,
+          );
+        }
       }
       // QT-105: authenticate before deriving the operation namespace. The
       // upstream still re-validates the same credential, but the hosted layer
@@ -457,8 +497,12 @@ export async function buildServer(): Promise<FastifyInstance> {
       if (verdict !== undefined) return reply;
       try {
         const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
-        const key = request.headers["x-api-key"];
-        if (typeof key === "string" && key) headers["x-api-key"] = key;
+        // Forward every credential header the backend can authenticate from.
+        // Never forward cookies or arbitrary client headers.
+        for (const name of ["x-api-key", "authorization", "x-qtrust-session", "x-qtrust-api-key"]) {
+          const value = request.headers[name];
+          if (typeof value === "string" && value) headers[name] = value;
+        }
         // QT-105: one operation id per INBOUND request, generated before the
         // retry loop. Every tunnel retry of this request therefore shares it,
         // so a scan the origin applied but whose response was lost cannot add
@@ -477,12 +521,26 @@ export async function buildServer(): Promise<FastifyInstance> {
           rawOperationId,
           request.body,
         );
+        // Always server-generated; any caller-supplied value was never copied
+        // above and is therefore ignored. The header name is the literal wire
+        // name of PROXY_ACCOUNTING_HEADER (asserted by the QT-80 integration
+        // tests): a literal property lets static analysis prove the key is
+        // constant instead of seeing a computed write.
+        const upstreamHeaders: Record<string, string> = accountingToken
+          ? { ...headers, "x-qtrust-proxy-accounting": accountingToken }
+          : headers;
         const upstream = await fetchWithRetry(`${scannerProxy}${request.url}`, {
           method: request.method,
-          headers,
-          body: request.body === undefined ? undefined : JSON.stringify(request.body),
+          headers: upstreamHeaders,
+          body: bodyToForward,
         }, {
-          attempts: 3,
+          // Without a shared accounting secret an ambiguous tunnel failure
+          // cannot be retried safely for a metered tenant request: the
+          // upstream may already have charged once. Single-attempt keeps the
+          // at-most-once charging guarantee; direct backend calls are
+          // unaffected. With the secret, signed operation ids make retries
+          // idempotent.
+          attempts: meteredOrg && !accountingToken ? 1 : 3,
           timeoutMs: 45_000,
           onRetry: ({ attempt, status }) =>
             server.log.warn({ attempt, status, path }, "Scanner proxy retrying after tunnel failure"),

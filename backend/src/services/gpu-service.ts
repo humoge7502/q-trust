@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import * as dotenv from "dotenv";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import { PLANNER_API_KEY, PLANNER_URL } from "../config.js";
 import {
@@ -387,6 +388,9 @@ export async function registerGPURoutes(server: FastifyInstance): Promise<void> 
   // Auth gate for every /v1/gpu/* route (audit B-1: side-channel analyze was an
   // unauthenticated RCE when QTRUST_GPU_ENABLED=true).
   server.addHook("preHandler", requireApiKey);
+  // QT-72/QT-80: local and hosted-proxy GPU routes share the same scope
+  // contract (tenant keys need scan:write; operator/dev-open stay unrestricted).
+  server.addHook("preHandler", requireScope("scan:write"));
   // QT-70: meter every compute route while leaving the status probe unmetered.
   server.addHook("preHandler", async (request, reply) => {
     const path = request.url.split("?")[0] ?? "";

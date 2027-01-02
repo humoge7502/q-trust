@@ -288,14 +288,25 @@ export function consumeMeteredUsage(
   metric: UsageRecord["metric"],
   quantity = 1,
   now: number = Date.now(),
+  operationId?: string,
 ): { allowed: boolean; quota?: QuotaCheckResult } {
+  const effectiveOperationId = operationId?.trim() || undefined;
+  // QT-80: an authenticated proxy operation id makes this consumption
+  // idempotent across tunnel retries. The record was already charged by this
+  // backend, so retries succeed even when the quota is now at its limit.
+  if (
+    effectiveOperationId &&
+    tenantStore.hasUsageOperation(orgId, metric, effectiveOperationId)
+  ) {
+    return { allowed: true };
+  }
   if (metric === "scans" || metric === "ai_queries" || metric === "reports") {
     const quota = checkResourceQuota(orgId, metric, now);
     if (!quota.allowed) {
       return { allowed: false, quota };
     }
   }
-  tenantStore.recordUsage(orgId, metric, quantity);
+  tenantStore.recordUsage(orgId, metric, quantity, undefined, effectiveOperationId);
   return { allowed: true };
 }
 
