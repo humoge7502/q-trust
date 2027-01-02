@@ -10,7 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import type { Address } from "viem";
-import { CHAIN, CONTRACTS, isZeroAddress, publicClient } from "../config.js";
+import { CHAIN, CONTRACTS, isZeroAddress } from "../config.js";
 import { RevocationAnchorAbi, TrustAnchorRegistryAbi } from "../lib/abis.js";
 import {
   getAssetsByOrg,
@@ -19,6 +19,9 @@ import {
   getMigrationsByOrg,
   getOrgSummary,
 } from "./verify.js";
+import { getPublicClient } from "./rpc-pool.js";
+
+const publicClient = getPublicClient();
 
 export interface PassportAssetInput {
   asset_id?: string;
