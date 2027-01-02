@@ -121,6 +121,41 @@ describe("QT-76 runtime configuration validation", () => {
     ).toEqual([]);
   });
 
+  it("requires an HTTPS email webhook URL in production", () => {
+    expect(
+      runtimeConfigIssues({
+        NODE_ENV: "production",
+        QTRUST_EMAIL_WEBHOOK_URL: "http://mail.example.invalid/hook",
+      } as NodeJS.ProcessEnv),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("QTRUST_EMAIL_WEBHOOK_URL"),
+        expect.stringContaining("https:// in production"),
+      ]),
+    );
+
+    expect(
+      runtimeConfigIssues({
+        NODE_ENV: "production",
+        QTRUST_EMAIL_WEBHOOK_URL: "https://mail.example.invalid/hook",
+      } as NodeJS.ProcessEnv),
+    ).toEqual([]);
+
+    expect(
+      runtimeConfigIssues({
+        NODE_ENV: "test",
+        QTRUST_EMAIL_WEBHOOK_URL: "http://localhost:4010/hook",
+      } as NodeJS.ProcessEnv),
+    ).toEqual([]);
+
+    expect(
+      runtimeConfigIssues({
+        NODE_ENV: "test",
+        QTRUST_EMAIL_WEBHOOK_URL: "not-a-url",
+      } as NodeJS.ProcessEnv),
+    ).toEqual(expect.arrayContaining([expect.stringContaining("QTRUST_EMAIL_WEBHOOK_URL")]));
+  });
+
   it("buildServer fails at boot in production on invalid runtime config", async () => {
     const keys = [
       "NODE_ENV",

@@ -25,6 +25,7 @@ const SCHEMA_FILES = [
   "../src/db/migrations/002_enterprise_saas.sql",
   "../src/db/migrations/003_enterprise_auth.sql",
   "../src/db/migrations/004_enterprise_roles_expansion.sql",
+  "../src/db/migrations/005_tenant_state_snapshots.sql",
   "../src/db/migrations/007_audit_hash_version.sql",
 ];
 

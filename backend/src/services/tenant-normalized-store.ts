@@ -1,9 +1,12 @@
 import type {
+  MembershipRecord,
   SubscriptionStatus,
   TenantPersistenceClient,
   TenantPersistencePool,
   TenantStoreSnapshot,
+  UserRecord,
 } from "./tenant-store.js";
+import { credentialVersionForPasswordHash } from "./enterprise-auth.js";
 
 /**
  * F-06 — normalized per-table persistence for TenantStore.
@@ -687,4 +690,83 @@ export async function hydrateNormalizedState(
     refreshTokens,
     securityEvents: [],
   };
+}
+
+export interface NormalizedAuthUserLookup {
+  user: UserRecord | null;
+  memberships: MembershipRecord[];
+}
+
+/**
+ * QT-86: read a user's authoritative auth state from the normalized tables.
+ * Returns null only when the normalized schema is absent (legacy snapshot-only
+ * deployments). A partially provisioned schema, a query failure, or a missing
+ * user once canonical tables exist must not fall back to a stale process copy.
+ */
+export async function readNormalizedAuthUser(
+  pool: TenantPersistencePool,
+  params: { userId?: string; email?: string; orgId?: string },
+): Promise<NormalizedAuthUserLookup | null> {
+  const required = ["organizations", "users", "memberships"];
+  const present = new Set<string>();
+  for (const table of required) {
+    if (await tableExists(pool, table)) present.add(table);
+  }
+  if (present.size === 0) return null;
+  const missing = required.filter((table) => !present.has(table));
+  if (missing.length > 0) {
+    throw new Error(
+      `Normalized tenant schema is partially provisioned; missing required tables: ${missing.join(", ")}`,
+    );
+  }
+
+  const usersHaveVerification =
+    (await columnExists(pool, "users", "email_verified")) &&
+    (await columnExists(pool, "users", "email_verified_at"));
+  const identityColumn = params.userId ? "id" : "email";
+  const identityValue = params.userId ?? params.email;
+  if (!identityValue) {
+    throw new Error("A user id or email is required for authoritative auth lookup");
+  }
+  const usersRes = await pool.query(
+    usersHaveVerification
+      ? `SELECT id, email, display_name, password_hash, email_verified, email_verified_at, created_at FROM users WHERE ${identityColumn} = $1`
+      : `SELECT id, email, display_name, password_hash, created_at FROM users WHERE ${identityColumn} = $1`,
+    params.userId ? [identityValue] : [identityValue.trim().toLowerCase()],
+  );
+  if (!usersRes.rowCount) return { user: null, memberships: [] };
+  const r = usersRes.rows[0];
+  const user: UserRecord = {
+    id: String(r.id),
+    email: String(r.email),
+    fullName: String(r.display_name),
+    passwordHash: String(r.password_hash),
+    credentialVersion: credentialVersionForPasswordHash(String(r.password_hash)),
+    ...(usersHaveVerification
+      ? {
+          emailVerified: Boolean(r.email_verified),
+          emailVerifiedAt: r.email_verified_at
+            ? new Date(String(r.email_verified_at)).toISOString()
+            : null,
+        }
+      : {}),
+    createdAt: new Date(String(r.created_at)).toISOString(),
+  };
+  const membershipRes = params.orgId
+    ? await pool.query(
+        "SELECT id, org_id, user_id, role, created_at FROM memberships WHERE user_id = $1 AND org_id = $2 ORDER BY created_at",
+        [user.id, params.orgId],
+      )
+    : await pool.query(
+        "SELECT id, org_id, user_id, role, created_at FROM memberships WHERE user_id = $1 ORDER BY created_at",
+        [user.id],
+      );
+  const memberships: MembershipRecord[] = membershipRes.rows.map((m) => ({
+    id: String(m.id),
+    orgId: String(m.org_id),
+    userId: String(m.user_id),
+    role: String(m.role) as MembershipRecord["role"],
+    createdAt: new Date(String(m.created_at)).toISOString(),
+  }));
+  return { user, memberships };
 }

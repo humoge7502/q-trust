@@ -66,7 +66,6 @@ describe("QT-49 — POST /org/members cannot demote the last owner", () => {
       payload: {
         email,
         fullName: "Org Owner",
-        password: "StrongPassword2026!",
         role: "viewer",
       },
     });
@@ -94,12 +93,20 @@ describe("QT-49 — POST /org/members cannot demote the last owner", () => {
       payload: {
         email: `analyst-${uniq}@qt49b.example`,
         fullName: "Analyst User",
-        password: "StrongPassword2026!",
         role: "analyst",
       },
     });
 
-    expect(res.statusCode).toBe(201);
+    expect(res.statusCode).toBe(202);
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/invitations/accept",
+      payload: {
+        token: res.json().token,
+        password: "StrongPassword2026!",
+      },
+    });
+    expect(accepted.statusCode).toBe(201);
     // Two owners must never appear as a side effect of adding a member.
     expect(tenantStore.countOrgOwners(org.organization.id)).toBe(1);
   });

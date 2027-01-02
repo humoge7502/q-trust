@@ -34,7 +34,12 @@ describe("EnterpriseDashboard", () => {
     vi.restoreAllMocks();
   });
 
-  function stubEnterpriseApi() {
+  function stubEnterpriseApi(
+    options: {
+      multiOrgLogin?: boolean;
+      inviteDelivery?: { delivered: boolean; providerConfigured: boolean };
+    } = {},
+  ) {
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -54,6 +59,34 @@ describe("EnterpriseDashboard", () => {
           accessToken: "jwt-test-token",
           refreshToken: "refresh-test-token",
         }, 201);
+      }
+      if (url === "/api/v1/enterprise/auth/login" && method === "POST") {
+        if (options.multiOrgLogin) {
+          const loginBody = (parsedBody ?? {}) as { orgId?: string };
+          if (!loginBody.orgId) {
+            return jsonResponse(
+              {
+                error: "Select an organization to continue",
+                code: "organization_selection_required",
+                organizations: [
+                  { id: "org-1", name: "Acme Financial Security", role: "owner" },
+                  { id: "org-2", name: "Beta Residual Risk", role: "viewer" },
+                ],
+              },
+              409,
+            );
+          }
+          if (loginBody.orgId !== "org-2") {
+            return jsonResponse(
+              { error: "You do not have access to the selected organization", code: "organization_access_denied" },
+              403,
+            );
+          }
+        }
+        return jsonResponse({
+          accessToken: "jwt-test-token",
+          refreshToken: "refresh-test-token",
+        });
       }
       if (url === "/api/v1/enterprise/auth/me") {
         return jsonResponse({
@@ -146,7 +179,7 @@ describe("EnterpriseDashboard", () => {
           usage: { scans: { used: 0, limit: 25, remaining: 25 } },
         });
       }
-      if (url === "/api/v1/enterprise/org/members") {
+      if (url === "/api/v1/enterprise/org/members" && method === "GET") {
         return jsonResponse({
           members: [
             {
@@ -159,6 +192,20 @@ describe("EnterpriseDashboard", () => {
             },
           ],
         });
+      }
+      if (url === "/api/v1/enterprise/org/members" && method === "POST") {
+        const inviteBody = (parsedBody ?? {}) as { email?: string; fullName?: string; role?: string };
+        return jsonResponse(
+          {
+            invited: true,
+            email: inviteBody.email,
+            fullName: inviteBody.fullName,
+            role: inviteBody.role,
+            delivered: options.inviteDelivery?.delivered ?? true,
+            providerConfigured: options.inviteDelivery?.providerConfigured ?? true,
+          },
+          202,
+        );
       }
       if (url === "/api/v1/enterprise/api-keys") {
         return jsonResponse({ apiKeys: [] });
@@ -305,5 +352,62 @@ describe("EnterpriseDashboard", () => {
       expect(calls.some((c) => c.url === "/api/v1/enterprise/auth/logout" && c.method === "POST")).toBe(true);
     });
     expect(screen.getByRole("button", { name: "Create Enterprise Workspace" })).toBeInTheDocument();
+  });
+
+  it("retains organization choices from a 409 login response and retries with orgId", async () => {
+    const { calls } = stubEnterpriseApi({ multiOrgLogin: true });
+    render(<EnterpriseDashboard />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+    fireEvent.change(screen.getByLabelText("Work Email"), {
+      target: { value: "multi@acmefin.example" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "StrongPassword2026!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign In to Workspace" }));
+
+    await waitFor(() => expect(screen.getByLabelText("Organization")).toBeInTheDocument());
+    expect(screen.getByRole("alert")).toHaveTextContent("Select an organization to continue");
+
+    fireEvent.change(screen.getByLabelText("Organization"), { target: { value: "org-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign In to Workspace" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Acme Financial Security")).toBeInTheDocument();
+    });
+    const loginCalls = calls.filter(
+      (call) => call.url === "/api/v1/enterprise/auth/login" && call.method === "POST",
+    );
+    expect(loginCalls).toHaveLength(2);
+    expect(loginCalls[0]?.body).toMatchObject({ email: "multi@acmefin.example" });
+    expect((loginCalls[0]?.body as { orgId?: string }).orgId).toBeUndefined();
+    expect((loginCalls[1]?.body as { orgId?: string }).orgId).toBe("org-2");
+  });
+
+  it("warns when an invitation was recorded without email delivery", async () => {
+    stubEnterpriseApi({ inviteDelivery: { delivered: false, providerConfigured: false } });
+    render(<EnterpriseDashboard />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Create Enterprise Workspace" }));
+    await waitFor(() => {
+      expect(screen.getByText("Acme Financial Security")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Team, RBAC & API Keys" }));
+    fireEvent.change(screen.getByLabelText("Member full name"), {
+      target: { value: "New Analyst" },
+    });
+    fireEvent.change(screen.getByLabelText("Member email"), {
+      target: { value: "new.analyst@acmefin.example" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Organization Member" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        /email delivery is not configured/i,
+      );
+    });
+    expect(screen.queryByText(/Invited member with role/)).toBeNull();
   });
 });

@@ -2,13 +2,19 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import {
-  hashPassword,
+  credentialVersionForPasswordHash,
+  hashPasswordAsync,
+  RECOVERY_TOKEN_TTL_SECONDS,
   revokeAccessTokenShared,
   revokeRefreshFamilyShared,
   signAccessToken,
   signEmailVerificationToken,
+  signInvitationToken,
+  signRecoveryToken,
   verifyEmailVerificationToken,
+  verifyInvitationToken,
   verifyPasswordOrDummy,
+  verifyRecoveryToken,
   type EnterpriseRole,
 } from "../services/enterprise-auth.js";
 import {
@@ -18,14 +24,15 @@ import {
   recordLoginSuccess,
 } from "../services/login-throttle.js";
 import {
-  issueRefreshToken,
+  issueRefreshTokenAuthoritative,
   revokeRefreshTokenShared,
   revokeRefreshTokensForUserInOrgShared,
-  rotateRefreshToken,
+  rotateRefreshTokenAuthoritative,
 } from "../services/refresh-tokens.js";
 import {
   requireEnterpriseAuth,
   requirePermission,
+  requireVerifiedEnterpriseEmail,
 } from "../middleware/rbac.js";
 import { tenantStore } from "../services/tenant-store.js";
 import { checkResourceQuota, onboardEnterpriseCustomer } from "../services/billing.js";
@@ -63,6 +70,56 @@ const RoleEnum = Type.Union([
   Type.Literal("auditor"),
   Type.Literal("viewer"),
 ]);
+
+async function deliverEmailToken(params: {
+  to: string;
+  token: string;
+  purpose: "email-verification" | "organization-invitation" | "password-reset";
+  expiresAt: string;
+}): Promise<{ delivered: boolean; providerConfigured: boolean }> {
+  const webhookUrl = process.env.QTRUST_EMAIL_WEBHOOK_URL?.trim();
+  const providerConfigured = Boolean(webhookUrl);
+  let delivered = false;
+  if (webhookUrl) {
+    // QT-86: enforce transport security at the point of use as well as at
+    // startup so a misconfigured plaintext webhook can never receive tokens.
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(webhookUrl);
+    } catch {
+      parsed = null;
+    }
+    const production = process.env.NODE_ENV === "production";
+    const protocolAllowed =
+      parsed !== null &&
+      (parsed.protocol === "https:" || (!production && parsed.protocol === "http:"));
+    if (!protocolAllowed) {
+      return { delivered: false, providerConfigured };
+    }
+    try {
+      const res = await fetch(webhookUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(process.env.QTRUST_EMAIL_WEBHOOK_TOKEN
+            ? { authorization: `Bearer ${process.env.QTRUST_EMAIL_WEBHOOK_TOKEN}` }
+            : {}),
+        },
+        body: JSON.stringify({
+          to: params.to,
+          token: params.token,
+          expiresAt: params.expiresAt,
+          purpose: params.purpose,
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+      delivered = res.ok;
+    } catch {
+      delivered = false;
+    }
+  }
+  return { delivered, providerConfigured };
+}
 
 export async function registerEnterpriseRoutes(server: FastifyInstance): Promise<void> {
   // ---- Auth: Register ----
@@ -118,11 +175,12 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         body: Type.Object({
           email: Type.String({ minLength: 3, maxLength: 180 }),
           password: Type.String({ minLength: 1, maxLength: 128 }),
+          orgId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
         }),
       },
     },
     async (request, reply) => {
-      const body = request.body as { email: string; password: string };
+      const body = request.body as { email: string; password: string; orgId?: string };
       const admission = beginLoginAttempt(body.email);
       if (!admission.admitted) {
         trackAnalytics(request.log, "login_failed", { reason: "throttled" });
@@ -130,7 +188,18 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         return reply.code(429).send({ error: "Too many failed login attempts. Try again later." });
       }
       try {
-        const user = tenantStore.getUserByEmail(body.email);
+        let authUser: Awaited<
+          ReturnType<typeof tenantStore.getAuthoritativeAuthUserByEmail>
+        > | null;
+        try {
+          authUser = await tenantStore.getAuthoritativeAuthUserByEmail(body.email);
+        } catch {
+          return reply.code(503).send({
+            error: "Enterprise account state is temporarily unavailable",
+            code: "enterprise_authority_unavailable",
+          });
+        }
+        const user = authUser?.user ?? null;
         // QT-87: unknown accounts verify against a dummy hash with the same
         // scrypt work, and hashing is async so attempts do not block the loop.
         const passwordOk = await verifyPasswordOrDummy(body.password, user?.passwordHash);
@@ -140,19 +209,58 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           return reply.code(401).send({ error: "Invalid email or password" });
         }
         recordLoginSuccess(body.email);
-        const membership = tenantStore.getMembershipForUser(user.id);
-        if (!membership) {
+        const memberships = authUser?.memberships ?? [];
+        if (memberships.length === 0) {
           trackAnalytics(request.log, "login_failed", { reason: "no_membership" });
           return reply.code(403).send({ error: "User has no active organization membership" });
         }
+        const requestedOrgId = body.orgId?.trim();
+        let membership = memberships[0]!;
+        if (requestedOrgId) {
+          const selected = memberships.find((m) => m.orgId === requestedOrgId);
+          if (!selected) {
+            return reply.code(403).send({
+              error: "You do not have access to the selected organization",
+              code: "organization_access_denied",
+            });
+          }
+          membership = selected;
+        } else if (memberships.length > 1) {
+          return reply.code(409).send({
+            error: "Select an organization to continue",
+            code: "organization_selection_required",
+            organizations: memberships.map((m) => ({
+              id: m.orgId,
+              name: tenantStore.getOrganization(m.orgId)?.name ?? null,
+              role: m.role,
+            })),
+          });
+        }
         trackAnalytics(request.log, "login_succeeded", { role: membership.role });
         const org = tenantStore.getOrganization(membership.orgId);
-        const refresh = issueRefreshToken({ userId: user.id, orgId: membership.orgId });
+        const credentialVersion =
+          user.credentialVersion ?? credentialVersionForPasswordHash(user.passwordHash);
+        // QT-86: issue the refresh token only inside the locked authority
+        // transaction while the verified credential version is still current,
+        // so a concurrent password reset cannot leave a live session behind.
+        const refresh = await issueRefreshTokenAuthoritative({
+          userId: user.id,
+          orgId: membership.orgId,
+          expectedCredentialVersion: credentialVersion,
+        });
+        if (!refresh) {
+          trackAnalytics(request.log, "login_failed", { reason: "credential_changed" });
+          return reply.code(401).send({
+            error: "Your credentials changed during sign-in. Please sign in again.",
+            code: "credential_changed",
+          });
+        }
         const auth = signAccessToken({
           userId: user.id,
           email: user.email,
           orgId: membership.orgId,
           role: membership.role,
+          credentialVersion,
           familyId: refresh.familyId,
           familyExpiresAt: refresh.refreshTokenExpiresAt,
         });
@@ -192,7 +300,15 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
     },
     async (request, reply) => {
       const body = request.body as { refreshToken: string };
-      const rotated = rotateRefreshToken(body.refreshToken);
+      let rotated;
+      try {
+        rotated = await rotateRefreshTokenAuthoritative(body.refreshToken);
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
+        });
+      }
       if (!rotated.ok) {
         const sharedOk = rotated.familyId
           ? await revokeRefreshFamilyShared(rotated.familyId)
@@ -218,6 +334,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         email: user.email,
         orgId: membership.orgId,
         role: membership.role,
+        credentialVersion: user.credentialVersion,
         familyId: rotated.refresh.familyId,
         familyExpiresAt: rotated.refresh.refreshTokenExpiresAt,
       });
@@ -300,37 +417,19 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       }
       const issued = signEmailVerificationToken({ userId: user.id, email: user.email });
       // Delivery is honest: if no mail/webhook provider is configured we do
-      // not pretend an email was sent. Only an explicit local-development
-      // response may carry the token so local flows/tests can complete it.
-      const webhookUrl = process.env.QTRUST_EMAIL_WEBHOOK_URL?.trim();
-      let delivered = false;
-      if (webhookUrl) {
-        try {
-          const res = await fetch(webhookUrl, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              ...(process.env.QTRUST_EMAIL_WEBHOOK_TOKEN
-                ? { authorization: `Bearer ${process.env.QTRUST_EMAIL_WEBHOOK_TOKEN}` }
-                : {}),
-            },
-            body: JSON.stringify({
-              to: user.email,
-              token: issued.token,
-              expiresAt: issued.expiresAt,
-              purpose: "email-verification",
-            }),
-            signal: AbortSignal.timeout(5000),
-          });
-          delivered = res.ok;
-        } catch {
-          delivered = false;
-        }
-      }
+      // not pretend an email was sent. Non-production responses may carry the
+      // token so local flows/tests can complete verification.
+      const delivery = await deliverEmailToken({
+        to: user.email,
+        token: issued.token,
+        purpose: "email-verification",
+        expiresAt: issued.expiresAt,
+      });
+
       return reply.code(200).send({
         emailVerified: false,
-        delivered,
-        providerConfigured: Boolean(webhookUrl),
+        delivered: delivery.delivered,
+        providerConfigured: delivery.providerConfigured,
         expiresAt: issued.expiresAt,
         ...(isExplicitLocalDevelopment() ? { token: issued.token } : {}),
       });
@@ -376,6 +475,242 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         });
       }
       return reply.code(200).send({ verified: true, email: user.email });
+    },
+  );
+
+  // ---- QT-86: invitation acceptance ----
+  server.post(
+    "/v1/enterprise/auth/invitations/accept",
+    {
+      config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
+      schema: {
+        body: Type.Object({
+          token: Type.String({ minLength: 10, maxLength: 4096 }),
+          password: Type.Optional(Type.String({ minLength: 8, maxLength: 128 })),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const body = request.body as { token: string; password?: string };
+      const invitation = verifyInvitationToken(body.token);
+      if (!invitation) {
+        return reply.code(400).send({
+          error: "Invalid or expired invitation token",
+          code: "invitation_invalid",
+        });
+      }
+      let authUser: Awaited<
+        ReturnType<typeof tenantStore.getAuthoritativeAuthUserByEmail>
+      > | null;
+      try {
+        authUser = await tenantStore.getAuthoritativeAuthUserByEmail(invitation.email);
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
+        });
+      }
+      const existingUser = authUser?.user ?? null;
+      if (!existingUser && !body.password) {
+        return reply.code(400).send({
+          error: "A password is required to accept an invitation for a new account",
+          code: "password_required",
+        });
+      }
+      let passwordHash: string | undefined;
+      if (!existingUser) {
+        passwordHash = await hashPasswordAsync(body.password!);
+      }
+      let accepted: Awaited<
+        ReturnType<typeof tenantStore.acceptInvitationAuthoritatively>
+      >;
+      try {
+        accepted = await tenantStore.acceptInvitationAuthoritatively({
+          jti: invitation.jti,
+          orgId: invitation.orgId,
+          email: invitation.email,
+          fullName: invitation.fullName,
+          role: invitation.role,
+          passwordHash,
+          expiresAt: invitation.exp * 1000,
+        });
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
+        });
+      }
+      if (accepted.status === "invitation_already_used") {
+        return reply.code(409).send({
+          error: "This invitation has already been accepted or used",
+          code: "invitation_already_used",
+        });
+      }
+      if (accepted.status === "membership_exists") {
+        return reply.code(409).send({
+          error: "This user is already a member of the organization",
+          code: "membership_exists",
+          membershipId: accepted.membershipId,
+        });
+      }
+      if (accepted.status === "invitation_invalid") {
+        return reply.code(400).send({
+          error: "Invalid or expired invitation token",
+          code: "invitation_invalid",
+        });
+      }
+      if (accepted.status === "password_required") {
+        return reply.code(400).send({
+          error: "A password is required to accept an invitation for a new account",
+          code: "password_required",
+        });
+      }
+      if (accepted.status === "seat_quota_exceeded") {
+        return reply.code(402).send({
+          error: "Seat limit reached for current plan. Upgrade to add more members.",
+          code: "quota_exceeded",
+          quota: {
+            allowed: false,
+            planTier: accepted.quota.planTier,
+            resource: "seats",
+            used: accepted.quota.used,
+            limit: accepted.quota.limit,
+            remaining: Math.max(0, accepted.quota.limit - accepted.quota.used),
+          },
+        });
+      }
+      const { user, membership, organization: org } = accepted;
+      tenantStore.appendAuditLog({
+        orgId: invitation.orgId,
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: "org.invitation_accepted",
+        resourceType: "membership",
+        resourceId: membership.id,
+        metadata: { memberEmail: user.email, role: invitation.role },
+      });
+      return reply.code(201).send({
+        accepted: true,
+        membership,
+        user: { id: user.id, email: user.email, fullName: user.fullName, role: invitation.role },
+        organization: org,
+      });
+    },
+  );
+
+  // ---- QT-86: password recovery ----
+  server.post(
+    "/v1/enterprise/auth/password/forgot",
+    {
+      config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+      schema: {
+        body: Type.Object({
+          email: Type.String({ minLength: 3, maxLength: 180 }),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const body = request.body as { email: string };
+      let user = null;
+      try {
+        user = (await tenantStore.getAuthoritativeAuthUserByEmail(body.email))?.user ?? null;
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
+        });
+      }
+      // QT-86: compute the public expiry the same way for known and unknown
+      // accounts (whole-second, matching token issue time) so the response
+      // shape does not reveal whether the account exists.
+      const publicExpiresAt = new Date(
+        (Math.floor(Date.now() / 1000) + RECOVERY_TOKEN_TTL_SECONDS) * 1000,
+      ).toISOString();
+      let issued: { token: string; expiresAt: string } | null = null;
+      if (user) {
+        issued = signRecoveryToken({
+          userId: user.id,
+          email: user.email,
+          version:
+            user.credentialVersion ?? credentialVersionForPasswordHash(user.passwordHash),
+        });
+        // Delivery is decoupled from the response path so its latency does not
+        // distinguish known from unknown accounts.
+        void deliverEmailToken({
+          to: user.email,
+          token: issued.token,
+          purpose: "password-reset",
+          expiresAt: issued.expiresAt,
+        }).catch((err) => {
+          request.log.warn({ err }, "Password recovery email delivery failed");
+        });
+      }
+      // Keep the response identical for known and unknown addresses.
+      return reply.code(200).send({
+        requested: true,
+        providerConfigured: Boolean(process.env.QTRUST_EMAIL_WEBHOOK_URL?.trim()),
+        expiresAt: publicExpiresAt,
+        ...(process.env.NODE_ENV !== "production" && issued ? { token: issued.token } : {}),
+      });
+    },
+  );
+
+  server.post(
+    "/v1/enterprise/auth/password/reset",
+    {
+      config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+      schema: {
+        body: Type.Object({
+          token: Type.String({ minLength: 10, maxLength: 4096 }),
+          password: Type.String({ minLength: 8, maxLength: 128 }),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const body = request.body as { token: string; password: string };
+      const payload = verifyRecoveryToken(body.token);
+      if (!payload) {
+        return reply.code(400).send({
+          error: "Invalid, expired, or already-used password reset token",
+          code: "password_reset_invalid",
+        });
+      }
+      const passwordHash = await hashPasswordAsync(body.password);
+      let reset: Awaited<
+        ReturnType<typeof tenantStore.resetPasswordAuthoritatively>
+      >;
+      try {
+        reset = await tenantStore.resetPasswordAuthoritatively({
+          userId: payload.sub,
+          email: payload.email,
+          credentialVersion: payload.pv,
+          passwordHash,
+        });
+      } catch {
+        return reply.code(503).send({
+          error: "Enterprise account state is temporarily unavailable",
+          code: "enterprise_authority_unavailable",
+        });
+      }
+      if (!reset.ok) {
+        return reply.code(400).send({
+          error: "Invalid, expired, or already-used password reset token",
+          code: "password_reset_invalid",
+        });
+      }
+      const refreshTokensRevoked = reset.refreshTokensRevoked;
+      const membership = reset.membership;
+      if (membership) {
+        tenantStore.appendAuditLog({
+          orgId: membership.orgId,
+          actorUserId: reset.user.id,
+          actorEmail: reset.user.email,
+          action: "auth.password_reset",
+          resourceType: "user",
+          resourceId: reset.user.id,
+        });
+      }
+      return reply.code(200).send({ reset: true, refreshTokensRevoked });
     },
   );
 
@@ -432,12 +767,11 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
   server.post(
     "/v1/enterprise/org/members",
     {
-      preHandler: requirePermission("members:manage"),
+      preHandler: [requirePermission("members:manage"), requireVerifiedEnterpriseEmail],
       schema: {
         body: Type.Object({
           email: Type.String({ minLength: 5, maxLength: 180 }),
           fullName: Type.String({ minLength: 2, maxLength: 120 }),
-          password: Type.String({ minLength: 8, maxLength: 128 }),
           role: RoleEnum,
         }),
       },
@@ -455,21 +789,15 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       const body = request.body as {
         email: string;
         fullName: string;
-        password: string;
         role: EnterpriseRole;
       };
+      if (!body.email.includes("@")) {
+        return reply.code(400).send({ error: "Valid email address is required" });
+      }
       if (body.role === "owner" && claims.role !== "owner") {
         return reply.code(403).send({
           error: "Only an organization owner may invite another owner",
           code: "owner_role_restricted",
-        });
-      }
-      let user = tenantStore.getUserByEmail(body.email);
-      if (!user) {
-        user = tenantStore.createUser({
-          email: body.email,
-          fullName: body.fullName,
-          passwordHash: hashPassword(body.password),
         });
       }
       // QT-49: addMembership *overwrites* the role of an existing membership
@@ -480,27 +808,58 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
       // ("last_owner_protected"). Role changes must go through PATCH, which
       // checks the owner-cap and last-owner invariants; this route only
       // creates. Without this check the last-owner invariant is unenforceable.
-      const existingMembership = tenantStore.getMembershipForUser(user.id, claims.orgId);
-      if (existingMembership) {
-        return reply.code(409).send({
-          error: "This user is already a member of the organization",
-          code: "membership_exists",
-          membershipId: existingMembership.id,
+      const existingUser = tenantStore.getUserByEmail(body.email);
+      if (existingUser) {
+        const existingMembership = tenantStore.getMembershipForUser(
+          existingUser.id,
+          claims.orgId,
+        );
+        if (existingMembership) {
+          return reply.code(409).send({
+            error: "This user is already a member of the organization",
+            code: "membership_exists",
+            membershipId: existingMembership.id,
+          });
+        }
+      }
+      const email = body.email.trim().toLowerCase();
+      const fullName = body.fullName.trim();
+      if (fullName.length < 2) {
+        return reply.code(400).send({
+          error: "Full name must be at least 2 characters",
+          code: "invalid_full_name",
         });
       }
-      const membership = tenantStore.addMembership(claims.orgId, user.id, body.role);
+      const invitation = signInvitationToken({
+        orgId: claims.orgId,
+        email,
+        fullName,
+        role: body.role,
+      });
+      const delivery = await deliverEmailToken({
+        to: email,
+        token: invitation.token,
+        purpose: "organization-invitation",
+        expiresAt: invitation.expiresAt,
+      });
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
         actorUserId: claims.sub,
         actorEmail: claims.email,
-        action: "org.member_added",
-        resourceType: "membership",
-        resourceId: membership.id,
-        metadata: { memberEmail: user.email, role: body.role },
+        action: "org.member_invited",
+        resourceType: "organization_invitation",
+        resourceId: email,
+        metadata: { memberEmail: email, role: body.role },
       });
-      return reply.code(201).send({
-        membership,
-        user: { id: user.id, email: user.email, fullName: user.fullName, role: body.role },
+      return reply.code(202).send({
+        invited: true,
+        email,
+        fullName: body.fullName.trim(),
+        role: body.role,
+        expiresAt: invitation.expiresAt,
+        delivered: delivery.delivered,
+        providerConfigured: delivery.providerConfigured,
+        ...(process.env.NODE_ENV !== "production" ? { token: invitation.token } : {}),
       });
     },
   );
@@ -633,7 +992,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
   server.post(
     "/v1/enterprise/api-keys",
     {
-      preHandler: requirePermission("apikeys:manage"),
+      preHandler: [requirePermission("apikeys:manage"), requireVerifiedEnterpriseEmail],
       schema: {
         body: Type.Object({
           name: Type.String({ minLength: 2, maxLength: 80 }),
@@ -1272,7 +1631,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
 
   server.post(
     "/v1/enterprise/kms/rotate",
-    { preHandler: requirePermission("kms:rotate") },
+    { preHandler: [requirePermission("kms:rotate"), requireVerifiedEnterpriseEmail] },
     async (request, reply) => {
       const claims = request.enterpriseUser!;
       const newKey = kmsManager.rotateKeyForOrg(claims.orgId);

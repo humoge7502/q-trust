@@ -71,6 +71,29 @@ RLS and FORCE RLS flags.
 | `QTRUST_CODEBERT_URL` / `QTRUST_ML_API_KEY` | `api`, `ml-inference` | Internal ML endpoint + shared service key |
 | `QTRUST_CODEBERT_REVISION` | `ml-inference` | Pinned Hugging Face commit SHA (`QTRUST_ML_STRICT=1` rejects `main`) |
 | `QTRUST_BILLING_WEBHOOK_SECRET` | `api` | Stripe / billing provider webhook signing secret |
+| `QTRUST_EMAIL_WEBHOOK_URL` | `api` | HTTPS email-delivery webhook required in production before the verified-email checkout/invitation gates can be satisfied; `http://` is rejected at startup. Optional `QTRUST_EMAIL_WEBHOOK_TOKEN` for bearer auth |
+| `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
+| `QTRUST_BACKEND_URL` | `frontend` | Internal server-side URL for `/api/[...path]` proxy |
+
+### Email-delivery prerequisite for the verified-email gate (QT-86)
+
+Production `requireVerifiedEnterpriseEmail` gates paid checkout (`targetPlan`
+`pro`/`enterprise`), member invitations, tenant API-key creation, and KMS key
+rotation. Provision and validate email delivery **before** enabling these flows
+in production:
+
+1. Configure `QTRUST_EMAIL_WEBHOOK_URL` with an `https://` endpoint (and
+   optional `QTRUST_EMAIL_WEBHOOK_TOKEN`). Startup (`assertRuntimeConfig()`)
+   fails closed if a non-HTTPS URL is configured in production, and
+   `deliverEmailToken` refuses to transmit tokens to a non-HTTPS URL.
+2. Deploy, then verify a real user receives the verification link: request
+   `POST /v1/enterprise/auth/email/verification-token` and confirm the response
+   reports `delivered: true` and `providerConfigured: true` (production
+   responses never include the token itself).
+3. Only then onboard production users. Without email delivery, users cannot
+   verify their address and gated actions return `403
+   email_verification_required`; member invitation responses still report
+   `delivered: false` rather than claiming success.
 | `QTRUST_RELAYER_MIN_BALANCE_ETH`, `QTRUST_RELAYER_DAILY_SPEND_CAP_ETH`, `QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH`, `QTRUST_RELAYER_MAX_BASE_FEE_GWEI` | `api` | Required positive thresholds when `QTRUST_RELAYER_PRIVATE_KEY` is set in production; global + per-org 24 h spend caps come from receipt gas costs |
 | `QTRUST_RELAYER_MAX_QUEUE` / `QTRUST_RELAYER_QUEUE_TIMEOUT_MS` / `QTRUST_RELAYER_LOCK_TTL_MS` / `QTRUST_RELAYER_RECEIPT_TIMEOUT_MS` | `api` | Bounded EOA write queue, Redis nonce-lease TTL (defaults 32, 30 s, 60 s, 120 s), and receipt wait. The lease is renewed at TTL/3 while broadcasting and fenced immediately before each submit; lease loss fails closed. `QTRUST_REDIS_URL` is required in production for the distributed nonce lease across replicas; receipt polling/reconciliation runs outside the lease |
 | `QTRUST_SCAN_ALLOWED_ROOTS` | `api` | Explicit read-only allowed filesystem scan roots |
@@ -81,7 +104,6 @@ RLS and FORCE RLS flags.
 2. Before rotating `QTRUST_JWT_SECRET`, set both dedicated peppers to that same previous effective value (normally the current `QTRUST_JWT_SECRET`, `>= 16` chars) in one release. Do **not** generate fresh random values here: that would invalidate stored tenant-key digests and silently segment scan-target labels.
 3. Once the dedicated values are in place, `QTRUST_JWT_SECRET` can be rotated without affecting tenant keys or scan labels. To rotate the tenant pepper later, set `QTRUST_TENANT_KEY_PEPPER` to a fresh value and `QTRUST_TENANT_KEY_PEPPER_PREVIOUS` to the retired value(s); successful legacy lookups are lazily rehashed to the current pepper. Remove the previous value after the transition window.
 4. Scan-target labels are one-way and cannot be re-derived from history: changing `QTRUST_SCAN_TARGET_PEPPER` to a different value intentionally starts new labels for future scans while old rows remain. If previous pepper material is lost, existing tenant keys must be explicitly reissued; scan-target history cannot be restored. Never put these secrets in `NEXT_PUBLIC_*` variables.
-
 When chain contracts are configured, `GET /ready` also requires at least one
 replica to hold a live indexer leader lease. Followers retry automatically and
 take over after `QTRUST_INDEXER_LEASE_TTL_MS` (default 15000 ms); tune with

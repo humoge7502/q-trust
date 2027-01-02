@@ -36,6 +36,23 @@ function positiveNumberIssue(env: NodeJS.ProcessEnv, issues: string[], name: str
   return true;
 }
 
+function validateUrl(name: string, value: string, production: boolean, issues: string[]): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    issues.push(`${name} must contain valid http(s) URLs`);
+    return;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    issues.push(`${name} must contain valid http(s) URLs`);
+    return;
+  }
+  if (production && parsed.protocol !== "https:") {
+    issues.push(`${name} must use https:// in production`);
+  }
+}
+
 function validateRpcUrl(
   value: string,
   name: string,
@@ -117,6 +134,13 @@ export function runtimeConfigIssues(env: NodeJS.ProcessEnv = process.env): strin
   const pooled = env.QTRUST_RPC_URLS ?? "";
   for (const entry of pooled.split(",").map((value) => value.trim()).filter(Boolean)) {
     validateRpcUrl(entry, "QTRUST_RPC_URLS", production, issues);
+  }
+
+  // QT-86: recovery/verification tokens are bearer secrets delivered in the
+  // webhook body; never allow cleartext transport in production.
+  const emailWebhook = env.QTRUST_EMAIL_WEBHOOK_URL?.trim();
+  if (emailWebhook) {
+    validateUrl("QTRUST_EMAIL_WEBHOOK_URL", emailWebhook, production, issues);
   }
 
   return issues;

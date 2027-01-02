@@ -57,6 +57,32 @@ describe("Production Enterprise Hardening — RBAC, Simulator, CBOM, Tenant Isol
     return res.json() as { accessToken: string; user: { role: string } };
   }
 
+  async function inviteAndAccept(
+    inviterToken: string,
+    email: string,
+    fullName: string,
+    password: string,
+    role: string,
+  ) {
+    const invitation = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/org/members",
+      headers: { authorization: `Bearer ${inviterToken}` },
+      payload: { email, fullName, role },
+    });
+    expect(invitation.statusCode).toBe(202);
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/v1/enterprise/auth/invitations/accept",
+      payload: { token: invitation.json().token, password },
+    });
+    expect(accepted.statusCode).toBe(201);
+    return accepted.json() as {
+      accepted: true;
+      membership: { id: string };
+    };
+  }
+
   it("enforces 6-role RBAC (analyst, viewer), member lifecycle, and owner-escalation guards", async () => {
     const uniq = Date.now();
     const orgA = await onboardOrg(`RbacCorp-${uniq}`, `owner-${uniq}@rbac.example`);
@@ -64,46 +90,31 @@ describe("Production Enterprise Hardening — RBAC, Simulator, CBOM, Tenant Isol
     tenantStore.upsertSubscription(orgA.organization.id, { planTier: "pro", status: "active" });
 
     // Invite admin, analyst, and viewer
-    const inviteAdmin = await app.inject({
-      method: "POST",
-      url: "/v1/enterprise/org/members",
-      headers: { authorization: `Bearer ${orgA.accessToken}` },
-      payload: {
-        email: `admin-${uniq}@rbac.example`,
-        fullName: "Admin User",
-        password: "StrongPassword2026!",
-        role: "admin",
-      },
-    });
-    expect(inviteAdmin.statusCode).toBe(201);
-    const adminMembershipId = inviteAdmin.json().membership.id as string;
+    const inviteAdmin = await inviteAndAccept(
+      orgA.accessToken,
+      `admin-${uniq}@rbac.example`,
+      "Admin User",
+      "StrongPassword2026!",
+      "admin",
+    );
+    const adminMembershipId = inviteAdmin.membership.id;
 
-    const inviteAnalyst = await app.inject({
-      method: "POST",
-      url: "/v1/enterprise/org/members",
-      headers: { authorization: `Bearer ${orgA.accessToken}` },
-      payload: {
-        email: `analyst-${uniq}@rbac.example`,
-        fullName: "Analyst User",
-        password: "StrongPassword2026!",
-        role: "analyst",
-      },
-    });
-    expect(inviteAnalyst.statusCode).toBe(201);
+    await inviteAndAccept(
+      orgA.accessToken,
+      `analyst-${uniq}@rbac.example`,
+      "Analyst User",
+      "StrongPassword2026!",
+      "analyst",
+    );
 
-    const inviteViewer = await app.inject({
-      method: "POST",
-      url: "/v1/enterprise/org/members",
-      headers: { authorization: `Bearer ${orgA.accessToken}` },
-      payload: {
-        email: `viewer-${uniq}@rbac.example`,
-        fullName: "Viewer User",
-        password: "StrongPassword2026!",
-        role: "viewer",
-      },
-    });
-    expect(inviteViewer.statusCode).toBe(201);
-    const viewerMembershipId = inviteViewer.json().membership.id as string;
+    const inviteViewer = await inviteAndAccept(
+      orgA.accessToken,
+      `viewer-${uniq}@rbac.example`,
+      "Viewer User",
+      "StrongPassword2026!",
+      "viewer",
+    );
+    const viewerMembershipId = inviteViewer.membership.id;
 
     const adminAuth = await loginAs(`admin-${uniq}@rbac.example`, "StrongPassword2026!");
     const analystAuth = await loginAs(`analyst-${uniq}@rbac.example`, "StrongPassword2026!");
@@ -117,7 +128,6 @@ describe("Production Enterprise Hardening — RBAC, Simulator, CBOM, Tenant Isol
       payload: {
         email: `escalated-${uniq}@rbac.example`,
         fullName: "Escalated",
-        password: "StrongPassword2026!",
         role: "owner",
       },
     });
