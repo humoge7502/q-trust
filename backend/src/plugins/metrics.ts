@@ -23,6 +23,7 @@ let indexerDeadLetters: client.Counter<string> | null = null;
 let rpcPoolUnhealthy: client.Gauge<string> | null = null;
 let rpcPoolTotal: client.Gauge<string> | null = null;
 let eventLoopLag: client.Gauge<string> | null = null;
+let webhookDeadLetters: client.Gauge<string> | null = null;
 let initialized = false;
 
 function ensureCollectors(): void {
@@ -69,6 +70,12 @@ function ensureCollectors(): void {
     help: "Mean event-loop delay observed by monitorEventLoopDelay",
     registers: [registry],
   });
+
+  webhookDeadLetters = new client.Gauge({
+    name: "webhook_outbox_dead_letters",
+    help: "Webhook outbox rows currently in dead-letter state",
+    registers: [registry],
+  });
 }
 
 /** Report indexer cursor lag in blocks (call each indexing loop). */
@@ -88,6 +95,12 @@ export function setRpcPoolHealth(unhealthy: number, total: number): void {
   ensureCollectors();
   rpcPoolUnhealthy?.set(unhealthy);
   rpcPoolTotal?.set(total);
+}
+
+/** Report the current number of dead-lettered webhook outbox rows. */
+export function setWebhookDeadLetterCount(count: number): void {
+  ensureCollectors();
+  webhookDeadLetters?.set(count);
 }
 
 /** Wire process + HTTP metrics collection and the /metrics endpoint. */

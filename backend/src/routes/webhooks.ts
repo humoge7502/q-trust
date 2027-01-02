@@ -2,8 +2,15 @@
 import type { FastifyInstance } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
-import { bindingAddress, orgScopeViolation, requireApiKey, subjectAddress } from "../middleware/auth.js";
+import {
+  bindingAddress,
+  orgScopeViolation,
+  requireApiKey,
+  requireOperatorKey,
+  subjectAddress,
+} from "../middleware/auth.js";
 import { isPublicHttpsUrl } from "../services/webhook.js"; // REG-19
+import { listDeadLetters } from "../services/webhook.js";
 import { encryptSecret, decryptSecret } from "../services/secret-box.js";
 import { setSubscriberResolver } from "../services/webhook.js";
 import { isValidAddress } from "../config.js";
@@ -341,17 +348,20 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     if (!isPublicHttpsUrl(url)) {
       return reply.status(400).send({ error: "URL must be public HTTPS (no localhost/private)" });
     }
-    // QT-24: unsigned deliveries are not acceptable in production — a
-    // receiver cannot authenticate origin without the HMAC secret.
-    if (process.env.NODE_ENV === "production" && (!secret || secret.length < 16)) {
-      return reply.status(400).send({ error: "secret (>= 16 chars) is required in production", code: "secret_required" });
+    // QT-24 + QT-56: deliveries are HMAC-signed and unsigned delivery is
+    // refused at send time in every environment. A subscription without a
+    // usable secret could never receive anything, so reject it here in every
+    // environment with an actionable error instead of accepting a
+    // subscription that silently cannot work.
+    if (!secret || secret.trim().length < 16) {
+      return reply.status(400).send({ error: "secret (>= 16 chars) is required", code: "secret_required" });
     }
     const eventList = events && events.length ? events : ["*"];
     const stored = JSON.stringify({
       url,
       address,
       secret: encryptSecret(secret ?? "", () =>
-        app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set — webhook secrets are stored UNENCRYPTED"),
+        app.log.warn("QTRUST_WEBHOOK_ENC_KEY not set â€” webhook secrets are stored UNENCRYPTED"),
       ),
     });
     const additions = eventList.map((event) => ({
@@ -425,7 +435,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return {
       subscribed: true,
       storage: redisConfigured() ? "redis" : "memory",
-      subscriber: { address, url, events: eventList, secret: secret ? "•••" : "" },
+      subscriber: { address, url, events: eventList, secret: secret ? "â€¢â€¢â€¢" : "" },
     };
   });
 
@@ -446,7 +456,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     // A subscription is stored under one key per event (`subscribers:<event>`),
     // so an unsubscribe that omits `events` must sweep every bucket. Touching
     // only the wildcard key left the real subscription behind and returned
-    // 200 with removed=0 — a silent no-op for any caller that did not echo the
+    // 200 with removed=0 â€” a silent no-op for any caller that did not echo the
     // exact event list back.
     let removed = 0;
     try {
@@ -537,6 +547,21 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     }
   });
 
+  // QT-56: dead-letter rows are operator-visible only. The listing exposes
+  // delivery metadata for diagnosis, never the payload body or signing secret.
+  app.get(
+    "/v1/webhooks/dead-letters",
+    { preHandler: [requireApiKey, requireOperatorKey] },
+    async (request, reply) => {
+      try {
+        return { deadLetters: await listDeadLetters() };
+      } catch (err) {
+        request.log.warn({ err }, "Webhook dead-letter listing failed");
+        return reply.status(503).send({ error: "Webhook storage unavailable" });
+      }
+    },
+  );
+
   // Delivery fan-out consults the same store the routes write to, so
   // subscriptions work with or without Redis.
   setSubscriberResolver(async (eventType: string, orgDid?: string) => {
@@ -556,7 +581,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
           if (eventAddress && typeof parsed.address === "string" && parsed.address.toLowerCase() !== eventAddress) continue;
           seen.add(`${parsed.address ?? ""}|${parsed.url}`);
           let secret: string | undefined;
-          try { secret = parsed.secret ? decryptSecret(parsed.secret) : undefined; } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret — delivering unsigned`); }
+          try { secret = parsed.secret ? decryptSecret(parsed.secret) : undefined; } catch { console.warn(`Webhook subscriber ${parsed.url}: undecryptable secret â€” delivery refused`); }
           out.push({ url: parsed.url, secret });
         } catch { continue; }
       }
