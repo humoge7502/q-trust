@@ -665,6 +665,7 @@ function mergeLocalChanges(base: unknown, local: unknown, target: unknown): unkn
     return result;
   }
   return structuredClone(local);
+}
 
 function cloneValue<T>(value: T): T {
   return structuredClone(value);
