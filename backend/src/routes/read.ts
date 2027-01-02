@@ -13,7 +13,7 @@ import {
   getOrgSummary,
   verifyTransactionHash,
 } from "../services/verify.js";
-import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, PROTOCOL_CONTRACT_COUNT, publicClient, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
+import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, PROTOCOL_CONTRACT_COUNT, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
 import { requireApiKey } from "../middleware/auth.js"; // REG-18: prevent unauthenticated compute amplification
 import { enforceUsageQuota } from "../middleware/metering.js";
 import { requireScope } from "../middleware/scopes.js";
@@ -47,7 +47,10 @@ import {
   TrustAnchorRegistryAbi,
 } from "../lib/abis.js";
 import { sanitizeErrorForLog } from "../services/error-sanitizer.js";
+import { getPublicClient } from "../services/rpc-pool.js";
 import { ChainReadUnavailableError, readChainWithFreshness } from "../services/chain-read.js";
+
+const publicClient = getPublicClient();
 
 function validateDid(did: string, reply: FastifyReply): string | undefined {
   if (!isValidAddress(did)) {

@@ -38,7 +38,10 @@ vi.mock("../src/config.js", async (importOriginal) => {
 });
 
 vi.mock("../src/services/rpc-pool.js", () => ({
-  getPublicClient: () => ({ getBlockNumber: hoisted.getBlockNumber }),
+  getPublicClient: () => ({
+    getBlockNumber: hoisted.getBlockNumber,
+    readContract: hoisted.readContract,
+  }),
 }));
 
 const ORG: Address = `0x${"aa".repeat(20)}`;

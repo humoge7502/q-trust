@@ -36,6 +36,13 @@ vi.mock("../src/config.js", async (importOriginal) => {
   };
 });
 
+vi.mock("../src/services/rpc-pool.js", () => ({
+  getPublicClient: () => ({
+    readContract: rpc.readContract,
+    getBlockNumber: rpc.getBlockNumber,
+  }),
+}));
+
 vi.mock("../src/services/indexer.js", () => ({
   pool: idx.pool,
   INDEXER_STREAM_KEYS: {
