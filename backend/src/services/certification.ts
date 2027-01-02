@@ -25,7 +25,7 @@
 import { createHash } from "node:crypto";
 import { ed25519 } from "@noble/curves/ed25519";
 import type { Address } from "viem";
-import { CHAIN, CONTRACTS, isZeroAddress, publicClient } from "../config.js";
+import { CHAIN, CONTRACTS, isZeroAddress } from "../config.js";
 import { RevocationAnchorAbi } from "../lib/abis.js";
 import {
   getAssetsByOrg,
@@ -38,6 +38,9 @@ import {
 import { canonicalJson, issuerKeyPair, resolveIssuerKey } from "./vc.js";
 import type { CertificationPolicy, CertificationBundle, EvidenceKind, EvidenceLeaf, BundleAnchor, RevocationState, BundleClaims, BundleProof, EvidenceCoverage } from "./certification-bundle.js";
 import { BUNDLE_SCHEMA, evidenceLeafHash, merkleRoot, bundleDigest, bundleId, auditTimestamp, sha256Hex } from "./certification-bundle.js";
+import { getPublicClient } from "./rpc-pool.js";
+
+const publicClient = getPublicClient();
 export { BUNDLE_SCHEMA, evidenceLeafHash, merkleRoot, bundleDigest } from "./certification-bundle.js";
 export type { CertificationPolicy, CertificationBundle, EvidenceKind, EvidenceLeaf, MerkleEvidence, BundleAnchor, RevocationState, BundleClaims, BundleProof } from "./certification-bundle.js";
 

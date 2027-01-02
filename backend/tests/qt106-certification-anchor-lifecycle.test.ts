@@ -8,16 +8,16 @@ import {
 
 const blockMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../src/config.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/config.js")>();
-  const target = actual.publicClient as unknown as object;
+vi.mock("../src/services/rpc-pool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/services/rpc-pool.js")>();
+  const target = actual.getPublicClient() as unknown as object;
   const proxy = new Proxy(target, {
     get(obj, prop, receiver) {
       if (prop === "getBlock") return blockMock;
       return Reflect.get(obj, prop, receiver);
     },
   });
-  return { ...actual, publicClient: proxy };
+  return { ...actual, getPublicClient: () => proxy };
 });
 
 const ORG = "0x1111111111111111111111111111111111111111" as Address;
