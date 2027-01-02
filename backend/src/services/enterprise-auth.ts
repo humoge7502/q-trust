@@ -13,6 +13,8 @@ import {
   isSharedRedisReady,
   warnProcessLocalFallback,
 } from "./shared-redis.js";
+import { tenantStore } from "./tenant-store.js";
+import { getFamilyRevocationStore } from "./family-revocations.js";
 import {
   DEV_JWT_SECRET,
   LOCAL_DEV_ENV,
@@ -44,6 +46,10 @@ export interface AccessTokenClaims {
   cv?: string;
   /** Unique token id — enables per-token revocation (logout). */
   jti: string;
+  /** Rotation family binding — family revocation invalidates every access token. */
+  familyId?: string;
+  /** Expiry of the bound refresh family (seconds since epoch). */
+  familyExp?: number;
   iat: number;
   exp: number;
 }
@@ -56,6 +62,9 @@ const TOKEN_TTL_SECONDS = 8 * 3600; // 8 hours
 // enforced across API replicas.
 const revokedJtis = new Map<string, number>();
 const REVOKED_JTI_PREFIX = "qtrust:enterprise:revoked-jti:";
+const revokedFamilies = new Map<string, number>();
+const REVOKED_FAMILY_PREFIX = "qtrust:enterprise:revoked-family:";
+const REVOKED_FAMILY_TTL_SECONDS = TOKEN_TTL_SECONDS + 3600;
 
 function revocationTtlSeconds(expSeconds?: number): number {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -131,8 +140,115 @@ export function isAccessTokenRevoked(jti: string): boolean {
   return true;
 }
 
+/**
+ * Revoke a refresh-token family locally and in the shared revocation store.
+ * Access tokens live at most TOKEN_TTL_SECONDS, so the shared marker only needs
+ * to outlive the longest-lived token in that family.
+ */
+export async function revokeRefreshFamilyShared(familyId: string): Promise<boolean> {
+  if (!familyId) return true;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiresAt = nowSec + REVOKED_FAMILY_TTL_SECONDS;
+  revokedFamilies.set(familyId, expiresAt);
+  for (const [id, exp] of revokedFamilies) {
+    if (exp <= nowSec) revokedFamilies.delete(id);
+  }
+  const durable = getFamilyRevocationStore();
+  let durableOk = false;
+  if (durable) {
+    try {
+      await durable.record(familyId, expiresAt);
+      durableOk = true;
+    } catch {
+      durableOk = false;
+    }
+  }
+  const redis = getSharedRedis();
+  let redisOk = !isProduction();
+  if (isSharedRedisReady(redis)) {
+    try {
+      await redis.set(
+        REVOKED_FAMILY_PREFIX + familyId,
+        "1",
+        "EX",
+        REVOKED_FAMILY_TTL_SECONDS,
+      );
+      redisOk = true;
+    } catch {
+      // A Redis marker loss is not fatal when the durable record above
+      // succeeded: verification repairs the marker from that record.
+      redisOk = !isProduction();
+    }
+  } else if (configuredSharedRedisUrl() === null) {
+    if (!durable) warnProcessLocalFallback("Refresh-token family revocation");
+    redisOk = true;
+  }
+  if (durable) return durableOk;
+  if (isProduction()) return false;
+  return redisOk;
+}
+
+/**
+ * Authoritative family revocation check. Redis is a fast-path cache whenever
+ * its marker is present; an absent marker consults the durable database store.
+ * A durable-store error (including a missing migration/schema) fails closed.
+ * Without a durable store, production fails closed; non-production keeps the
+ * documented single-instance local fallback. Family expiry itself is carried
+ * in signed `familyExp` claims.
+ */
+export async function isRefreshTokenFamilyRevokedShared(familyId: string): Promise<boolean> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const local = revokedFamilies.get(familyId);
+  if (local !== undefined) {
+    if (local > nowSec) return true;
+    revokedFamilies.delete(familyId);
+  }
+  const durable = getFamilyRevocationStore();
+  const redis = getSharedRedis();
+  const redisReady = isSharedRedisReady(redis);
+  if (redisReady) {
+    try {
+      if ((await redis.exists(REVOKED_FAMILY_PREFIX + familyId)) === 1) return true;
+    } catch {
+      if (!durable && isProduction()) return true;
+    }
+  }
+  // An absent Redis marker is not authoritative: a logout whose marker write
+  // failed still recorded the family durably. Check the database and repair
+  // the shared marker optimistically when found.
+  if (durable) {
+    try {
+      if (await durable.isRevoked(familyId)) {
+        if (redisReady) {
+          try {
+            await redis.set(
+              REVOKED_FAMILY_PREFIX + familyId,
+              "1",
+              "EX",
+              REVOKED_FAMILY_TTL_SECONDS,
+            );
+          } catch {
+            // The durable record remains authoritative if marker repair fails.
+          }
+        }
+        return true;
+      }
+    } catch {
+      // Missing schema or an unreachable database makes the authoritative
+      // revocation state unverifiable: never treat that as "not revoked".
+      return true;
+    }
+    return tenantStore.isRefreshTokenFamilyRevoked(familyId);
+  }
+  if (isProduction()) return true;
+  if (redisReady) return tenantStore.isRefreshTokenFamilyRevoked(familyId);
+  warnProcessLocalFallback("Refresh-token family revocation");
+  return tenantStore.isRefreshTokenFamilyRevoked(familyId);
+}
+
 export function resetRevokedAccessTokens(): void {
   revokedJtis.clear();
+  revokedFamilies.clear();
 }
 
 function jwtSecret(): Buffer {
@@ -325,8 +441,11 @@ export function signAccessToken(params: {
   orgId: string;
   role: EnterpriseRole;
   credentialVersion?: string;
+  familyId?: string;
+  familyExpiresAt?: string;
 }): { token: string; expiresAt: string } {
   const now = Math.floor(Date.now() / 1000);
+  const familyExpiresAtMs = params.familyExpiresAt ? Date.parse(params.familyExpiresAt) : NaN;
   const claims: AccessTokenClaims = {
     iss: "qtrust-enterprise",
     sub: params.userId,
@@ -335,6 +454,10 @@ export function signAccessToken(params: {
     role: params.role,
     ...(params.credentialVersion ? { cv: params.credentialVersion } : {}),
     jti: randomUUID(),
+    familyId: params.familyId,
+    ...(Number.isFinite(familyExpiresAtMs)
+      ? { familyExp: Math.floor(familyExpiresAtMs / 1000) }
+      : {}),
     iat: now,
     exp: now + TOKEN_TTL_SECONDS,
   };
@@ -350,7 +473,10 @@ export function signAccessToken(params: {
 }
 
 /** Verify HS256 JWT signature, issuer, and expiry. */
-export function verifyAccessToken(token: string): AccessTokenClaims | null {
+function verifyAccessTokenClaims(
+  token: string,
+  ignoreFamilyRevocation: boolean,
+): AccessTokenClaims | null {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [headerB64, payloadB64, sigB64] = parts;
@@ -370,10 +496,39 @@ export function verifyAccessToken(token: string): AccessTokenClaims | null {
     if (typeof claims.exp !== "number" || claims.exp <= Math.floor(Date.now() / 1000)) return null;
     if (typeof claims.jti !== "string" || claims.jti.length === 0) return null;
     if (isAccessTokenRevoked(claims.jti)) return null;
+    if (claims.familyId !== undefined) {
+      if (typeof claims.familyId !== "string" || claims.familyId.length === 0) return null;
+      if (
+        claims.familyExp !== undefined &&
+        (typeof claims.familyExp !== "number" ||
+          claims.familyExp <= Math.floor(Date.now() / 1000))
+      ) {
+        return null;
+      }
+      if (!ignoreFamilyRevocation && tenantStore.isRefreshTokenFamilyRevoked(claims.familyId)) {
+        return null;
+      }
+    }
     return claims;
   } catch {
     return null;
   }
+}
+
+export function verifyAccessToken(token: string): AccessTokenClaims | null {
+  return verifyAccessTokenClaims(token, false);
+}
+
+/**
+ * QT-52/QT-108: verify signature/expiry/claims while leaving family-revocation
+ * classification to the caller. Used only to distinguish a removed membership
+ * (`membership_revoked`) from an ordinary revoked/logged-out family; it must
+ * never be used as an authorization success path.
+ */
+export function verifyAccessTokenIgnoringFamilyRevocation(
+  token: string,
+): AccessTokenClaims | null {
+  return verifyAccessTokenClaims(token, true);
 }
 
 // ---- CTO-J: stateless email-verification tokens ----
@@ -607,5 +762,11 @@ export async function verifyAccessTokenShared(token: string): Promise<AccessToke
   const claims = verifyAccessToken(token);
   if (!claims) return null;
   if (await isAccessTokenRevokedShared(claims.jti)) return null;
+  if (
+    claims.familyId !== undefined &&
+    (await isRefreshTokenFamilyRevokedShared(claims.familyId))
+  ) {
+    return null;
+  }
   return claims;
 }

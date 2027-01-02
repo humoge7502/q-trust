@@ -4,6 +4,7 @@ import {
   type RefreshTokenRecord,
   type TenantStore,
 } from "./tenant-store.js";
+import { revokeRefreshFamilyShared } from "./enterprise-auth.js";
 
 /**
  * CTO-J — durable refresh-token service.
@@ -125,14 +126,14 @@ export function rotateRefreshToken(
   if (existing.replacedBy) {
     // A rotated token being presented again means it leaked: burn the family.
     store.revokeRefreshTokenFamily(existing.familyId);
-    return { ok: false, reason: "reuse_detected" };
+    return { ok: false, reason: "reuse_detected", familyId: existing.familyId };
   }
   if (existing.revokedAt) {
-    return { ok: false, reason: "revoked" };
+    return { ok: false, reason: "revoked", familyId: existing.familyId };
   }
   if (new Date(existing.expiresAt).getTime() <= Date.now()) {
     store.revokeRefreshToken(existing.id);
-    return { ok: false, reason: "expired" };
+    return { ok: false, reason: "expired", familyId: existing.familyId };
   }
 
   const nextRaw = newRawToken();
@@ -207,4 +208,31 @@ export function revokeRefreshToken(rawToken: string): boolean {
   if (!rec) return false;
   tenantStore.revokeRefreshTokenFamily(rec.familyId);
   return true;
+}
+
+/** Logout helper: revoke locally and propagate the family marker to Redis. */
+export async function revokeRefreshTokenShared(
+  rawToken: string,
+): Promise<{ revoked: boolean; sharedOk: boolean }> {
+  if (typeof rawToken !== "string" || rawToken.length === 0) {
+    return { revoked: false, sharedOk: true };
+  }
+  const rec = tenantStore.getRefreshTokenByHash(hashRefreshToken(rawToken));
+  if (!rec) return { revoked: false, sharedOk: true };
+  const revoked = revokeRefreshToken(rawToken);
+  const sharedOk = await revokeRefreshFamilyShared(rec.familyId);
+  return { revoked, sharedOk };
+}
+
+/** Member-removal helper: revoke every active family and share the markers. */
+export async function revokeRefreshTokensForUserInOrgShared(
+  userId: string,
+  orgId: string,
+): Promise<{ count: number; sharedOk: boolean }> {
+  const families = tenantStore.getActiveRefreshTokenFamiliesForUserInOrg(userId, orgId);
+  const results = await Promise.all(families.map((familyId) => revokeRefreshFamilyShared(familyId)));
+  const sharedOk = results.every(Boolean);
+  if (!sharedOk) return { count: 0, sharedOk };
+  const count = tenantStore.revokeRefreshTokensForUserInOrg(userId, orgId);
+  return { count, sharedOk };
 }
