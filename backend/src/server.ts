@@ -12,6 +12,7 @@ import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
 import { configuredSharedRedisUrl } from "./services/shared-redis.js";
 import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js";
+import { verifyRpcChainIds } from "./services/rpc-pool.js";
 import { fetchWithRetry } from "./services/upstream.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -631,6 +632,19 @@ if (isStandalone) {
       if (process.env.NODE_ENV === "production" && !process.env.QTRUST_SCAN_ALLOWED_ROOTS) {
         server.log.error("Refusing to start: QTRUST_SCAN_ALLOWED_ROOTS is required in production");
         process.exit(1);
+      }
+      const chainChecks = await verifyRpcChainIds();
+      const mismatched = chainChecks.filter((check) => check.mismatched);
+      for (const check of mismatched) {
+        server.log.error(
+          { endpoint: check.endpoint, found: check.chainId, expected: check.expectedChainId },
+          "RPC endpoint chain ID mismatch — endpoint disabled",
+        );
+      }
+      if (chainChecks.length > 0 && mismatched.length === chainChecks.length) {
+        throw new Error(
+          `All configured RPC endpoints report a chain ID other than ${chainChecks[0]!.expectedChainId}`,
+        );
       }
       await startIndexer();
       if (!allContractsConfigured()) {
