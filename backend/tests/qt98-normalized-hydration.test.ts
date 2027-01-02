@@ -467,6 +467,7 @@ describe.skipIf(!PG_TEST_URL)("QT-98 two-org Postgres isolation with restricted 
         "003_enterprise_auth.sql",
         "004_enterprise_roles_expansion.sql",
         "005_tenant_state_snapshots.sql",
+        "007_audit_hash_version.sql",
       ]) {
         await admin.query(readFileSync(path.join(MIGRATION_DIR, file), "utf8"));
       }

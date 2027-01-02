@@ -75,6 +75,7 @@ describe.skipIf(!PG_TEST_URL)("QT-86 authoritative lifecycle across PostgreSQL r
       "003_enterprise_auth.sql",
       "004_enterprise_roles_expansion.sql",
       "005_tenant_state_snapshots.sql",
+      "007_audit_hash_version.sql",
     ]) {
       await admin.query(readFileSync(join(migrationsDir, file), "utf8"));
     }

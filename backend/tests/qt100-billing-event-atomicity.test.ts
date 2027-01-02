@@ -587,33 +587,66 @@ describe("QT-100 billing event inbox atomicity", () => {
 
 describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)", () => {
   let adminPool: Pool;
+  let adminDbPool: Pool;
   let pool: Pool;
   let databaseName = "";
+  // QT-98: normalized persistence refuses superuser/BYPASSRLS roles, so the
+  // TenantStore pool connects as a restricted application role while DDL and
+  // trigger setup stay on the superuser connection.
+  const appRole = `qt100_app_${process.pid}_${Date.now()}`;
+  const appPassword = ["qt100", "app", "password"].join("-");
 
   beforeAll(async () => {
     const pg = await import("pg");
     const adminUrl = new URL(PG_TEST_URL);
     adminUrl.pathname = "/postgres";
     adminPool = new pg.default.Pool({ connectionString: adminUrl.toString() });
+    adminPool.on("error", () => undefined);
+    await adminPool.query(
+      `CREATE ROLE ${appRole} LOGIN PASSWORD '${appPassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`,
+    );
   });
+
+  function appUrlFor(dbName: string): string {
+    const url = new URL(PG_TEST_URL);
+    url.pathname = `/${dbName}`;
+    url.username = appRole;
+    url.password = appPassword;
+    return url.toString();
+  }
+
+  async function grantAppRole(owner: Pool): Promise<void> {
+    await owner.query(`GRANT USAGE ON SCHEMA public TO ${appRole}`);
+    await owner.query(
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${appRole}`,
+    );
+    await owner.query(
+      `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${appRole}`,
+    );
+  }
 
   beforeEach(async () => {
     const pg = await import("pg");
     databaseName = `qt100_${process.pid}_${Date.now()}_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
     await adminPool.query(`CREATE DATABASE "${databaseName}"`);
-    const testUrl = new URL(PG_TEST_URL);
-    testUrl.pathname = `/${databaseName}`;
-    pool = new pg.default.Pool({ connectionString: testUrl.toString() });
+    const adminDbUrl = new URL(PG_TEST_URL);
+    adminDbUrl.pathname = `/${databaseName}`;
+    adminDbPool = new pg.default.Pool({ connectionString: adminDbUrl.toString() });
+    adminDbPool.on("error", () => undefined);
     const migrations = readdirSync(MIGRATION_DIR)
       .filter((name) => /^\d+.*\.sql$/.test(name))
       .sort();
     for (const migration of migrations) {
-      await pool.query(readFileSync(path.join(MIGRATION_DIR, migration), "utf8"));
+      await adminDbPool.query(readFileSync(path.join(MIGRATION_DIR, migration), "utf8"));
     }
+    await grantAppRole(adminDbPool);
+    pool = new pg.default.Pool({ connectionString: appUrlFor(databaseName) });
+    pool.on("error", () => undefined);
   });
 
   afterEach(async () => {
     await pool?.end();
+    await adminDbPool?.end();
     if (databaseName) {
       await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
       databaseName = "";
@@ -628,7 +661,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     functionName: string,
     planTierValue: string,
   ): Promise<void> {
-    await pool.query(
+    await adminDbPool.query(
       `CREATE OR REPLACE FUNCTION ${functionName}() RETURNS trigger AS $$ ` +
         "BEGIN " +
         "IF EXISTS (SELECT 1 FROM jsonb_array_elements(NEW.state->'orgs') o " +
@@ -638,18 +671,18 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
         "RETURN NEW; " +
         "END; $$ LANGUAGE plpgsql",
     );
-    await pool.query(
+    await adminDbPool.query(
       `DROP TRIGGER IF EXISTS ${functionName} ON tenant_state_snapshots`,
     );
-    await pool.query(
+    await adminDbPool.query(
       `CREATE TRIGGER ${functionName} BEFORE UPDATE ON tenant_state_snapshots ` +
         `FOR EACH ROW EXECUTE FUNCTION ${functionName}()`,
     );
   }
 
   async function dropAbortTrigger(functionName: string): Promise<void> {
-    await pool.query(`DROP TRIGGER IF EXISTS ${functionName} ON tenant_state_snapshots`);
-    await pool.query(`DROP FUNCTION IF EXISTS ${functionName}()`);
+    await adminDbPool.query(`DROP TRIGGER IF EXISTS ${functionName} ON tenant_state_snapshots`);
+    await adminDbPool.query(`DROP FUNCTION IF EXISTS ${functionName}()`);
   }
 
   it("rolls back the inbox and subscription state on a failed commit, then retries once", async () => {
@@ -661,12 +694,12 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     await store.flush();
 
     const readPlan = async () => {
-      const snapshot = await pool.query(
+      const snapshot = await adminDbPool.query(
         "SELECT state->'subscriptionsByOrg'->$1->>'planTier' AS plan " +
           "FROM tenant_state_snapshots WHERE scope = 'singleton'",
         [org.id],
       );
-      const normalized = await pool.query(
+      const normalized = await adminDbPool.query(
         "SELECT plan_id FROM subscriptions WHERE org_id = $1",
         [org.id],
       );
@@ -687,7 +720,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
       store.queueBillingWebhookEvent(inboxEvent(beforeCommitKey, org.id), transition);
       await expect(store.flush()).rejects.toThrow("qt100_abort_enterprise simulated failure");
 
-      const rolledBackEvents = await pool.query(
+      const rolledBackEvents = await adminDbPool.query(
         "SELECT 1 FROM billing_webhook_events WHERE event_key = $1",
         [beforeCommitKey],
       );
@@ -706,7 +739,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     store.queueBillingWebhookEvent(inboxEvent(beforeCommitKey, org.id), retryTransition);
     await store.flush();
 
-    const committedEvents = await pool.query(
+    const committedEvents = await adminDbPool.query(
       "SELECT event_key FROM billing_webhook_events WHERE event_key = $1",
       [beforeCommitKey],
     );
@@ -718,7 +751,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     );
 
     const duplicateKey = "id:pg_evt_duplicate";
-    await pool.query(
+    await adminDbPool.query(
       "INSERT INTO billing_webhook_events (event_key, provider, event_type, org_id) " +
         "VALUES ($1, 'internal', 'subscription.updated', $2)",
       [duplicateKey, org.id],
@@ -780,12 +813,12 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
       expect(store.getSubscription(orgB.id)?.planTier).toBe("free");
       expect(store.pendingBillingWebhookCount()).toBe(0);
       expect(store.listProjects(orgA.id).some((p) => p.id === kept.id)).toBe(true);
-      const rows = await pool.query(
+      const rows = await adminDbPool.query(
         "SELECT event_key FROM billing_webhook_events WHERE event_key = ANY($1::text[])",
         [[eventA, eventB]],
       );
       expect(rows.rowCount).toBe(0);
-      const plans = await pool.query(
+      const plans = await adminDbPool.query(
         "SELECT state->'subscriptionsByOrg'->$1->>'planTier' AS a, " +
           "state->'subscriptionsByOrg'->$2->>'planTier' AS b " +
           "FROM tenant_state_snapshots WHERE scope = 'singleton'",
@@ -808,19 +841,19 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     store.queueBillingWebhookEvent(inboxEvent(eventB, orgB.id), retryB);
     await store.flush();
 
-    const persisted = await pool.query(
+    const persisted = await adminDbPool.query(
       "SELECT state FROM tenant_state_snapshots WHERE scope = 'singleton'",
     );
     const finalState = persisted.rows[0].state as TenantStoreSnapshot;
     expect(finalState.subscriptionsByOrg[orgA.id]?.planTier).toBe("pro");
     expect(finalState.subscriptionsByOrg[orgB.id]?.planTier).toBe("enterprise");
     expect(finalState.projects.some((p) => p.id === kept.id)).toBe(true);
-    const inbox = await pool.query(
+    const inbox = await adminDbPool.query(
       "SELECT event_key FROM billing_webhook_events WHERE event_key = ANY($1::text[]) ORDER BY event_key",
       [[eventA, eventB]],
     );
     expect(inbox.rows.map((row) => row.event_key)).toEqual([eventA, eventB]);
-    const normalized = await pool.query(
+    const normalized = await adminDbPool.query(
       "SELECT org_id, plan_id FROM subscriptions WHERE org_id = ANY($1::text[])",
       [[orgA.id, orgB.id]],
     );
@@ -850,13 +883,13 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     });
     replicaA.queueBillingWebhookEvent(inboxEvent("id:pg_multi_a", orgA.id), transitionA);
     await replicaA.flush();
-    const snapshotPlanA = await pool.query(
+    const snapshotPlanA = await adminDbPool.query(
       "SELECT state->'subscriptionsByOrg'->$1->>'planTier' AS plan " +
         "FROM tenant_state_snapshots WHERE scope = 'singleton'",
       [orgA.id],
     );
     expect(snapshotPlanA.rows[0]?.plan).toBe("pro");
-    const normalizedPlanA = await pool.query(
+    const normalizedPlanA = await adminDbPool.query(
       "SELECT plan_id FROM subscriptions WHERE org_id = $1",
       [orgA.id],
     );
@@ -891,7 +924,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     replicaB.queueBillingWebhookEvent(inboxEvent("id:pg_multi_b", orgB.id), retryB);
     await replicaB.flush();
 
-    const persisted = await pool.query(
+    const persisted = await adminDbPool.query(
       "SELECT state FROM tenant_state_snapshots WHERE scope = 'singleton'",
     );
     const finalState = persisted.rows[0].state as TenantStoreSnapshot;
@@ -902,7 +935,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
         (p) => p.orgId === orgB.id && p.name === "Kept local project",
       ),
     ).toBe(true);
-    const inbox = await pool.query(
+    const inbox = await adminDbPool.query(
       "SELECT event_key FROM billing_webhook_events WHERE event_key = ANY($1::text[]) ORDER BY event_key",
       [["id:pg_multi_a", "id:pg_multi_b"]],
     );
@@ -910,7 +943,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
       "id:pg_multi_a",
       "id:pg_multi_b",
     ]);
-    const normalized = await pool.query(
+    const normalized = await adminDbPool.query(
       "SELECT org_id, plan_id FROM subscriptions WHERE org_id = ANY($1::text[])",
       [[orgA.id, orgB.id]],
     );
@@ -951,7 +984,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
       );
       expect(replicaB.getSubscription(orgB.id)?.planTier).toBe("free");
       expect(replicaB.getPendingBillingWebhookEvent(eventB)).toBeNull();
-      const failedEvent = await pool.query(
+      const failedEvent = await adminDbPool.query(
         "SELECT 1 FROM billing_webhook_events WHERE event_key = $1",
         [eventB],
       );
@@ -994,19 +1027,19 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     replicaA.queueBillingWebhookEvent(inboxEvent(eventA, orgA.id), transitionA2);
     await replicaA.flush();
 
-    const persisted = await pool.query(
+    const persisted = await adminDbPool.query(
       "SELECT state FROM tenant_state_snapshots WHERE scope = 'singleton'",
     );
     const finalState = persisted.rows[0].state as TenantStoreSnapshot;
     expect(finalState.subscriptionsByOrg[orgA.id]?.planTier).toBe("enterprise");
     expect(finalState.subscriptionsByOrg[orgB.id]?.planTier).toBe("pro");
     expect(finalState.projects.some((p) => p.id === keptProject.id)).toBe(true);
-    const inbox = await pool.query(
+    const inbox = await adminDbPool.query(
       "SELECT event_key FROM billing_webhook_events WHERE event_key = ANY($1::text[]) ORDER BY event_key",
       [[eventA, eventB]],
     );
     expect(inbox.rows.map((row) => row.event_key)).toEqual([eventA, eventB]);
-    const normalized = await pool.query(
+    const normalized = await adminDbPool.query(
       "SELECT org_id, plan_id FROM subscriptions WHERE org_id = ANY($1::text[])",
       [[orgA.id, orgB.id]],
     );
@@ -1023,6 +1056,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
     childUrl.pathname = `/${missingDatabase}`;
     const { Pool: ChildPool } = await import("pg");
     const childPool = new ChildPool({ connectionString: childUrl.toString() });
+    let childAppPool: InstanceType<typeof ChildPool> | undefined;
     try {
       const migrations = readdirSync(MIGRATION_DIR)
         .filter((name) => /^\d+.*\.sql$/.test(name) && !name.startsWith("011_"))
@@ -1030,8 +1064,11 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
       for (const migration of migrations) {
         await childPool.query(readFileSync(path.join(MIGRATION_DIR, migration), "utf8"));
       }
+      await grantAppRole(childPool);
+      childAppPool = new ChildPool({ connectionString: appUrlFor(missingDatabase) });
+      childAppPool.on("error", () => undefined);
       const store = new TenantStore({
-        pool: childPool as unknown as TenantPersistencePool,
+        pool: childAppPool as unknown as TenantPersistencePool,
       });
       await store.hydrateFromPostgres();
       const org = store.createOrganization("QT100 Missing Schema");
@@ -1057,6 +1094,7 @@ describe.skipIf(!PG_TEST_URL)("QT-100 billing event inbox atomicity (PostgreSQL)
       );
       expect(snapshot.rows[0]?.plan).toBe("free");
     } finally {
+      await childAppPool?.end();
       await childPool.end();
       await adminPool.query(`DROP DATABASE IF EXISTS "${missingDatabase}"`);
     }
