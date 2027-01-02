@@ -336,7 +336,9 @@ export async function syncNormalizedState(
       if (usageHasOperationId) {
         await client.query(
           "INSERT INTO usage_records (id, org_id, metric, quantity, period_ym, created_at, operation_id) " +
-            "VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+            "VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO UPDATE SET " +
+            "metric = EXCLUDED.metric, quantity = EXCLUDED.quantity, period_ym = EXCLUDED.period_ym, " +
+            "operation_id = COALESCE(usage_records.operation_id, EXCLUDED.operation_id)",
           [
             usageRow.id,
             usageRow.orgId,
@@ -350,8 +352,16 @@ export async function syncNormalizedState(
       } else {
         await client.query(
           "INSERT INTO usage_records (id, org_id, metric, quantity, period_ym, created_at) " +
-            "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING",
-          [usageRow.id, usageRow.orgId, usageRow.metric, usageRow.quantity, usageRow.periodKey, usageRow.recordedAt],
+            "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO UPDATE SET " +
+            "metric = EXCLUDED.metric, quantity = EXCLUDED.quantity, period_ym = EXCLUDED.period_ym",
+          [
+            usageRow.id,
+            usageRow.orgId,
+            usageRow.metric,
+            usageRow.quantity,
+            usageRow.periodKey,
+            usageRow.recordedAt,
+          ],
         );
       }
     }

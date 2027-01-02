@@ -29,7 +29,7 @@ Blockchain attestation runs in the background as a tamper-evident trust anchor; 
   - `analyst`: Projects R, Assets R/W, Audit R.
   - `auditor`: Projects R, Assets R, Audit R.
   - `viewer`: Strict read-only (`projects:read`, `assets:read`).
-- **Session Revocation:** Logout calls `POST /v1/enterprise/auth/logout`, revoking both the JWT `jti` (in Redis when configured; fails closed in production if Redis is configured but unreachable) and the rotating refresh token family.
+- **Session Revocation:** Logout calls `POST /v1/enterprise/auth/logout`, revoking both the JWT `jti` (in Redis when configured; fails closed in production if Redis is configured but unreachable) and the rotating refresh token family. QT-108 binds new access JWTs to `familyId` and `familyExp`; logout, refresh-token reuse, and member removal revoke the whole family and write shared `qtrust:enterprise:revoked-family:<familyId>` markers in Redis when `QTRUST_REDIS_URL` is configured (authoritative across replicas; a configured-but-unavailable Redis fails closed in production). Without Redis, the process-local revocation map and TenantStore snapshot are the documented single-instance fallback. Legacy access tokens minted before this rollout have no `familyId` claim and remain valid only until their normal 8-hour `exp` (or explicit `jti` revocation); they are not retroactively family-bound, and clients obtain a family-bound token on their next login or refresh.
 
 ## 4. Deterministic What-If Migration Simulator
 
