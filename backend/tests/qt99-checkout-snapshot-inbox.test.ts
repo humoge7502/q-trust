@@ -56,6 +56,7 @@ describe.skipIf(!PG_TEST_URL)(
       const adminUrl = new URL(PG_TEST_URL);
       adminUrl.pathname = "/postgres";
       adminPool = new Pool({ connectionString: adminUrl.toString() });
+      adminPool.on("error", () => undefined);
       await adminPool.query(
         `CREATE ROLE ${appRole} LOGIN PASSWORD '${appPassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`,
       );
@@ -67,6 +68,7 @@ describe.skipIf(!PG_TEST_URL)(
       const adminDbUrl = new URL(PG_TEST_URL);
       adminDbUrl.pathname = `/${databaseName}`;
       adminDbPool = new Pool({ connectionString: adminDbUrl.toString() });
+      adminDbPool.on("error", () => undefined);
       const migrations = readdirSync(MIGRATION_DIR)
         .filter((name) => /^\d+.*\.sql$/.test(name))
         .sort();
@@ -85,6 +87,7 @@ describe.skipIf(!PG_TEST_URL)(
       testUrl.username = appRole;
       testUrl.password = appPassword;
       pool = new Pool({ connectionString: testUrl.toString() });
+      pool.on("error", () => undefined);
       dbPool = pool as unknown as TenantPersistencePool;
     });
 

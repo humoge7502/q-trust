@@ -236,7 +236,12 @@ describe("F-06 normalized RLS persistence", () => {
     expect(
       client.calls.some((c) => c.sql.includes("billing_checkout_intents")),
     ).toBe(false);
-    expect(byTable("usage_records")).toHaveLength(1);
+    const usageInserts = byTable("usage_records");
+    expect(usageInserts).toHaveLength(1);
+    // QT-48: usage rows are coalesced counters, so an existing id must have
+    // its quantity updated (not silently ignored with DO NOTHING).
+    expect(usageInserts[0].sql).toContain("ON CONFLICT (id) DO UPDATE SET");
+    expect(usageInserts[0].sql).toContain("quantity = EXCLUDED.quantity");
     expect(byTable("enterprise_refresh_tokens")).toHaveLength(1);
 
     // Stale rows are removed only within the current org's RLS scope.

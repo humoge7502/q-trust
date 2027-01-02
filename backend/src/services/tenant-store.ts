@@ -412,6 +412,32 @@ export function currentPeriodKey(date = new Date()): string {
   return `${y}-${m}`;
 }
 
+/**
+ * QT-48: usage rows are coalesced into one counter per org/metric/period and
+ * old periods are pruned. Quota enforcement only needs the current period;
+ * the default 13-month window also keeps a rolling year of rollover billing
+ * context. Override with QTRUST_USAGE_RETENTION_MONTHS (1..120).
+ */
+const DEFAULT_USAGE_RETENTION_MONTHS = 13;
+const MAX_USAGE_RETENTION_MONTHS = 120;
+const USAGE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const REFRESH_TOKEN_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
+const PERIOD_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export function usageRetentionMonths(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.QTRUST_USAGE_RETENTION_MONTHS);
+  if (!Number.isFinite(raw) || raw < 1) return DEFAULT_USAGE_RETENTION_MONTHS;
+  return Math.min(MAX_USAGE_RETENTION_MONTHS, Math.floor(raw));
+}
+
+/** Oldest period key still retained for a given retention window. */
+function usageCutoffPeriodKey(now: Date, retentionMonths: number): string {
+  const cutoff = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (retentionMonths - 1), 1),
+  );
+  return currentPeriodKey(cutoff);
+}
+
 function slugify(name: string): string {
   let base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   while (base.startsWith("-")) base = base.slice(1);
@@ -512,6 +538,14 @@ function hashAuditEntry(entry: {
   // a password hash.
   // codeql[js/insufficient-password-hash]
   return createHash("sha256").update(canonical).digest("hex");
+}
+
+/** Defensive copy so callers cannot mutate the in-memory audit chain. */
+function copyAuditLogRecord(entry: EnterpriseAuditLogRecord): EnterpriseAuditLogRecord {
+  return {
+    ...entry,
+    metadata: JSON.parse(JSON.stringify(entry.metadata ?? {})) as Record<string, unknown>,
+  };
 }
 
 export interface TenantStoreSnapshot {
@@ -692,13 +726,34 @@ export class TenantStore {
   private usersByEmail = new Map<string, string>();
   private memberships = new Map<string, MembershipRecord>();
   private apiKeys = new Map<string, TenantApiKeyRecord>();
+  /**
+   * QT-48: digest → API-key record id. The digest is the same keyed HMAC
+   * stored on the record; lookup is an O(1) map probe followed by one
+   * constant-time comparison, instead of scanning every tenant key.
+   */
+  private apiKeyIdByDigest = new Map<string, string>();
   private projects = new Map<string, ProjectRecord>();
   private assets = new Map<string, CryptoAssetRecord>();
   private auditLogsByOrg = new Map<string, EnterpriseAuditLogRecord[]>();
+  /**
+   * QT-48: incremental chain verification state per org. `count` entries from
+   * genesis have been verified; the chain is append-only inside this store and
+   * reads/export return defensive copies, so verified prefixes stay valid.
+   */
+  private auditVerificationByOrg = new Map<string, { count: number; valid: boolean }>();
+  private auditEntriesVerified = 0;
   private subscriptionsByOrg = new Map<string, SubscriptionRecord>();
   private billingCheckoutIntentsByOrg = new Map<string, BillingCheckoutIntentRecord>();
   private usageRecords: UsageRecord[] = [];
+  /** QT-48: per-org/per-period metric totals, maintained on every mutation. */
+  private usageByOrgPeriod = new Map<string, Record<UsageRecord["metric"], number>>();
+  /** QT-48: coalesced usage counter per org/period/metric. */
+  private usageRecordByKey = new Map<string, UsageRecord>();
   private refreshTokens = new Map<string, RefreshTokenRecord>();
+  /** QT-48: indexed refresh-token lookups (by hash, family and user). */
+  private refreshTokenIdByHash = new Map<string, string>();
+  private refreshTokenIdsByFamily = new Map<string, Set<string>>();
+  private refreshTokenIdsByUser = new Map<string, Set<string>>();
   private processedBillingWebhookEvents = new Map<string, BillingWebhookInboxRecord>();
   private pendingBillingWebhookEvents = new Map<string, PendingBillingWebhookEntry>();
   private securityEvents: Array<{
@@ -709,6 +764,17 @@ export class TenantStore {
     message: string;
     timestamp: string;
   }> = [];
+  /** Set by every state mutator; a clean flush skips all serialization. */
+  private dirty = false;
+  private lastUsagePruneAt = 0;
+  private lastRefreshTokenPruneAt = 0;
+  /** Lightweight diagnostics used by tests and operators (not persisted). */
+  private readonly metrics = {
+    flushesRequested: 0,
+    stateSerializations: 0,
+    durableWrites: 0,
+    cleanFlushesSkipped: 0,
+  };
 
   reset(): void {
     this.orgs.clear();
@@ -716,19 +782,34 @@ export class TenantStore {
     this.usersByEmail.clear();
     this.memberships.clear();
     this.apiKeys.clear();
+    this.apiKeyIdByDigest.clear();
     this.projects.clear();
     this.assets.clear();
     this.auditLogsByOrg.clear();
+    this.auditVerificationByOrg.clear();
+    this.auditEntriesVerified = 0;
     this.subscriptionsByOrg.clear();
     this.billingCheckoutIntentsByOrg.clear();
     this.usageRecords = [];
+    this.usageByOrgPeriod.clear();
+    this.usageRecordByKey.clear();
     this.refreshTokens.clear();
+    this.refreshTokenIdByHash.clear();
+    this.refreshTokenIdsByFamily.clear();
+    this.refreshTokenIdsByUser.clear();
     this.processedBillingWebhookEvents.clear();
     this.pendingBillingWebhookEvents.clear();
     this.securityEvents = [];
+    this.lastUsagePruneAt = 0;
+    this.lastRefreshTokenPruneAt = 0;
     this.lastPersistedJson = "";
     this.persistedVersion = 0;
     this.committedSnapshot = null;
+    this.dirty = true;
+    this.metrics.flushesRequested = 0;
+    this.metrics.stateSerializations = 0;
+    this.metrics.durableWrites = 0;
+    this.metrics.cleanFlushesSkipped = 0;
   }
 
   private lastPersistedJson = "";
@@ -737,6 +818,112 @@ export class TenantStore {
   /** Snapshot row version last observed from (or written to) PostgreSQL. */
   private persistedVersion = 0;
   private readonly injectedPool: TenantPersistencePool | null | undefined;
+
+  private markDirty(): void {
+    this.dirty = true;
+  }
+
+  /** Whether this instance has unpersisted in-memory changes. */
+  hasUnsavedChanges(): boolean {
+    return this.dirty;
+  }
+
+  /**
+   * QT-48 instrumentation: counts prove unchanged requests skip whole-state
+   * serialization, while mutations perform exactly one snapshot write.
+   */
+  persistenceMetrics(): {
+    flushesRequested: number;
+    stateSerializations: number;
+    durableWrites: number;
+    cleanFlushesSkipped: number;
+    dirty: boolean;
+  } {
+    return { ...this.metrics, dirty: this.dirty };
+  }
+
+  /** QT-48 diagnostics: how many audit entries have been hash-recomputed. */
+  auditVerificationMetrics(): { entriesVerified: number } {
+    return { entriesVerified: this.auditEntriesVerified };
+  }
+
+  private static usagePeriodKey(orgId: string, periodKey: string): string {
+    return `${orgId}\u0000${periodKey}`;
+  }
+
+  private static usageRecordKey(
+    orgId: string,
+    periodKey: string,
+    metric: UsageRecord["metric"],
+  ): string {
+    return `${orgId}\u0000${periodKey}\u0000${metric}`;
+  }
+
+  private addUsageTotal(
+    record: Pick<UsageRecord, "orgId" | "periodKey" | "metric" | "quantity">,
+  ): void {
+    const key = TenantStore.usagePeriodKey(record.orgId, record.periodKey);
+    let totals = this.usageByOrgPeriod.get(key);
+    if (!totals) {
+      totals = { scans: 0, ai_queries: 0, reports: 0, kms_signs: 0 };
+      this.usageByOrgPeriod.set(key, totals);
+    }
+    totals[record.metric] += record.quantity;
+  }
+
+  /**
+   * Index one usage row during import. Legacy snapshots can hold one row per
+   * metered call; those rows are folded into a single per-period counter so
+   * state is bounded without changing the snapshot schema.
+   */
+  private addImportedUsageRecord(raw: UsageRecord): void {
+    const key = TenantStore.usageRecordKey(raw.orgId, raw.periodKey, raw.metric);
+    const existing = this.usageRecordByKey.get(key);
+    if (existing) {
+      existing.quantity += raw.quantity;
+      if (raw.recordedAt > existing.recordedAt) existing.recordedAt = raw.recordedAt;
+      this.addUsageTotal(raw);
+      return;
+    }
+    const rec: UsageRecord = { ...raw };
+    this.usageRecords.push(rec);
+    this.usageRecordByKey.set(key, rec);
+    this.addUsageTotal(rec);
+  }
+
+  private indexRefreshToken(rec: RefreshTokenRecord, overwriteHash = true): void {
+    if (overwriteHash || !this.refreshTokenIdByHash.has(rec.tokenHash)) {
+      this.refreshTokenIdByHash.set(rec.tokenHash, rec.id);
+    }
+    let family = this.refreshTokenIdsByFamily.get(rec.familyId);
+    if (!family) {
+      family = new Set<string>();
+      this.refreshTokenIdsByFamily.set(rec.familyId, family);
+    }
+    family.add(rec.id);
+    let user = this.refreshTokenIdsByUser.get(rec.userId);
+    if (!user) {
+      user = new Set<string>();
+      this.refreshTokenIdsByUser.set(rec.userId, user);
+    }
+    user.add(rec.id);
+  }
+
+  private unindexRefreshToken(rec: RefreshTokenRecord): void {
+    if (this.refreshTokenIdByHash.get(rec.tokenHash) === rec.id) {
+      this.refreshTokenIdByHash.delete(rec.tokenHash);
+    }
+    const family = this.refreshTokenIdsByFamily.get(rec.familyId);
+    if (family) {
+      family.delete(rec.id);
+      if (family.size === 0) this.refreshTokenIdsByFamily.delete(rec.familyId);
+    }
+    const user = this.refreshTokenIdsByUser.get(rec.userId);
+    if (user) {
+      user.delete(rec.id);
+      if (user.size === 0) this.refreshTokenIdsByUser.delete(rec.userId);
+    }
+  }
 
   /**
    * @param options.pool Explicit pool injection for deterministic tests. When
@@ -757,7 +944,12 @@ export class TenantStore {
       apiKeys: Array.from(this.apiKeys.values()),
       projects: Array.from(this.projects.values()),
       assets: Array.from(this.assets.values()),
-      auditLogsByOrg: Object.fromEntries(this.auditLogsByOrg),
+      auditLogsByOrg: Object.fromEntries(
+        Array.from(this.auditLogsByOrg, ([orgId, logs]) => [
+          orgId,
+          logs.map(copyAuditLogRecord),
+        ]),
+      ),
       subscriptionsByOrg: Object.fromEntries(this.subscriptionsByOrg),
       ...(this.billingCheckoutIntentsByOrg.size > 0
         ? { billingCheckoutIntentsByOrg: Object.fromEntries(this.billingCheckoutIntentsByOrg) }
@@ -778,11 +970,16 @@ export class TenantStore {
       this.usersByEmail.set(u.email.trim().toLowerCase(), u.id);
     }
     for (const m of state.memberships ?? []) this.memberships.set(m.id, m);
-    for (const k of state.apiKeys ?? []) this.apiKeys.set(k.id, k);
+    for (const k of state.apiKeys ?? []) {
+      this.apiKeys.set(k.id, k);
+      this.apiKeyIdByDigest.set(k.keyHash.toLowerCase(), k.id);
+    }
     for (const p of state.projects ?? []) this.projects.set(p.id, p);
     for (const a of state.assets ?? []) this.assets.set(a.id, a);
     for (const [orgId, logs] of Object.entries(state.auditLogsByOrg ?? {})) {
-      this.auditLogsByOrg.set(orgId, logs);
+      // Copy so a caller-owned snapshot cannot mutate the internal chain after
+      // import (the incremental verification cache assumes append-only state).
+      this.auditLogsByOrg.set(orgId, logs.map(copyAuditLogRecord));
     }
     for (const [orgId, sub] of Object.entries(state.subscriptionsByOrg ?? {})) {
       this.subscriptionsByOrg.set(orgId, sub);
@@ -790,8 +987,14 @@ export class TenantStore {
     for (const [orgId, intent] of Object.entries(state.billingCheckoutIntentsByOrg ?? {})) {
       this.billingCheckoutIntentsByOrg.set(orgId, intent);
     }
-    this.usageRecords = [...(state.usageRecords ?? [])];
-    for (const t of state.refreshTokens ?? []) this.refreshTokens.set(t.id, t);
+    // Rebuild the usage counters/index from the imported rows. Legacy snapshots
+    // with one row per call are coalesced during this pass.
+    this.usageRecords = [];
+    for (const raw of state.usageRecords ?? []) this.addImportedUsageRecord(raw);
+    for (const t of state.refreshTokens ?? []) {
+      this.refreshTokens.set(t.id, t);
+      this.indexRefreshToken(t, false);
+    }
     this.securityEvents = [...(state.securityEvents ?? [])];
   }
 
@@ -846,8 +1049,12 @@ export class TenantStore {
       }
       this.importState(normalized);
       this.persistedVersion = Number.isFinite(version) ? version : 0;
-      this.lastPersistedJson = JSON.stringify(normalized);
-      this.committedSnapshot = cloneValue(this.exportState());
+      // Retain the canonical export text (same shape/key order flush will
+      // produce) so an unchanged post-hydrate request skips a rewrite.
+      const hydrated = this.exportState();
+      this.lastPersistedJson = JSON.stringify(hydrated);
+      this.committedSnapshot = cloneValue(hydrated);
+      this.dirty = false;
       return true;
     }
 
@@ -858,8 +1065,10 @@ export class TenantStore {
     }
     this.importState(snapshotState);
     this.persistedVersion = Number.isFinite(version) ? version : 0;
-    this.lastPersistedJson = JSON.stringify(snapshotState);
-    this.committedSnapshot = cloneValue(this.exportState());
+    const hydrated = this.exportState();
+    this.lastPersistedJson = JSON.stringify(hydrated);
+    this.committedSnapshot = cloneValue(hydrated);
+    this.dirty = false;
     return true;
   }
 
@@ -881,6 +1090,7 @@ export class TenantStore {
       this.commitPendingBillingWebhookEvents();
       return;
     }
+    this.metrics.flushesRequested += 1;
     this.pruneExpiredPendingBillingWebhookEvents();
     if (this.flushInFlight) {
       try {
@@ -890,14 +1100,29 @@ export class TenantStore {
       }
       this.pruneExpiredPendingBillingWebhookEvents();
     }
+    const pendingBatch = new Map(this.pendingBillingWebhookEvents);
+    // Clean responses do no state work at all. Retention pruning is throttled
+    // on the write paths that grow this state (recordUsage / createRefreshToken),
+    // so a read never pays a whole-store scan.
+    if (!this.dirty && pendingBatch.size === 0) {
+      this.metrics.cleanFlushesSkipped += 1;
+      return;
+    }
     const state = this.exportState();
+    this.metrics.stateSerializations += 1;
     const json = JSON.stringify(state);
     // Exact serialized-state change detection: this is not a credential
     // digest, and comparing the JSON avoids hashing password-shaped records
     // that live in the tenant snapshot.
     const stateChanged = json !== this.lastPersistedJson;
-    const pendingBatch = new Map(this.pendingBillingWebhookEvents);
-    if (!stateChanged && pendingBatch.size === 0) return;
+    if (!stateChanged && pendingBatch.size === 0) {
+      this.dirty = false;
+      this.metrics.cleanFlushesSkipped += 1;
+      return;
+    }
+    // Mark clean before awaiting the DB: any mutation during the await sets
+    // dirty again and is picked up by the next flush.
+    this.dirty = false;
     this.flushInFlight = (async () => {
       let client: TenantPersistenceClient | null = null;
       let committed = false;
@@ -987,6 +1212,7 @@ export class TenantStore {
         if (stateChanged) {
           this.persistedVersion = snapshotVersion;
           this.lastPersistedJson = json;
+          this.metrics.durableWrites += 1;
         }
         this.committedSnapshot = cloneValue(state);
         for (const entry of pendingBatch.values()) {
@@ -997,6 +1223,7 @@ export class TenantStore {
           this.rememberProcessedBillingWebhookEvent(event);
         }
       } catch (err) {
+        this.dirty = true;
         if (client) {
           try {
             await client.query("ROLLBACK");
@@ -1048,6 +1275,7 @@ export class TenantStore {
       currentPeriodEnd: periodEnd,
       updatedAt: now,
     });
+    this.markDirty();
     return org;
   }
 
@@ -1059,6 +1287,7 @@ export class TenantStore {
     const org = this.orgs.get(orgId);
     if (!org) return null;
     org.planTier = planTier;
+    this.markDirty();
     return org;
   }
 
@@ -1078,6 +1307,7 @@ export class TenantStore {
     };
     this.users.set(user.id, user);
     this.usersByEmail.set(normalized, user.id);
+    this.markDirty();
     return user;
   }
 
@@ -1096,6 +1326,7 @@ export class TenantStore {
     );
     if (existing) {
       existing.role = role;
+      this.markDirty();
       return existing;
     }
     const rec: MembershipRecord = {
@@ -1106,6 +1337,7 @@ export class TenantStore {
       createdAt: new Date().toISOString(),
     };
     this.memberships.set(rec.id, rec);
+    this.markDirty();
     return rec;
   }
 
@@ -1140,6 +1372,7 @@ export class TenantStore {
     const m = this.memberships.get(membershipId);
     if (!m || m.orgId !== orgId) return null;
     m.role = role;
+    this.markDirty();
     return m;
   }
 
@@ -1147,6 +1380,7 @@ export class TenantStore {
     const m = this.memberships.get(membershipId);
     if (!m || m.orgId !== orgId) return null;
     this.memberships.delete(membershipId);
+    this.markDirty();
     return m;
   }
 
@@ -1210,15 +1444,18 @@ export class TenantStore {
       createdAt: new Date().toISOString(),
     };
     this.apiKeys.set(record.id, record);
+    this.apiKeyIdByDigest.set(record.keyHash.toLowerCase(), record.id);
+    this.markDirty();
     return { record, plaintextKey };
   }
 
   /**
    * Find the tenant API-key record whose stored digest matches the presented
-   * plaintext key. The lookup hashes with the same server-side pepper used at
-   * creation and compares every stored digest in constant time, so a probe
-   * cannot learn a matching prefix/index from timing. Returns revoked records
-   * too; callers decide how to refuse them (and must refuse them).
+   * plaintext key. QT-48: the lookup hashes with the same server-side pepper
+   * used at creation and probes the digest → record-id index in O(1), then
+   * confirms the stored digest with one constant-time comparison. Returns
+   * revoked records too; callers decide how to refuse them (and must refuse
+   * them).
    */
   lookupTenantApiKey(plaintextKey: string): TenantApiKeyRecord | null {
     if (!plaintextKey) return null;
@@ -1227,6 +1464,19 @@ export class TenantStore {
     const currentPepper = tenantKeyPepper();
     // codeql[js/insufficient-password-hash]
     const presented = createHmac("sha256", currentPepper).update(plaintextKey).digest();
+    // QT-48: digest-indexed lookup (O(1)) with one constant-time confirmation
+    // of the stored digest. A probe still learns only whether the presented
+    // 256-bit secret matches — never a matching prefix or index.
+    const id = this.apiKeyIdByDigest.get(presented.toString("hex"));
+    if (id) {
+      const record = this.apiKeys.get(id);
+      if (record) {
+        const stored = Buffer.from(record.keyHash, "hex");
+        if (stored.length === presented.length && timingSafeEqual(stored, presented)) {
+          return record;
+        }
+      }
+    }
     const legacyPresented = legacyTenantKeyPeppers().map((pepper) => {
       // API keys are 256-bit random secrets, not user passwords; the legacy
       // lookup uses the same keyed HMAC-SHA256 digest, never a password hash.
@@ -1255,6 +1505,7 @@ export class TenantStore {
       // next snapshot flush persists it. Until then the legacy lookup remains
       // valid, so a crash before persistence cannot lock the key out.
       found.keyHash = presented.toString("hex");
+      this.apiKeyIdByDigest.set(found.keyHash.toLowerCase(), found.id);
     }
     return found;
   }
@@ -1267,6 +1518,7 @@ export class TenantStore {
     const key = this.apiKeys.get(keyId);
     if (!key || key.orgId !== orgId) return false;
     key.revokedAt = new Date().toISOString();
+    this.markDirty();
     return true;
   }
 
@@ -1295,6 +1547,7 @@ export class TenantStore {
       updatedAt: now,
     };
     this.projects.set(project.id, project);
+    this.markDirty();
     return project;
   }
 
@@ -1325,6 +1578,7 @@ export class TenantStore {
       p.crqcHorizonYears = Math.max(1, Math.min(30, patch.crqcHorizonYears));
     }
     p.updatedAt = new Date().toISOString();
+    this.markDirty();
     return p;
   }
 
@@ -1337,6 +1591,7 @@ export class TenantStore {
         this.assets.delete(id);
       }
     }
+    this.markDirty();
     return true;
   }
 
@@ -1377,6 +1632,7 @@ export class TenantStore {
       updatedAt: now,
     };
     this.assets.set(asset.id, asset);
+    this.markDirty();
     return asset;
   }
 
@@ -1421,6 +1677,7 @@ export class TenantStore {
     if (patch.migrationStatus !== undefined) asset.migrationStatus = patch.migrationStatus;
     if (patch.notes !== undefined) asset.notes = patch.notes.trim();
     asset.updatedAt = new Date().toISOString();
+    this.markDirty();
     return asset;
   }
 
@@ -1428,6 +1685,7 @@ export class TenantStore {
     const asset = this.assets.get(assetId);
     if (!asset || asset.orgId !== orgId || asset.projectId !== projectId) return false;
     this.assets.delete(assetId);
+    this.markDirty();
     return true;
   }
 
@@ -1445,7 +1703,7 @@ export class TenantStore {
     const chain = this.auditLogsByOrg.get(params.orgId) ?? [];
     const prevHash = chain.length > 0 ? chain[chain.length - 1].entryHash : "GENESIS";
     const createdAt = new Date().toISOString();
-    const metadata = params.metadata ?? {};
+    const metadata = JSON.parse(JSON.stringify(params.metadata ?? {})) as Record<string, unknown>;
     const entryHash = hashAuditEntry({
       orgId: params.orgId,
       actorEmail: params.actorEmail,
@@ -1471,7 +1729,8 @@ export class TenantStore {
     };
     chain.push(record);
     this.auditLogsByOrg.set(params.orgId, chain);
-    return record;
+    this.markDirty();
+    return copyAuditLogRecord(record);
   }
 
   getAuditLogs(orgId: string, limit = 100): {
@@ -1480,33 +1739,47 @@ export class TenantStore {
     totalEntries: number;
   } {
     const chain = this.auditLogsByOrg.get(orgId) ?? [];
-    let chainVerified = true;
-    for (let i = 0; i < chain.length; i++) {
-      const e = chain[i];
-      const expectedPrev = i === 0 ? "GENESIS" : chain[i - 1].entryHash;
-      if (e.prevHash !== expectedPrev) {
-        chainVerified = false;
-        break;
+    let verification = this.auditVerificationByOrg.get(orgId);
+    if (!verification) {
+      verification = { count: 0, valid: true };
+      this.auditVerificationByOrg.set(orgId, verification);
+    }
+    // QT-48: only entries appended since the last verified read are checked;
+    // the full chain is verified once after hydration/import. A failed chain
+    // stays failed until the state is replaced (import/reset).
+    if (verification.valid) {
+      if (verification.count > chain.length) verification.count = chain.length;
+      for (let i = verification.count; i < chain.length; i++) {
+        const e = chain[i];
+        const expectedPrev = i === 0 ? "GENESIS" : chain[i - 1].entryHash;
+        if (e.prevHash !== expectedPrev) {
+          verification.valid = false;
+          break;
+        }
+        const recomputed = hashAuditEntry({
+          orgId: e.orgId,
+          actorEmail: e.actorEmail,
+          action: e.action,
+          resourceType: e.resourceType,
+          resourceId: e.resourceId,
+          metadata: e.metadata,
+          prevHash: e.prevHash,
+          createdAt: e.createdAt,
+        });
+        this.auditEntriesVerified += 1;
+        if (recomputed !== e.entryHash) {
+          verification.valid = false;
+          break;
+        }
       }
-      const recomputed = hashAuditEntry({
-        orgId: e.orgId,
-        actorEmail: e.actorEmail,
-        action: e.action,
-        resourceType: e.resourceType,
-        resourceId: e.resourceId,
-        metadata: e.metadata,
-        prevHash: e.prevHash,
-        createdAt: e.createdAt,
-      });
-      if (recomputed !== e.entryHash) {
-        chainVerified = false;
-        break;
+      if (verification.valid) {
+        verification.count = chain.length;
       }
     }
     const capped = Math.max(1, Math.min(500, limit));
     return {
-      entries: chain.slice(-capped).reverse(),
-      chainVerified,
+      entries: chain.slice(-capped).reverse().map(copyAuditLogRecord),
+      chainVerified: verification.valid,
       totalEntries: chain.length,
     };
   }
@@ -2128,6 +2401,7 @@ export class TenantStore {
       sub.lastProviderEventAt = patch.lastProviderEventAt;
     }
     sub.updatedAt = new Date().toISOString();
+    this.markDirty();
     return sub;
   }
 
@@ -2137,31 +2411,87 @@ export class TenantStore {
     quantity = 1,
     periodKey = currentPeriodKey(),
   ): UsageRecord {
+    this.maybePruneUsage();
+    const rounded = Math.max(1, Math.round(quantity));
+    const key = TenantStore.usageRecordKey(orgId, periodKey, metric);
+    const now = new Date().toISOString();
+    const existing = this.usageRecordByKey.get(key);
+    if (existing) {
+      // QT-48: coalesce metered calls into one counter per org/metric/period
+      // instead of appending an unbounded row per call.
+      existing.quantity += rounded;
+      existing.recordedAt = now;
+      this.addUsageTotal({ orgId, periodKey, metric, quantity: rounded });
+      this.markDirty();
+      return existing;
+    }
     const rec: UsageRecord = {
       id: randomUUID(),
       orgId,
       metric,
-      quantity: Math.max(1, Math.round(quantity)),
+      quantity: rounded,
       periodKey,
-      recordedAt: new Date().toISOString(),
+      recordedAt: now,
     };
     this.usageRecords.push(rec);
+    this.usageRecordByKey.set(key, rec);
+    this.addUsageTotal(rec);
+    this.markDirty();
     return rec;
   }
 
-  getMonthlyUsage(orgId: string, periodKey = currentPeriodKey()): Record<UsageRecord["metric"], number> {
-    const totals: Record<UsageRecord["metric"], number> = {
-      scans: 0,
-      ai_queries: 0,
-      reports: 0,
-      kms_signs: 0,
-    };
-    for (const r of this.usageRecords) {
-      if (r.orgId === orgId && r.periodKey === periodKey) {
-        totals[r.metric] += r.quantity;
+  /**
+   * Drop usage counters older than the retention window. Returns the number of
+   * rows removed. Malformed period keys are kept (fail-safe), and the current
+   * period is never pruned.
+   */
+  pruneUsageRecords(now: Date = new Date()): number {
+    const cutoff = usageCutoffPeriodKey(now, usageRetentionMonths());
+    const kept: UsageRecord[] = [];
+    const removed: UsageRecord[] = [];
+    for (const rec of this.usageRecords) {
+      if (PERIOD_KEY_PATTERN.test(rec.periodKey) && rec.periodKey < cutoff) {
+        removed.push(rec);
+      } else {
+        kept.push(rec);
       }
     }
-    return totals;
+    if (removed.length === 0) return 0;
+    this.usageRecords = kept;
+    for (const rec of removed) {
+      this.usageRecordByKey.delete(
+        TenantStore.usageRecordKey(rec.orgId, rec.periodKey, rec.metric),
+      );
+      const periodKey = TenantStore.usagePeriodKey(rec.orgId, rec.periodKey);
+      const totals = this.usageByOrgPeriod.get(periodKey);
+      if (totals) {
+        totals[rec.metric] -= rec.quantity;
+        if (
+          totals.scans === 0 &&
+          totals.ai_queries === 0 &&
+          totals.reports === 0 &&
+          totals.kms_signs === 0
+        ) {
+          this.usageByOrgPeriod.delete(periodKey);
+        }
+      }
+    }
+    this.markDirty();
+    return removed.length;
+  }
+
+  private maybePruneUsage(now: Date = new Date()): void {
+    if (now.getTime() - this.lastUsagePruneAt < USAGE_PRUNE_INTERVAL_MS) return;
+    this.lastUsagePruneAt = now.getTime();
+    this.pruneUsageRecords(now);
+  }
+
+  getMonthlyUsage(orgId: string, periodKey = currentPeriodKey()): Record<UsageRecord["metric"], number> {
+    const totals = this.usageByOrgPeriod.get(TenantStore.usagePeriodKey(orgId, periodKey));
+    if (!totals) {
+      return { scans: 0, ai_queries: 0, reports: 0, kms_signs: 0 };
+    }
+    return { ...totals };
   }
 
   // ---- CTO-J: Refresh tokens & email verification ----
@@ -2173,6 +2503,7 @@ export class TenantStore {
     familyId?: string;
     expiresAt: string;
   }): RefreshTokenRecord {
+    this.maybePruneRefreshTokens();
     const rec: RefreshTokenRecord = {
       id: randomUUID(),
       userId: params.userId,
@@ -2185,14 +2516,14 @@ export class TenantStore {
       createdAt: new Date().toISOString(),
     };
     this.refreshTokens.set(rec.id, rec);
+    this.indexRefreshToken(rec);
+    this.markDirty();
     return rec;
   }
 
   getRefreshTokenByHash(tokenHash: string): RefreshTokenRecord | null {
-    for (const rec of this.refreshTokens.values()) {
-      if (rec.tokenHash === tokenHash) return rec;
-    }
-    return null;
+    const id = this.refreshTokenIdByHash.get(tokenHash);
+    return id ? this.refreshTokens.get(id) ?? null : null;
   }
 
   getRefreshTokenById(id: string): RefreshTokenRecord | null {
@@ -2205,12 +2536,14 @@ export class TenantStore {
     if (!rec) return;
     rec.replacedBy = replacedById;
     rec.revokedAt = new Date().toISOString();
+    this.markDirty();
   }
 
   revokeRefreshToken(id: string): boolean {
     const rec = this.refreshTokens.get(id);
     if (!rec) return false;
     rec.revokedAt = rec.revokedAt ?? new Date().toISOString();
+    this.markDirty();
     return true;
   }
 
@@ -2218,8 +2551,54 @@ export class TenantStore {
   revokeRefreshTokenFamily(familyId: string): number {
     const now = new Date().toISOString();
     let count = 0;
+    const ids = this.refreshTokenIdsByFamily.get(familyId);
+    if (!ids) return 0;
+    for (const id of ids) {
+      const rec = this.refreshTokens.get(id);
+      if (rec && !rec.revokedAt) {
+        rec.revokedAt = now;
+        count += 1;
+      }
+    }
+    if (count > 0) this.markDirty();
+    return count;
+  }
+
+  /**
+   * True when a known refresh family has no unrevoked, unexpired token left.
+   * An unknown family is not treated as locally revoked; callers resolve that
+   * state through the authoritative shared store (or fail closed there).
+   */
+  isRefreshTokenFamilyRevoked(familyId: string, now: number = Date.now()): boolean {
+    let found = false;
     for (const rec of this.refreshTokens.values()) {
-      if (rec.familyId === familyId && !rec.revokedAt) {
+      if (rec.familyId !== familyId) continue;
+      found = true;
+      if (!rec.revokedAt) {
+        const expiresAt = Date.parse(rec.expiresAt);
+        if (Number.isFinite(expiresAt) && expiresAt > now) return false;
+      }
+    }
+    return found;
+  }
+
+  /** Active refresh-token families for a user within one organisation. */
+  getActiveRefreshTokenFamiliesForUserInOrg(userId: string, orgId: string): string[] {
+    const families = new Set<string>();
+    for (const rec of this.refreshTokens.values()) {
+      if (rec.userId === userId && rec.orgId === orgId && !rec.revokedAt) {
+        families.add(rec.familyId);
+      }
+    }
+    return [...families];
+  }
+
+  /** Revoke one user's active refresh tokens for a single organisation. */
+  revokeRefreshTokensForUserInOrg(userId: string, orgId: string): number {
+    const now = new Date().toISOString();
+    let count = 0;
+    for (const rec of this.refreshTokens.values()) {
+      if (rec.userId === userId && rec.orgId === orgId && !rec.revokedAt) {
         rec.revokedAt = now;
         count += 1;
       }
@@ -2230,13 +2609,43 @@ export class TenantStore {
   revokeAllRefreshTokensForUser(userId: string): number {
     const now = new Date().toISOString();
     let count = 0;
-    for (const rec of this.refreshTokens.values()) {
-      if (rec.userId === userId && !rec.revokedAt) {
+    const ids = this.refreshTokenIdsByUser.get(userId);
+    if (!ids) return 0;
+    for (const id of ids) {
+      const rec = this.refreshTokens.get(id);
+      if (rec && !rec.revokedAt) {
         rec.revokedAt = now;
         count += 1;
       }
     }
+    if (count > 0) this.markDirty();
     return count;
+  }
+
+  /**
+   * QT-48: expired refresh tokens can no longer be rotated or reused to prove
+   * theft, so they are pruned from memory (and the snapshot on the next flush).
+   * Records are retained until expiry so rotation-reuse detection and logout
+   * keep working throughout their usable lifetime.
+   */
+  pruneExpiredRefreshTokens(now: number = Date.now()): number {
+    let removed = 0;
+    for (const [id, rec] of this.refreshTokens) {
+      const expiresAt = Date.parse(rec.expiresAt);
+      if (Number.isFinite(expiresAt) && expiresAt <= now) {
+        this.refreshTokens.delete(id);
+        this.unindexRefreshToken(rec);
+        removed += 1;
+      }
+    }
+    if (removed > 0) this.markDirty();
+    return removed;
+  }
+
+  private maybePruneRefreshTokens(now: number = Date.now()): void {
+    if (now - this.lastRefreshTokenPruneAt < REFRESH_TOKEN_PRUNE_INTERVAL_MS) return;
+    this.lastRefreshTokenPruneAt = now;
+    this.pruneExpiredRefreshTokens(now);
   }
 
   markUserEmailVerified(userId: string): boolean {
@@ -2245,6 +2654,7 @@ export class TenantStore {
     if (user.emailVerified) return true;
     user.emailVerified = true;
     user.emailVerifiedAt = new Date().toISOString();
+    this.markDirty();
     return true;
   }
 
@@ -2264,6 +2674,7 @@ export class TenantStore {
     if (this.securityEvents.length > 2_000) {
       this.securityEvents.splice(0, this.securityEvents.length - 2_000);
     }
+    this.markDirty();
   }
 
   listSecurityEvents(orgId: string, limit = 50) {
