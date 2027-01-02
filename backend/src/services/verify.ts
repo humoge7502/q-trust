@@ -8,7 +8,7 @@
  * read model (fast, paginated); otherwise they fall back to direct RPC calls.
  */
 import { type Address, decodeEventLog, getContract } from "viem";
-import { publicClient, CONTRACTS, CHAIN, parseAssetId, isZeroAddress } from "../config.js";
+import { CONTRACTS, CHAIN, parseAssetId, isZeroAddress } from "../config.js";
 import {
   AssetRegistryAbi,
   VendorRegistryAbi,
@@ -31,7 +31,10 @@ import {
   queryMigrations,
   querySummary,
 } from "./indexer.js";
+import { getPublicClient } from "./rpc-pool.js";
 import { asChainReadUnavailable } from "./chain-read.js";
+
+const publicClient = getPublicClient();
 
 // ------------------------------------------------------------------
 // Types

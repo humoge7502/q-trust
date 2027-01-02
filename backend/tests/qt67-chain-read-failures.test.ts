@@ -16,14 +16,21 @@ vi.mock("../src/config.js", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    publicClient: {
-      readContract: rpc.readContract,
-      getBlockNumber: rpc.getBlockNumber,
-    },
     CONTRACTS: {
       ...(actual.CONTRACTS as Record<string, unknown>),
       ...rpc.addresses,
     },
+  };
+});
+
+vi.mock("../src/services/rpc-pool.js", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    getPublicClient: () => ({
+      readContract: rpc.readContract,
+      getBlockNumber: rpc.getBlockNumber,
+    }),
   };
 });
 
