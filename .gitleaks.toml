@@ -82,6 +82,11 @@ regexes = [
   # names the in-process QTRUST_API_KEYS fixture only, never a real credential.
   # Allowlist the exact value rather than the whole test file.
   '''qt104-operator-key''',
+  # QT-56 Postgres outbox fixture: a made-up webhook secret used only to sign
+  # a delivery body inside a disposable-Postgres test; it does not exist in
+  # any deployed environment. The branch-range scan still sees the commit
+  # that introduced the literal, so allowlist the exact value.
+  '''pg-secret-1234''',
   # QT-90 pepper-recovery test fixtures: this synthetic, throwaway value is used
   # only by backend/tests/qt90-separate-secrets.test.ts to exercise JWT/tenant
   # pepper rotation; it is not a credential. It remains in earlier PR commit
