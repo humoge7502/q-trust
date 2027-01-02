@@ -26,6 +26,25 @@ import {
  * (`SET LOCAL app.current_org_id`) when PostgreSQL is configured.
  */
 
+/** QT-72: supported tenant API key scopes (explicit allowlist). */
+export const TENANT_API_KEY_SCOPES = [
+  "scan:read",
+  "scan:write",
+  "projects:read",
+  "projects:write",
+  "assets:write",
+  "evidence:read",
+] as const;
+export const DEFAULT_TENANT_API_KEY_SCOPES = ["scan:write", "projects:read"] as const;
+export const DEFAULT_MAX_TENANT_API_KEYS_PER_ORG = 20;
+
+export function maxTenantApiKeysPerOrg(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.QTRUST_MAX_TENANT_API_KEYS);
+  return Number.isFinite(raw) && raw > 0
+    ? Math.min(1000, Math.floor(raw))
+    : DEFAULT_MAX_TENANT_API_KEYS_PER_ORG;
+}
+
 export type PlanTier = "free" | "pro" | "enterprise";
 export type SubscriptionStatus =
   | "active"
@@ -88,6 +107,8 @@ export interface TenantApiKeyRecord {
   scopes: string[];
   createdBy: string;
   revokedAt: string | null;
+  expiresAt?: string | null;
+  lastUsedAt?: string | null;
   createdAt: string;
 }
 
@@ -1368,6 +1389,7 @@ export class TenantStore {
     name: string;
     scopes: string[];
     createdBy: string;
+    expiresAt?: string | null;
   }): { record: TenantApiKeyRecord; plaintextKey: string } {
     const rawSecret = randomBytes(24).toString("base64url");
     const plaintextKey = `qt_ent_${rawSecret}`;
@@ -1376,16 +1398,29 @@ export class TenantStore {
     // HMAC-SHA256 digest is appropriate (a slow password hash would be an
     // unnecessary per-request DoS vector).
     // codeql[js/insufficient-password-hash]
+    // QT-63: derive the digest first so a missing or placeholder tenant pepper
+    // fails closed before any scope-validation error can mask it.
     const keyHash = createHmac("sha256", tenantKeyPepper()).update(plaintextKey).digest("hex");
+    const scopes = [...new Set(params.scopes)];
+    if (scopes.length === 0) {
+      throw new Error("At least one API key scope is required");
+    }
+    const allowedScopes = new Set<string>(TENANT_API_KEY_SCOPES);
+    const invalidScopes = scopes.filter((scope) => !allowedScopes.has(scope));
+    if (invalidScopes.length > 0) {
+      throw new Error(`Unsupported API key scope(s): ${invalidScopes.join(", ")}`);
+    }
     const record: TenantApiKeyRecord = {
       id: randomUUID(),
       orgId: params.orgId,
       name: params.name.trim(),
       keyPrefix,
       keyHash,
-      scopes: params.scopes.length > 0 ? params.scopes : ["scan:read", "projects:read"],
+      scopes,
       createdBy: params.createdBy,
       revokedAt: null,
+      expiresAt: params.expiresAt ?? null,
+      lastUsedAt: null,
       createdAt: new Date().toISOString(),
     };
     this.apiKeys.set(record.id, record);
@@ -1457,6 +1492,12 @@ export class TenantStore {
 
   listTenantApiKeys(orgId: string): TenantApiKeyRecord[] {
     return Array.from(this.apiKeys.values()).filter((k) => k.orgId === orgId);
+  }
+
+  /** Record last successful authentication for a tenant API key. */
+  markTenantApiKeyUsed(keyId: string): void {
+    const key = this.apiKeys.get(keyId);
+    if (key && !key.revokedAt) key.lastUsedAt = new Date().toISOString();
   }
 
   revokeTenantApiKey(orgId: string, keyId: string): boolean {

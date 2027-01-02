@@ -66,6 +66,27 @@ async function tableExists(client: Queryable, table: string): Promise<boolean> {
   return Boolean(res.rows[0] && res.rows[0].reg);
 }
 
+export class TenantApiKeySchemaError extends Error {
+  readonly code = "TENANT_API_KEY_SCHEMA_MISSING";
+  constructor() {
+    super(
+      "Tenant API-key lifecycle schema is missing; apply migration " +
+        "012_tenant_api_key_lifecycle.sql",
+    );
+    this.name = "TenantApiKeySchemaError";
+  }
+}
+
+async function assertTenantApiKeyLifecycleColumns(client: Queryable): Promise<void> {
+  const [hasExpires, hasLastUsed] = await Promise.all([
+    columnExists(client, "tenant_api_keys", "expires_at"),
+    columnExists(client, "tenant_api_keys", "last_used_at"),
+  ]);
+  if (!hasExpires || !hasLastUsed) {
+    throw new TenantApiKeySchemaError();
+  }
+}
+
 async function requireAuditHashVersionColumn(client: Queryable): Promise<void> {
   if (!(await columnExists(client, "enterprise_audit_logs", "hash_version"))) {
     throw new AuditHashSchemaError();
@@ -169,6 +190,7 @@ export async function syncNormalizedState(
 ): Promise<boolean> {
   if (!(await normalizedSchemaPresent(client))) return false;
   await assertRestrictedDatabaseRole(client);
+  await assertTenantApiKeyLifecycleColumns(client);
   const usersHaveVerification =
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
@@ -320,11 +342,12 @@ export async function syncNormalizedState(
     }
     for (const key of apiKeys) {
       await client.query(
-        "INSERT INTO tenant_api_keys (id, org_id, name, key_prefix, key_hash, scopes, created_by, revoked_at, created_at) " +
-          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) " +
+        "INSERT INTO tenant_api_keys (id, org_id, name, key_prefix, key_hash, scopes, created_by, expires_at, revoked_at, last_used_at, created_at) " +
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) " +
           "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, key_prefix = EXCLUDED.key_prefix, " +
           "key_hash = EXCLUDED.key_hash, scopes = EXCLUDED.scopes, created_by = EXCLUDED.created_by, " +
-          "revoked_at = EXCLUDED.revoked_at",
+          "expires_at = EXCLUDED.expires_at, revoked_at = EXCLUDED.revoked_at, " +
+          "last_used_at = EXCLUDED.last_used_at",
         [
           key.id,
           key.orgId,
@@ -333,7 +356,9 @@ export async function syncNormalizedState(
           key.keyHash,
           key.scopes,
           key.createdBy,
+          key.expiresAt ?? null,
           key.revokedAt,
+          key.lastUsedAt ?? null,
           key.createdAt,
         ],
       );
@@ -449,6 +474,7 @@ export async function hydrateNormalizedState(
     "SELECT id, slug, name, plan_tier, created_at FROM organizations ORDER BY created_at",
   );
   if (!orgsRes.rowCount) return null;
+  await assertTenantApiKeyLifecycleColumns(pool);
   await requireAuditHashVersionColumn(pool);
   const orgs = orgsRes.rows.map((r) => ({
     id: String(r.id),
@@ -560,8 +586,7 @@ export async function hydrateNormalizedState(
         });
       }
       const k = await client.query(
-        "SELECT id, org_id, name, key_prefix, key_hash, scopes, created_by, revoked_at, created_at " +
-          "FROM tenant_api_keys WHERE org_id = $1 ORDER BY created_at",
+        "SELECT id, org_id, name, key_prefix, key_hash, scopes, created_by, expires_at, revoked_at, last_used_at, created_at FROM tenant_api_keys WHERE org_id = $1 ORDER BY created_at",
         [org.id],
       );
       for (const r of k.rows) {
@@ -573,7 +598,9 @@ export async function hydrateNormalizedState(
           keyHash: String(r.key_hash),
           scopes: Array.isArray(r.scopes) ? (r.scopes as string[]) : [],
           createdBy: String(r.created_by ?? ""),
+          expiresAt: r.expires_at ? new Date(String(r.expires_at)).toISOString() : null,
           revokedAt: r.revoked_at ? new Date(String(r.revoked_at)).toISOString() : null,
+          lastUsedAt: r.last_used_at ? new Date(String(r.last_used_at)).toISOString() : null,
           createdAt: new Date(String(r.created_at)).toISOString(),
         });
       }

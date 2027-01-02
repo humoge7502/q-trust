@@ -16,6 +16,7 @@ import {
 import { CHAIN, isValidAddress, isValidBytes32, isZeroAddress, CONTRACTS, PROTOCOL_CONTRACT_COUNT, PLANNER_URL, PLANNER_API_KEY, parsePagination } from "../config.js";
 import { requireApiKey } from "../middleware/auth.js"; // REG-18: prevent unauthenticated compute amplification
 import { enforceUsageQuota } from "../middleware/metering.js";
+import { requireScope } from "../middleware/scopes.js";
 import { fetchWithRetry } from "../services/upstream.js";
 import {
   embeddedPlannerEnabled,
@@ -210,7 +211,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/advise", {
-    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: AdviseSchema },
   }, async (request) => {
@@ -314,7 +315,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/plans", {
-    preHandler: [requireApiKey, enforceUsageQuota("reports")],
+    preHandler: [requireApiKey, requireScope("projects:write"), enforceUsageQuota("reports")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: PlanRequestSchema },
   }, async (request, reply) => {
@@ -375,7 +376,7 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/plan/objective", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, requireScope("projects:write")],
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
   }, async (request, reply) => {
     const body = request.body as {
@@ -524,7 +525,10 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
   // Proxying to it returned the planner's bare 404 verbatim, so this route
   // could never return data. Retired with 410 + a migration hint instead of
   // a misleading upstream passthrough. Use POST /v1/plans for fresh plans.
-  app.get("/v1/plans/:did", { preHandler: requireApiKey }, async (request, reply) => {
+  app.get(
+    "/v1/plans/:did",
+    { preHandler: [requireApiKey, requireScope("projects:read")] },
+    async (request, reply) => {
     request.log.warn(
       { did: (request.params as { did: string }).did },
       "retired GET /v1/plans/:did called",
@@ -534,7 +538,8 @@ export async function registerReadRoutes(app: FastifyInstance): Promise<void> {
       code: "plans_lookup_retired",
       hint: "POST /v1/plans with { cbom, deadline } to compute a fresh plan",
     });
-  });
+    },
+  );
 
   app.get("/v1/revocation/:issuer", async (request, reply) => {
     const issuer = (request.params as { issuer: string }).issuer;

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import { appendScanHistory, hashScanTarget } from "../services/scan-history-store.js";
 import {
@@ -47,7 +48,7 @@ export async function registerDependencyRoutes(app: FastifyInstance): Promise<vo
   }));
 
   app.post("/v1/scan/dependencies", {
-    preHandler: [requireApiKey, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       tags: ["scanner"],
@@ -109,3 +110,4 @@ export async function registerDependencyRoutes(app: FastifyInstance): Promise<vo
     return result;
   });
 }
+

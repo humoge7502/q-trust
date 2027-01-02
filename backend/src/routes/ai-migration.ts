@@ -1,6 +1,7 @@
 import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import { requireApiKey } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import {
   analyzeDependenciesForMigration,
@@ -65,7 +66,7 @@ const CodeAssistBody = Type.Object(
  */
 export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/ai/codebert/classify", {
-    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],
@@ -78,7 +79,7 @@ export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<v
   });
 
   app.post("/v1/ai/dependencies/analyze", {
-    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],
@@ -91,7 +92,7 @@ export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<v
   });
 
   app.post("/v1/ai/recommendations", {
-    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],
@@ -115,7 +116,7 @@ export async function registerAiMigrationRoutes(app: FastifyInstance): Promise<v
   });
 
   app.post("/v1/ai/migrate/assist", {
-    preHandler: [requireApiKey, enforceUsageQuota("ai_queries")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("ai_queries")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: {
       tags: ["ai-migration"],

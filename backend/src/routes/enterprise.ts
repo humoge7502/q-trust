@@ -27,7 +27,12 @@ import {
   requireEnterpriseAuth,
   requirePermission,
 } from "../middleware/rbac.js";
-import { tenantStore } from "../services/tenant-store.js";
+import {
+  tenantStore,
+  TENANT_API_KEY_SCOPES,
+  DEFAULT_TENANT_API_KEY_SCOPES,
+  maxTenantApiKeysPerOrg,
+} from "../services/tenant-store.js";
 import { checkResourceQuota, onboardEnterpriseCustomer } from "../services/billing.js";
 import { evaluatePostQuantumReadiness } from "../services/pqc-readiness.js";
 import { identifyAlgorithm } from "../services/crypto-identifier.js";
@@ -624,6 +629,8 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         keyPrefix: k.keyPrefix,
         scopes: k.scopes,
         revokedAt: k.revokedAt,
+        expiresAt: k.expiresAt ?? null,
+        lastUsedAt: k.lastUsedAt ?? null,
         createdAt: k.createdAt,
       }));
       return reply.code(200).send({ apiKeys: keys });
@@ -638,17 +645,55 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         body: Type.Object({
           name: Type.String({ minLength: 2, maxLength: 80 }),
           scopes: Type.Optional(Type.Array(Type.String({ minLength: 2, maxLength: 50 }), { maxItems: 20 })),
+          expiresAt: Type.Optional(Type.String({ minLength: 10, maxLength: 40 })),
         }),
       },
     },
     async (request, reply) => {
       const claims = request.enterpriseUser!;
-      const body = request.body as { name: string; scopes?: string[] };
+      const body = request.body as { name: string; scopes?: string[]; expiresAt?: string };
+      const allowedScopes = new Set<string>(TENANT_API_KEY_SCOPES);
+      const requestedScopes = body.scopes ?? [...DEFAULT_TENANT_API_KEY_SCOPES];
+      if (requestedScopes.length === 0) {
+        return reply.code(400).send({
+          error: "At least one API key scope is required",
+          code: "invalid_scope",
+        });
+      }
+      const invalidScopes = requestedScopes.filter((scope) => !allowedScopes.has(scope));
+      if (invalidScopes.length > 0) {
+        return reply.code(400).send({
+          error: `Unsupported API key scope(s): ${invalidScopes.join(", ")}`,
+          code: "invalid_scope",
+        });
+      }
+      let expiresAt: string | null = null;
+      if (body.expiresAt !== undefined) {
+        const parsed = Date.parse(body.expiresAt);
+        if (!Number.isFinite(parsed) || parsed <= Date.now()) {
+          return reply.code(400).send({
+            error: "expiresAt must be a valid future ISO date",
+            code: "invalid_expires_at",
+          });
+        }
+        expiresAt = new Date(parsed).toISOString();
+      }
+      const activeKeys = tenantStore
+        .listTenantApiKeys(claims.orgId)
+        .filter((key) => !key.revokedAt).length;
+      const maxKeys = maxTenantApiKeysPerOrg();
+      if (activeKeys >= maxKeys) {
+        return reply.code(409).send({
+          error: `Tenant API key limit (${maxKeys}) reached for this organization`,
+          code: "api_key_limit_reached",
+        });
+      }
       const { record, plaintextKey } = tenantStore.createTenantApiKey({
         orgId: claims.orgId,
         name: body.name,
-        scopes: body.scopes ?? ["scan:write", "projects:read"],
+        scopes: requestedScopes,
         createdBy: claims.sub,
+        expiresAt,
       });
       tenantStore.appendAuditLog({
         orgId: claims.orgId,
@@ -657,7 +702,7 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
         action: "apikey.created",
         resourceType: "tenant_api_key",
         resourceId: record.id,
-        metadata: { name: record.name, scopes: record.scopes },
+        metadata: { name: record.name, scopes: record.scopes, expiresAt: record.expiresAt ?? null },
       });
       return reply.code(201).send({
         apiKey: {
@@ -665,6 +710,8 @@ export async function registerEnterpriseRoutes(server: FastifyInstance): Promise
           name: record.name,
           keyPrefix: record.keyPrefix,
           scopes: record.scopes,
+          expiresAt: record.expiresAt ?? null,
+          lastUsedAt: record.lastUsedAt ?? null,
           createdAt: record.createdAt,
         },
         plaintextKey,

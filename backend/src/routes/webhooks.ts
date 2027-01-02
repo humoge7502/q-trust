@@ -9,6 +9,7 @@ import {
   requireOperatorKey,
   subjectAddress,
 } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import { isPublicHttpsUrl } from "../services/webhook.js"; // REG-19
 import { listDeadLetters } from "../services/webhook.js";
 import { encryptSecret, decryptSecret } from "../services/secret-box.js";
@@ -328,7 +329,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
   }
 
   app.post("/v1/webhooks/subscribe", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, requireScope("projects:write")],
     config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
     schema: { body: WebhookSubscribeSchema },
   }, async (request, reply) => {
@@ -440,7 +441,7 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
   });
 
   app.post("/v1/webhooks/unsubscribe", {
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, requireScope("projects:write")],
     config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
     schema: { body: WebhookUnsubscribeSchema },
   }, async (request, reply) => {
@@ -510,7 +511,10 @@ export async function registerWebhookRoutes(app: FastifyInstance, redis: Redis |
     return { unsubscribed: removed > 0, removed };
   });
 
-  app.get("/v1/webhooks/subscribers", { preHandler: requireApiKey }, async (request, reply) => {
+  app.get(
+    "/v1/webhooks/subscribers",
+    { preHandler: [requireApiKey, requireScope("projects:read")] },
+    async (request, reply) => {
     // A tenant key sees its own organisation's subscriptions only. Operator
     // keys (no binding) see every subscription, as before.
     const scope = request.operatorAuth?.org;

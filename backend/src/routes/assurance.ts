@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import { requireApiKey } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import { enforceUsageQuota } from "../middleware/metering.js";
 import {
   AssuranceInputError,
@@ -36,7 +37,7 @@ const AssuranceReportBody = Type.Object(
  */
 export async function registerAssuranceRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/assurance/report", {
-    preHandler: [requireApiKey, enforceUsageQuota("reports")],
+    preHandler: [requireApiKey, requireScope("scan:write"), enforceUsageQuota("reports")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: AssuranceReportBody },
   }, async (request, reply) => {
@@ -96,3 +97,4 @@ export async function registerAssuranceRoutes(app: FastifyInstance): Promise<voi
     }
   });
 }
+

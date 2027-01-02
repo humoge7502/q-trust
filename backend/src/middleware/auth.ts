@@ -290,6 +290,7 @@ const TENANT_KEY_PREFIX = 'qt_ent_';
 type TenantKeyResolution =
   | { kind: 'ok'; auth: OperatorAuth }
   | { kind: 'revoked' }
+  | { kind: 'expired' }
   | { kind: 'unknown-tenant-key' }
   | { kind: 'none' };
 
@@ -310,6 +311,10 @@ function resolveTenantKey(plaintextKey: string): TenantKeyResolution {
       : { kind: 'none' };
   }
   if (record.revokedAt) return { kind: 'revoked' };
+  if (record.expiresAt && Date.parse(record.expiresAt) <= Date.now()) {
+    return { kind: 'expired' };
+  }
+  tenantStore.markTenantApiKeyUsed(record.id);
   return {
     kind: 'ok',
     auth: {
@@ -407,6 +412,9 @@ export async function requireApiKey(
       if (tenant.kind === 'revoked') {
         return reply.code(401).send({ error: 'API key has been revoked' });
       }
+      if (tenant.kind === 'expired') {
+        return reply.code(401).send({ error: 'API key has expired', code: 'api_key_expired' });
+      }
       if (tenant.kind === 'unknown-tenant-key') {
         return reply.code(401).send({ error: 'Invalid or missing API key' });
       }
@@ -441,6 +449,9 @@ export async function requireApiKey(
     }
     if (tenant.kind === 'revoked') {
       return reply.code(401).send({ error: 'API key has been revoked' });
+    }
+    if (tenant.kind === 'expired') {
+      return reply.code(401).send({ error: 'API key has expired', code: 'api_key_expired' });
     }
     if (tenant.kind === 'unknown-tenant-key') {
       return reply.code(401).send({ error: 'Invalid or missing API key' });

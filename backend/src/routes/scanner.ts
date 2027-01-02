@@ -7,6 +7,7 @@ import { Type } from "@sinclair/typebox";
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { PACKAGE_VERSION } from "../config.js";
 import { isUnboundOperatorKey, requireApiKey, requireOperatorKey } from "../middleware/auth.js";
+import { requireScope } from "../middleware/scopes.js";
 import {
   anchorConfigured,
   readLatestAnchor,
@@ -269,7 +270,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/source", {
-    preHandler: [requireApiKey, requireOperatorKey, guardScanOperation, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, guardScanOperation, requireScope("scan:write"), enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -308,7 +309,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/manifests", {
-    preHandler: [requireApiKey, requireOperatorKey, guardScanOperation, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, guardScanOperation, requireScope("scan:write"), enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -347,7 +348,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/full", {
-    preHandler: [requireApiKey, requireOperatorKey, guardScanOperation, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, requireOperatorKey, guardScanOperation, requireScope("scan:write"), enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: { body: ScanFullRequestSchema, response: scanResponseSchemas },
   }, async (request, reply) => {
@@ -396,7 +397,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/repo", {
-    preHandler: [requireApiKey, guardScanOperation, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, guardScanOperation, requireScope("scan:write"), enforceUsageQuota("scans")],
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     schema: {
       body: ScanRepoRequestSchema,
@@ -449,7 +450,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/scan/snippet", {
-    preHandler: [requireApiKey, guardScanOperation, enforceUsageQuota("scans")],
+    preHandler: [requireApiKey, guardScanOperation, requireScope("scan:write"), enforceUsageQuota("scans")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       body: ScanSnippetRequestSchema,
@@ -531,7 +532,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/compliance/evaluate", {
-    preHandler: [requireApiKey, enforceUsageQuota("reports")],
+    preHandler: [requireApiKey, requireScope("evidence:read"), enforceUsageQuota("reports")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: {
       body: ComplianceEvaluateSchema,
@@ -561,7 +562,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.post("/v1/compliance/full-report", {
-    preHandler: [requireApiKey, enforceUsageQuota("reports")],
+    preHandler: [requireApiKey, requireScope("evidence:read"), enforceUsageQuota("reports")],
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
     schema: { body: RiskScoreSchema },
   }, async (request) => {
@@ -587,7 +588,7 @@ export async function registerScannerRoutes(app: FastifyInstance): Promise<void>
   app.post("/v1/evidence/create", {
     // Appends to the shared SHA-256 chain, so it must not be anonymous or
     // unbounded. Storage is Postgres when configured, JSONL for local dev.
-    preHandler: requireApiKey,
+    preHandler: [requireApiKey, requireScope("scan:write")],
     config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       body: EvidenceCreateSchema,
