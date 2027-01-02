@@ -14,27 +14,44 @@ function eth(n: number): bigint {
 
 describe("OPS-1: relayer financial guardrails", () => {
   describe("config parsing", () => {
-    it("parses all three thresholds from env", () => {
+    it("parses all thresholds from env", () => {
       const cfg = relayerFinancialConfigFromEnv({
         QTRUST_RELAYER_MIN_BALANCE_ETH: "0.05",
         QTRUST_RELAYER_DAILY_SPEND_CAP_ETH: "0.5",
+        QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH: "0.1",
         QTRUST_RELAYER_MAX_BASE_FEE_GWEI: "100",
       } as NodeJS.ProcessEnv);
-      expect(cfg).toEqual({ minBalanceEth: 0.05, dailySpendCapEth: 0.5, maxBaseFeeGwei: 100 });
+      expect(cfg).toEqual({
+        minBalanceEth: 0.05,
+        dailySpendCapEth: 0.5,
+        perOrgDailySpendCapEth: 0.1,
+        maxBaseFeeGwei: 100,
+      });
     });
 
     it("disables guards when env vars are unset", () => {
       const cfg = relayerFinancialConfigFromEnv({} as NodeJS.ProcessEnv);
-      expect(cfg).toEqual({ minBalanceEth: null, dailySpendCapEth: null, maxBaseFeeGwei: null });
+      expect(cfg).toEqual({
+        minBalanceEth: null,
+        dailySpendCapEth: null,
+        perOrgDailySpendCapEth: null,
+        maxBaseFeeGwei: null,
+      });
     });
 
     it("ignores invalid (non-positive / non-numeric) values", () => {
       const cfg = relayerFinancialConfigFromEnv({
         QTRUST_RELAYER_MIN_BALANCE_ETH: "-1",
         QTRUST_RELAYER_DAILY_SPEND_CAP_ETH: "abc",
+        QTRUST_RELAYER_DAILY_SPEND_CAP_PER_ORG_ETH: "0",
         QTRUST_RELAYER_MAX_BASE_FEE_GWEI: "0",
       } as NodeJS.ProcessEnv);
-      expect(cfg).toEqual({ minBalanceEth: null, dailySpendCapEth: null, maxBaseFeeGwei: null });
+      expect(cfg).toEqual({
+        minBalanceEth: null,
+        dailySpendCapEth: null,
+        perOrgDailySpendCapEth: null,
+        maxBaseFeeGwei: null,
+      });
     });
   });
 
@@ -131,6 +148,66 @@ describe("OPS-1: relayer financial guardrails", () => {
         }),
       ).resolves.toBeUndefined();
       expect(guard.spendLast24h()).toBe(0);
+    });
+  });
+
+  describe("per-org daily spend cap", () => {
+    it("blocks only the tenant that exhausted its own bucket", async () => {
+      const guard = new RelayerGuard({
+        minBalanceEth: null,
+        dailySpendCapEth: 1,
+        perOrgDailySpendCapEth: 0.1,
+        maxBaseFeeGwei: null,
+      });
+      guard.recordSpend(eth(0.11), 2, Date.now(), "org:a");
+      await expect(
+        guard.assertCanBroadcast({
+          relayerAddress: ADDR,
+          getBalance: async () => eth(1),
+          getBaseFeeGwei: async () => null,
+          scope: "org:a",
+        }),
+      ).rejects.toThrow(/per-org cap/);
+      await expect(
+        guard.assertCanBroadcast({
+          relayerAddress: ADDR,
+          getBalance: async () => eth(1),
+          getBaseFeeGwei: async () => null,
+          scope: "org:b",
+        }),
+      ).resolves.toBeUndefined();
+      expect(guard.spendLast24h(Date.now(), "org:a")).toBeCloseTo(0.11, 6);
+      expect(guard.spendLast24h(Date.now(), "org:b")).toBe(0);
+    });
+
+    it("counts in-flight reservations against the owning org only", async () => {
+      const guard = new RelayerGuard({
+        minBalanceEth: null,
+        dailySpendCapEth: 1,
+        perOrgDailySpendCapEth: 0.1,
+        maxBaseFeeGwei: null,
+      });
+      guard.reserveSpend(eth(0.1), "org:a");
+      expect(guard.reservedSpendWei("org:a")).toBe(eth(0.1));
+      expect(guard.reservedSpendWei("org:b")).toBe(0n);
+      await expect(
+        guard.assertCanBroadcast({
+          relayerAddress: ADDR,
+          getBalance: async () => eth(1),
+          getBaseFeeGwei: async () => null,
+          scope: "org:a",
+        }),
+      ).rejects.toThrow(/per-org cap/);
+      await expect(
+        guard.assertCanBroadcast({
+          relayerAddress: ADDR,
+          getBalance: async () => eth(1),
+          getBaseFeeGwei: async () => null,
+          scope: "org:b",
+        }),
+      ).resolves.toBeUndefined();
+      guard.releaseReservation(eth(0.1), "org:a");
+      expect(guard.reservedSpendWei("org:a")).toBe(0n);
     });
   });
 

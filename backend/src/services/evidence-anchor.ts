@@ -120,7 +120,11 @@ export async function anchorEvidenceHead(
       0n, // findingsCount: unvalidated on-chain, meaningless for an anchor
       ZERO_BYTES32, // riskSummaryHash: unvalidated on-chain
     ],
-    { beforeBroadcast: options.beforeBroadcast },
+    {
+      budgetScope: "system:evidence-anchor",
+      operation: "registerEvidence",
+      beforeBroadcast: options.beforeBroadcast,
+    },
   );
 
   return { evidenceId, chainIndex: head.chainIndex, integrityHash: head.integrityHash, submitted: true };
