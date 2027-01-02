@@ -283,7 +283,9 @@ function withDerivedCredentialVersions(state: TenantStoreSnapshot): TenantStoreS
       credentialVersion: credentialVersionForPasswordHash(user.passwordHash),
     })),
   };
+}
 
+/**
  * QT-100: a billing webhook event id was already committed by another writer.
  * Raised inside the persistence transaction so the in-memory subscription
  * transition is rolled back instead of being applied twice.
