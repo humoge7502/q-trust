@@ -25,9 +25,13 @@ export function isProduction(): boolean {
 }
 
 export function configuredSharedRedisUrl(): string | null {
-  const raw = process.env.QTRUST_REDIS_URL ?? process.env.REDIS_URL;
-  const url = raw?.trim();
-  return url && url.length > 0 ? url : null;
+  // QT-69 review: treat a blank primary (`QTRUST_REDIS_URL=""`) as unset so
+  // the valid `REDIS_URL` fallback is used — the same rule runtime-config
+  // applies at startup (`!QTRUST_REDIS_URL?.trim() && !REDIS_URL?.trim()`).
+  const primary = process.env.QTRUST_REDIS_URL?.trim();
+  if (primary) return primary;
+  const fallback = process.env.REDIS_URL?.trim();
+  return fallback && fallback.length > 0 ? fallback : null;
 }
 
 export function getSharedRedis(): Redis | null {
