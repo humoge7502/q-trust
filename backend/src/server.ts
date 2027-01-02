@@ -285,10 +285,10 @@ export async function buildServer(): Promise<FastifyInstance> {
   // False positive: global rate limiting is registered below; onClose is a
   // lifecycle hook, not a route handler.
   let stopEvidenceAnchorScheduler: (() => Promise<void>) | null = null;
+  // codeql[js/missing-rate-limiting]
   server.addHook("onClose", async () => {
     await stopEvidenceAnchorScheduler?.();
     try {
-      // codeql[js/missing-rate-limiting]
       await tenantStore.flush();
     } catch {
       // best-effort on shutdown
