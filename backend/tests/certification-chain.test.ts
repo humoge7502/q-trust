@@ -25,7 +25,12 @@ vi.mock("../src/config.js", async (importOriginal) => {
     "revocationAnchor",
     { get: () => chain.revocationAnchor as Address, enumerable: true },
   );
-  return { ...actual, publicClient: rpc, CONTRACTS: contracts };
+  return { ...actual, CONTRACTS: contracts };
+});
+
+vi.mock("../src/services/rpc-pool.js", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, getPublicClient: () => rpc };
 });
 
 const { CertificationRefusedError, defaultDeps, issueCertification, verifyCertificationBundle } =
