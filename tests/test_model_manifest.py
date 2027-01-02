@@ -1,13 +1,14 @@
 """Regression tests for model manifest coverage in the security CI gate."""
 
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import shutil
 import tempfile
 import unittest
 
-from scripts.check_model_manifest import check_manifest
+from scripts.check_model_manifest import check_manifest, parse_entry_path
 
 
 class ModelManifestTests(unittest.TestCase):
@@ -71,6 +72,41 @@ class ModelManifestTests(unittest.TestCase):
         self.track("models.sha256", self.entry("model.pt").encode())
         (self.root / "model.pt").unlink()
         self.assertTrue(any("regular file" in e for e in check_manifest(self.root)))
+
+    def test_manifest_records_split_only_at_lf(self):
+        name = "model\u2028part.pt"
+        self.track(name, b"model")
+        self.track("models.sha256", self.entry(name).encode("utf-8"))
+        self.assertEqual(check_manifest(self.root), [])
+
+    def test_gnu_escape_record_decodes_filename(self):
+        digest = "0" * 64
+        line = f"\\{digest}  model\\\\part\\nname\\r.pt"
+        self.assertEqual(parse_entry_path(line), "model\\part\nname\r.pt")
+        self.assertIsNone(parse_entry_path(f"\\{digest}  model\\tpart.pt"))
+        self.assertIsNone(parse_entry_path(f"{digest}  model\\part.pt"))
+
+    @unittest.skipIf(os.name == "nt", "backslash is a path separator on Windows")
+    def test_update_round_trip_with_gnu_escape_record(self):
+        source = Path(__file__).resolve().parent.parent / "scripts"
+        (self.root / "scripts").mkdir()
+        for name in ("check_model_manifest.py", "verify_models.sh"):
+            shutil.copy(source / name, self.root / "scripts" / name)
+        name = "model\\part.pt"
+        self.track(name, b"model")
+        self.track("models.sha256", b"")
+        command = ["bash", "scripts/verify_models.sh"]
+        subprocess.run(command + ["--update"], cwd=self.root, check=True, capture_output=True)
+        manifest = (self.root / "models.sha256").read_bytes()
+        self.assertTrue(manifest.startswith(b"\\"))
+        self.assertIn(b"  model\\\\part.pt\n", manifest)
+        self.assertEqual(check_manifest(self.root), [])
+        version = subprocess.run(
+            ["sha256sum", "--version"], capture_output=True, text=True
+        ).stdout
+        if "GNU coreutils" in version:
+            # Some non-GNU sha256sum builds cannot parse their own escaped records.
+            subprocess.run(command, cwd=self.root, check=True, capture_output=True)
 
 
 if __name__ == "__main__":
