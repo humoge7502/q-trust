@@ -182,7 +182,11 @@ class FakeWebhookRedis {
   }
 
   recordCount(): number {
-    return Array.from(this.sets.values()).reduce((total, set) => total + set.size, 0);
+    let total = 0;
+    for (const [key, set] of this.sets) {
+      if (key.startsWith("subscribers:")) total += set.size;
+    }
+    return total;
   }
 }
 

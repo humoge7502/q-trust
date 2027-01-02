@@ -87,3 +87,57 @@ scans (`pqc-scan.yml`). Contracts route all admin mutations through the
 7-day timelock governor (ADR-0003) with role separation; EIP-712 relayed
 writes use per-signer nonces; evidence chains are SHA-256 hash-chained; VC
 verification fails closed.
+
+## Webhook signing-secret storage and migration (QT-83)
+
+Webhook signing secrets at rest use AES-256-GCM with `QTRUST_WEBHOOK_ENC_KEY`.
+New ciphertexts use the `enc.v3` format and bind their AAD to the tenant plus
+the immutable record identity, not merely the destination URL:
+
+- **Subscriptions:** canonical JSON `[domain, lower(org address), immutable
+  subscription id, URL]`. The subscription id is created once and preserved by
+  resubscribe (secret rotation) and partial unsubscribe. Resubscribing the same
+  `(org, URL)` replaces the secret/events in place under that same id.
+- **Outbox deliveries:** canonical JSON `[domain, lower(event orgDid), outbox
+  delivery id, URL]`. The outbox id is the stable delivery id; the tenant comes
+  from the signed event body. Two tenants using the same endpoint therefore
+  have different ciphertext contexts.
+
+The no-schema-change deployment stores the subscription id in the existing
+Redis JSON record; outbox identity uses the existing `id`, `url`, and `body`
+columns.
+
+### Legacy v1/v2 ciphertext
+
+`enc.v1` (no AAD) and the pre-identity `enc.v2` formats (subscription
+`lower(address)|URL`, outbox `webhook-outbox:URL`) are **not** accepted by the
+new identity-bound decrypt path. They remain readable only through the explicit
+legacy helpers so existing secrets are not silently broken or downgraded:
+
+- Legacy subscription records without an id can still be delivered before
+  migration. The next successful subscribe/unsubscribe for that organisation
+  atomically migrates every record in its index to an immutable id and `enc.v3`
+  ciphertext. If a legacy ciphertext cannot be decrypted, the record and
+  ciphertext are left unchanged rather than being replaced or given a
+  misleading id.
+- Non-production subscriptions created while `QTRUST_WEBHOOK_ENC_KEY` was
+  unset store the plaintext secret (with an id). After configuring the key,
+  the next subscribe/unsubscribe mutation for that organisation encrypts those
+  id-bearing plaintext records in place under their existing ids; resubscribing
+  the same `(org, URL)` also repairs the record immediately. Run a
+  subscription mutation (or resubscribe) right after enabling the key:
+  identity-bound decryption rejects plaintext as soon as a key is configured.
+- Legacy outbox rows are **not** decrypted during normal processing by
+  default. For a controlled migration window, set
+  `QTRUST_WEBHOOK_LEGACY_OUTBOX_DECRYPT=1` while the worker drains queued
+  v1/v2 rows, or (preferred) run `migrateLegacyOutboxSecrets()` from
+  `backend/src/services/webhook.ts` to re-encrypt all legacy outbox rows as
+  tenant+delivery-bound `enc.v3`, then leave the flag unset. The helper
+  requires a configured encryption key and skips (does not claim to migrate)
+  undecryptable or plaintext-fallback rows it cannot convert.
+- New subscription/outbox records carrying an id accept only `enc.v3`
+  ciphertext. Relocating a v1/v2 ciphertext into such a record, or moving an
+  `enc.v3` ciphertext to another tenant/subscription/delivery, fails the GCM
+  authentication check and no signing secret is emitted. A stored-secret row
+  that fails to decrypt is retained/dead-lettered and is never delivered
+  unsigned.
