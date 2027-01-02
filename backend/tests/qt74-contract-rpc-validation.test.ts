@@ -33,6 +33,14 @@ function setValidContracts(): void {
 const ORG = "0x1111111111111111111111111111111111111111" as Address;
 const NOW = new Date("2026-10-24T12:00:00.000Z");
 const ANCHOR_HASH = `0x${"f".repeat(64)}`;
+// QT-75: pages and summaries carry read-freshness metadata.
+const FRESH = {
+  source: "indexer" as const,
+  observedHead: null,
+  snapshotBlock: null,
+  snapshotVerified: false,
+  indexerReadiness: null,
+};
 
 function certificationDeps(): CertificationDeps {
   const audit = {
@@ -44,14 +52,15 @@ function certificationDeps(): CertificationDeps {
   };
   return {
     summary: async () => ({
+      ...FRESH,
       org: ORG,
       asset_count: 2,
       migration_counts: { total: 1, verified: 1, unverified: 0 },
       latest_audit: audit,
-      source: "indexer",
     }),
     // One included asset with total 2 signs an explicit truncation disclosure.
     assets: async () => ({
+      ...FRESH,
       items: [
         {
           asset_id: `0x${"a".repeat(64)}`,
@@ -68,6 +77,7 @@ function certificationDeps(): CertificationDeps {
       limit: 1,
     }),
     migrations: async () => ({
+      ...FRESH,
       items: [
         {
           migration_id: `0x${"c".repeat(64)}`,
@@ -86,6 +96,7 @@ function certificationDeps(): CertificationDeps {
       limit: 200,
     }),
     attestations: async () => ({
+      ...FRESH,
       items: [
         {
           attestation_id: `0x${"e".repeat(64)}`,
