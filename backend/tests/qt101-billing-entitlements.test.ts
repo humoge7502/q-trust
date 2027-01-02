@@ -182,7 +182,7 @@ describe("QT-101 subscription entitlement policy", () => {
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
   });
 
-  it("propagates Stripe renewal period and annual cycle through the event handler", () => {
+  it("propagates Stripe renewal period and annual cycle through the event handler", async () => {
     const org = tenantStore.createOrganization("QT101 Renewal");
     const now = Date.now();
     tenantStore.upsertSubscription(org.id, {
@@ -193,7 +193,7 @@ describe("QT-101 subscription entitlement policy", () => {
     });
     const endSeconds = Math.floor((now + 365 * DAY) / 1000);
     const startSeconds = Math.floor(now / 1000);
-    const result = processStripeBillingEvent({
+    const result = await processStripeBillingEvent({
       type: "customer.subscription.updated",
       data: {
         object: {
@@ -217,7 +217,7 @@ describe("QT-101 subscription entitlement policy", () => {
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("pro");
   });
 
-  it("maps provider status transitions and period updates to effective entitlements", () => {
+  it("maps provider status transitions and period updates to effective entitlements", async () => {
     const org = tenantStore.createOrganization("QT101 Transitions");
     const now = Date.now();
     tenantStore.upsertSubscription(org.id, {
@@ -245,7 +245,7 @@ describe("QT-101 subscription entitlement policy", () => {
         },
       });
 
-    const pastDue = update("past_due", -2, 10);
+    const pastDue = await update("past_due", -2, 10);
     expect(pastDue.subscription).toMatchObject({
       status: "past_due",
       billingCycle: "monthly",
@@ -254,7 +254,7 @@ describe("QT-101 subscription entitlement policy", () => {
     });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("pro");
 
-    const unpaid = update("unpaid", -1, 30, "year");
+    const unpaid = await update("unpaid", -1, 30, "year");
     expect(unpaid.subscription).toMatchObject({
       status: "unpaid",
       billingCycle: "annual",
@@ -267,37 +267,37 @@ describe("QT-101 subscription entitlement policy", () => {
       reason: "inactive",
     });
 
-    const paused = update("paused", -1, 30);
+    const paused = await update("paused", -1, 30);
     expect(paused.subscription).toMatchObject({ status: "paused" });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
 
-    const incomplete = update("incomplete", -1, 30);
+    const incomplete = await update("incomplete", -1, 30);
     expect(incomplete.subscription).toMatchObject({ status: "incomplete" });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
 
-    const unknown = update("unexpected_provider_state", -1, 30);
+    const unknown = await update("unexpected_provider_state", -1, 30);
     expect(unknown.subscription).toMatchObject({ status: "incomplete" });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
 
-    const incompleteExpired = update("incomplete_expired", -1, 30);
+    const incompleteExpired = await update("incomplete_expired", -1, 30);
     expect(incompleteExpired.subscription).toMatchObject({
       status: "canceled",
       planTier: "free",
     });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
 
-    const trialing = update("trialing", 1, 31);
+    const trialing = await update("trialing", 1, 31);
     expect(trialing.subscription).toMatchObject({
       status: "trialing",
       billingCycle: "monthly",
     });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("free");
 
-    const active = update("active", -1, 30);
+    const active = await update("active", -1, 30);
     expect(active.subscription).toMatchObject({ status: "active" });
     expect(checkResourceQuota(org.id, "scans", now).planTier).toBe("pro");
 
-    const canceled = update("canceled", -1, 30);
+    const canceled = await update("canceled", -1, 30);
     expect(canceled.subscription).toMatchObject({ status: "canceled", planTier: "free" });
   });
 });
