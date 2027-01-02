@@ -36,19 +36,27 @@ async function createScratchSchema(pgModule: typeof import("pg")): Promise<Scrat
   const stamp = `${process.pid}_${Date.now()}_${schemaCounter++}`;
   const name = `qt48_pg_${stamp}`;
   const bootstrap = new pgModule.default.Pool({ connectionString: PG_TEST_URL });
+  bootstrap.on("error", () => undefined);
   await bootstrap.query(`CREATE SCHEMA ${name}`);
+  await bootstrap.query(
+    `CREATE TABLE ${name}.tenant_state_snapshots (` +
+      "scope TEXT PRIMARY KEY, state JSONB NOT NULL, " +
+      "updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), version BIGINT NOT NULL DEFAULT 0)",
+  );
   await bootstrap.end();
   const pool = new pgModule.default.Pool({
     connectionString: PG_TEST_URL,
     options: `-c search_path=${name}`,
     max: 4,
   });
+  pool.on("error", () => undefined);
   return {
     pool,
     name,
     dispose: async () => {
       await pool.end();
       const cleanup = new pgModule.default.Pool({ connectionString: PG_TEST_URL });
+      cleanup.on("error", () => undefined);
       await cleanup.query(`DROP SCHEMA IF EXISTS ${name} CASCADE`);
       await cleanup.end();
     },

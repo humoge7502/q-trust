@@ -50,6 +50,7 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
     });
     delete process.env.DATABASE_URL;
     const mod = await import("../src/services/indexer.js");
+    mod.pool?.on("error", () => undefined);
     loaded.push(mod);
     return mod;
   }
@@ -74,6 +75,7 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
         mod.stopIndexer().catch(() => undefined),
       ),
     );
+    await new Promise((resolve) => setTimeout(resolve, 100));
     await new Promise((resolve) => setImmediate(resolve));
     for (const mod of loaded) {
       if (mod.pool) await mod.pool.end().catch(() => undefined);
@@ -92,11 +94,13 @@ describe.skipIf(!PG_TEST_URL)("QT-58 indexer leader lease (PostgreSQL, multi-rep
     const adminUrl = new URL(PG_TEST_URL);
     adminUrl.pathname = "/postgres";
     adminPool = new pg.Pool({ connectionString: adminUrl.toString() });
+    adminPool.on("error", () => undefined);
     await adminPool.query(`CREATE DATABASE "${databaseName}"`);
     const testUrl = new URL(PG_TEST_URL);
     testUrl.pathname = `/${databaseName}`;
     databaseUrl = testUrl.toString();
     databasePool = new pg.Pool({ connectionString: databaseUrl });
+    databasePool.on("error", () => undefined);
 
     // QT-58 review: schema is owner-applied; the runtime never executes DDL.
     await databasePool.query(
