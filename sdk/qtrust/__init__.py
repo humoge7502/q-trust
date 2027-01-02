@@ -1,5 +1,8 @@
 # sdk/qtrust/__init__.py
 """Q-Trust SDK -- Post-Quantum Cryptography migration."""
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _distribution_version
+
 from .bundle import (
     BundleVerification,
     VerificationChecklist,
@@ -17,7 +20,6 @@ from .cbom_models import (
     generate_evidence_ledger,
     generate_migration_roadmap,
 )
-from .client import QTrustClient
 from .did import DIDDocument, DIDResolver
 from .ipfs import PinataClient
 from .risk import (
@@ -40,8 +42,23 @@ from .vc import (
     VerifiablePresentation,
 )
 
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _distribution_version
+
+def __getattr__(name: str) -> object:
+    """Lazily import ``QTrustClient`` so offline verifiers need no web3 stack.
+
+    ``sdk/qtrust/bundle.py`` is documented as an offline verifier (``pip install
+    base58 pynacl``). Importing ``qtrust.bundle`` imports this package first, so
+    an eager ``from .client import QTrustClient`` (which imports ``web3`` and
+    ``eth_account``) made offline verification impossible without a full chain
+    toolchain. ``QTrustClient`` remains a top-level attribute and still raises
+    the normal ``ImportError`` from ``web3`` if used without it installed.
+    """
+    if name == "QTrustClient":
+        from .client import QTrustClient
+
+        return QTrustClient
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 try:
     # The version in pyproject.toml, as installed. The literal only serves a
