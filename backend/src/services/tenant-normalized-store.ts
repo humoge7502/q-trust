@@ -21,6 +21,13 @@ import type {
  * what changes is that normalized RLS tables are now a real runtime
  * persistence path, kept consistent with the version-checked snapshot in the
  * same transaction.
+ *
+ * QT-53: the audit hash-version column is owned by migration
+ * 007_audit_hash_version.sql and applied by the migration runner. This module
+ * never issues ALTER/CREATE DDL for it. If the normalized schema is present
+ * but enterprise_audit_logs.hash_version is missing, sync and hydrate fail
+ * closed with AuditHashSchemaError rather than silently persisting or reading
+ * versioned rows as legacy, or trying to add the column at runtime.
  */
 
 type Queryable = Pick<TenantPersistenceClient, "query">;
@@ -48,6 +55,23 @@ function databaseNullableTimestamp(value: unknown): string | null {
   return parsed.toISOString();
 }
 
+/**
+ * Fail-closed error for a normalized audit schema that predates the
+ * hash-version migration. Callers must let this propagate (or surface it):
+ * continuing would write/read v2 entries without their digest algorithm and
+ * silently break chain verification.
+ */
+export class AuditHashSchemaError extends Error {
+  constructor() {
+    super(
+      "Normalized audit persistence requires enterprise_audit_logs.hash_version; " +
+        "apply migration 007_audit_hash_version.sql through the migration runner " +
+        "(runtime DDL is not permitted)",
+    );
+    this.name = "AuditHashSchemaError";
+  }
+}
+
 async function columnExists(
   client: Queryable,
   table: string,
@@ -63,6 +87,12 @@ async function columnExists(
 async function tableExists(client: Queryable, table: string): Promise<boolean> {
   const res = await client.query("SELECT to_regclass($1) AS reg", [table]);
   return Boolean(res.rows[0] && res.rows[0].reg);
+}
+
+async function requireAuditHashVersionColumn(client: Queryable): Promise<void> {
+  if (!(await columnExists(client, "enterprise_audit_logs", "hash_version"))) {
+    throw new AuditHashSchemaError();
+  }
 }
 
 /**
@@ -166,6 +196,7 @@ export async function syncNormalizedState(
     (await columnExists(client, "users", "email_verified")) &&
     (await columnExists(client, "users", "email_verified_at"));
   const refreshTokensTable = await tableExists(client, "enterprise_refresh_tokens");
+  await requireAuditHashVersionColumn(client);
 
   // Base tables (no RLS): upsert current owners first so scoped FKs resolve.
   for (const org of state.orgs ?? []) {
@@ -333,8 +364,8 @@ export async function syncNormalizedState(
     for (const log of audits) {
       await client.query(
         "INSERT INTO enterprise_audit_logs (id, org_id, actor_id, actor_email, action, resource_type, " +
-          "resource_id, metadata, previous_hash, entry_hash, created_at) " +
-          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11) ON CONFLICT (id) DO NOTHING",
+          "resource_id, metadata, previous_hash, entry_hash, created_at, hash_version) " +
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12) ON CONFLICT (id) DO NOTHING",
         [
           log.id,
           log.orgId,
@@ -347,6 +378,7 @@ export async function syncNormalizedState(
           log.prevHash,
           log.entryHash,
           log.createdAt,
+          log.hashVersion ?? 1,
         ],
       );
     }
@@ -440,6 +472,7 @@ export async function hydrateNormalizedState(
     "SELECT id, slug, name, plan_tier, created_at FROM organizations ORDER BY created_at",
   );
   if (!orgsRes.rowCount) return null;
+  await requireAuditHashVersionColumn(pool);
   const orgs = orgsRes.rows.map((r) => ({
     id: String(r.id),
     slug: String(r.slug),
@@ -568,7 +601,7 @@ export async function hydrateNormalizedState(
         });
       }
       const l = await client.query(
-        "SELECT id, org_id, actor_id, actor_email, action, resource_type, resource_id, metadata, previous_hash, entry_hash, created_at " +
+        "SELECT id, org_id, actor_id, actor_email, action, resource_type, resource_id, metadata, previous_hash, entry_hash, created_at, hash_version " +
           "FROM enterprise_audit_logs WHERE org_id = $1 ORDER BY created_at",
         [org.id],
       );
@@ -586,7 +619,13 @@ export async function hydrateNormalizedState(
             : {},
         prevHash: String(r.previous_hash),
         entryHash: String(r.entry_hash),
-        createdAt: new Date(String(r.created_at)).toISOString(),
+        // pg parses TIMESTAMPTZ into a Date. String(date) drops milliseconds,
+        // which would change the digest input (createdAt) on hydration.
+        createdAt:
+          r.created_at instanceof Date
+            ? r.created_at.toISOString()
+            : new Date(String(r.created_at)).toISOString(),
+        hashVersion: Number(r.hash_version ?? 1),
       }));
       const s = await client.query(
         "SELECT org_id, plan_id, status, billing_cycle, provider_customer_id, provider_subscription_id, " +

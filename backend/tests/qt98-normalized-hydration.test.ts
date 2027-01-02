@@ -69,6 +69,15 @@ class RecordingClient implements TenantPersistenceClient {
     if (/FROM pg_class/.test(sql) && (!custom || custom.rows.length === 0)) {
       return result(rlsTableRows());
     }
+    // QT-53: normalized persistence requires enterprise_audit_logs.hash_version;
+    // report the column present unless a test overrides the probe.
+    if (
+      /FROM information_schema\.columns/.test(sql) &&
+      params[1] === "hash_version" &&
+      (!custom || custom.rows.length === 0)
+    ) {
+      return result([{ ok: 1 }]);
+    }
     return custom ?? result([]);
   }
   release(): void {

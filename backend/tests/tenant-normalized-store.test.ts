@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  AuditHashSchemaError,
   hydrateNormalizedState,
   syncNormalizedState,
 } from "../src/services/tenant-normalized-store.js";
@@ -195,6 +196,8 @@ describe("F-06 normalized RLS persistence", () => {
     });
     const ran = await syncNormalizedState(client, sampleState());
     expect(ran).toBe(true);
+    // Runtime code must never issue DDL for the audit hash-version column.
+    expect(client.calls.some((c) => /\b(?:ALTER|CREATE)\s+TABLE\b/i.test(c.sql))).toBe(false);
 
     // RLS GUC set for the tenant before its scoped tables are written.
     const gucIdx = client.calls.findIndex(
@@ -214,6 +217,8 @@ describe("F-06 normalized RLS persistence", () => {
     expect(byTable("projects")).toHaveLength(1);
     expect(byTable("crypto_assets")).toHaveLength(1);
     expect(byTable("enterprise_audit_logs")).toHaveLength(1);
+    expect(byTable("enterprise_audit_logs")[0].sql).toContain("hash_version");
+    expect(byTable("enterprise_audit_logs")[0].params[11]).toBe(1);
     expect(byTable("subscriptions")).toHaveLength(1);
     const usageInserts = byTable("usage_records");
     expect(usageInserts).toHaveLength(1);
@@ -319,6 +324,21 @@ describe("F-06 normalized RLS persistence", () => {
             previous_hash: "0".repeat(64),
             entry_hash: "1".repeat(64),
             created_at: now,
+            hash_version: 2,
+          },
+          {
+            id: "l2",
+            org_id: UUID_ORG,
+            actor_id: UUID_USER,
+            actor_email: "owner@alpha.example",
+            action: "member.added",
+            resource_type: "member",
+            resource_id: "m2",
+            metadata: { category: "lifecycle", severity: "info" },
+            previous_hash: "1".repeat(64),
+            entry_hash: "2".repeat(64),
+            created_at: now,
+            hash_version: 1,
           },
         ]);
       }
@@ -384,7 +404,8 @@ describe("F-06 normalized RLS persistence", () => {
     expect(state!.projects[0]).toMatchObject({ id: UUID_PROJECT, repositoryRef: "repo" });
     expect(state!.assets[0]).toMatchObject({ id: "a1", keySize: 2048 });
     expect(state!.apiKeys[0].keyHash).toBe("hmac-digest");
-    expect(state!.auditLogsByOrg[UUID_ORG]).toHaveLength(1);
+    expect(state!.auditLogsByOrg[UUID_ORG]).toHaveLength(2);
+    expect(state!.auditLogsByOrg[UUID_ORG].map((l) => l.hashVersion)).toEqual([2, 1]);
     expect(state!.subscriptionsByOrg[UUID_ORG].planTier).toBe("free");
     expect(state!.usageRecords[0]).toMatchObject({ metric: "scans", quantity: 2 });
     expect(state!.refreshTokens?.[0]).toMatchObject({
@@ -398,6 +419,81 @@ describe("F-06 normalized RLS persistence", () => {
     expect(guc?.params[0]).toBe(UUID_ORG);
     expect(client.calls.some((c) => c.sql === "BEGIN")).toBe(true);
     expect(client.calls.some((c) => c.sql === "COMMIT")).toBe(true);
+  });
+
+  it("persists legacy rows as hash_version 1 and v2 rows as 2", async () => {
+    const state = sampleState();
+    const baseLog = state.auditLogsByOrg[UUID_ORG][0]!;
+    state.auditLogsByOrg[UUID_ORG] = [
+      { ...baseLog, id: "legacy", hashVersion: undefined },
+      { ...baseLog, id: "v2", entryHash: "2".repeat(64), hashVersion: 2 },
+    ];
+    const client = new RecordingClient((sql) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (sql.includes("information_schema.columns")) return result([{ ok: 1 }]);
+      return undefined;
+    });
+    await expect(syncNormalizedState(client, state)).resolves.toBe(true);
+    const inserts = client.calls.filter((c) =>
+      c.sql.toLowerCase().startsWith("insert into enterprise_audit_logs"),
+    );
+    expect(inserts).toHaveLength(2);
+    expect(inserts[0].sql).toContain("hash_version");
+    expect(inserts[0].params[11]).toBe(1);
+    expect(inserts[1].params[11]).toBe(2);
+  });
+
+  it("fails closed without runtime DDL when the hash_version column is missing", async () => {
+    const client = new RecordingClient((sql, params) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (
+        sql.includes("information_schema.columns") &&
+        params[0] === "enterprise_audit_logs" &&
+        params[1] === "hash_version"
+      ) {
+        return result([]);
+      }
+      if (sql.includes("information_schema.columns")) return result([{ ok: 1 }]);
+      return undefined;
+    });
+    await expect(syncNormalizedState(client, sampleState())).rejects.toBeInstanceOf(
+      AuditHashSchemaError,
+    );
+    expect(client.calls.some((c) => /\b(?:ALTER|CREATE)\s+TABLE\b/i.test(c.sql))).toBe(false);
+    expect(
+      client.calls.some((c) => c.sql.toLowerCase().startsWith("insert into enterprise_audit_logs")),
+    ).toBe(false);
+  });
+
+  it("fails closed when hydrating normalized audit rows without the hash_version column", async () => {
+    const client = new RecordingClient((sql, params) => {
+      if (sql.includes("to_regclass")) return result([{ reg: "organizations" }]);
+      if (/FROM organizations/.test(sql)) {
+        return result([
+          {
+            id: UUID_ORG,
+            slug: "alpha",
+            name: "Alpha",
+            plan_tier: "free",
+            created_at: "2026-12-22T00:00:00.000Z",
+          },
+        ]);
+      }
+      if (sql.includes("information_schema.columns")) {
+        if (params[0] === "enterprise_audit_logs" && params[1] === "hash_version") {
+          return result([]);
+        }
+        return result([{ ok: 1 }]);
+      }
+      return result([]);
+    });
+    const pool: TenantPersistencePool = {
+      query: (sql, params) => client.query(sql, params),
+      connect: async () => client,
+    };
+    await expect(hydrateNormalizedState(pool)).rejects.toBeInstanceOf(AuditHashSchemaError);
+    expect(client.calls.some((c) => /\b(?:ALTER|CREATE)\s+TABLE\b/i.test(c.sql))).toBe(false);
+    expect(client.calls.some((c) => /FROM enterprise_audit_logs/.test(c.sql))).toBe(false);
   });
 
   it("returns null when normalized tables have no organizations", async () => {
