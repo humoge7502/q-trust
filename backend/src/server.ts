@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
+import { configuredSharedRedisUrl } from "./services/shared-redis.js";
 import { startIndexer, stopIndexer, pool as pgPool } from "./services/indexer.js";
 import { fetchWithRetry } from "./services/upstream.js";
 import { stopPqcWorkerPool } from "./services/pqc-worker-pool.js";
@@ -325,7 +326,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     }
   }
 
-  const redisUrl = process.env.QTRUST_REDIS_URL ?? process.env.REDIS_URL;
+  const redisUrl = configuredSharedRedisUrl();
   let redis: Redis | null = null;
   if (redisUrl) {
     try {

@@ -261,7 +261,10 @@ export async function anchorAssessmentToEas(input: {
   const costWei = receiptCostWei(receipt);
   if (costWei > 0n) {
     const gwei = receipt.effectiveGasPrice !== undefined ? Number(receipt.effectiveGasPrice) / 1e9 : 0;
-    await easGuard.recordSpendDurable(costWei, gwei);
+    // Omitted scope normalizes to the shared default ("unscoped") bucket, the
+    // same bucket assertCanBroadcast above checks for the EAS path (QT-69
+    // review); the transaction hash is the receipt's dedupe identity.
+    await easGuard.recordSpendDurable(costWei, gwei, Date.now(), undefined, txHash);
   }
   // Throw when the tx reverted; never report a failed attestation as anchored.
   assertReceiptSucceeded(receipt, "EAS attest");

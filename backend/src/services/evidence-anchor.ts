@@ -89,13 +89,22 @@ export async function anchorEvidenceHead(
     });
   if (existing) return { evidenceId, chainIndex: head.chainIndex, integrityHash: head.integrityHash, submitted: false };
 
-  await withRelayerContractWrite(registry, EvidenceRegistryAbi, "registerEvidence", [
-    evidenceRoot,
-    entryCount,
-    ANCHOR_SCAN_TARGET,
-    0n, // findingsCount: unvalidated on-chain, meaningless for an anchor
-    ZERO_BYTES32, // riskSummaryHash: unvalidated on-chain
-  ]);
+  await withRelayerContractWrite(
+    registry,
+    EvidenceRegistryAbi,
+    "registerEvidence",
+    [
+      evidenceRoot,
+      entryCount,
+      ANCHOR_SCAN_TARGET,
+      0n, // findingsCount: unvalidated on-chain, meaningless for an anchor
+      ZERO_BYTES32, // riskSummaryHash: unvalidated on-chain
+    ],
+    {
+      budgetScope: "system:evidence-anchor",
+      operation: "registerEvidence",
+    },
+  );
 
   return { evidenceId, chainIndex: head.chainIndex, integrityHash: head.integrityHash, submitted: true };
 }
