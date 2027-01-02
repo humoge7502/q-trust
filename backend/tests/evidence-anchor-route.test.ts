@@ -114,6 +114,178 @@ describe("evidence verify: anchor comparison (QT-20)", () => {
     await app.close();
   });
 
+  it("accepts a historical anchor whose index and hash remain in the local chain", async () => {
+    const first = makeLedger();
+    const secondEntry = {
+      version: CURRENT_LEDGER_VERSION,
+      data: {
+        scanResultHash: "cd".repeat(32),
+        scanTarget: "anchor-test-2",
+        findingsCount: 1,
+        riskSummary: { totalFindings: 1, critical: 0 },
+        timestamp: "2026-01-02T00:00:00.000Z",
+      },
+      previousHash: first.integrityHash,
+      chainIndex: 1,
+    };
+    const second = { ...secondEntry, integrityHash: computeIntegrityHash(secondEntry) };
+    stubStore.list.mockResolvedValue([first, second]);
+    stubStore.find.mockImplementation(async (index: number) =>
+      index === 0 ? first : index === 1 ? second : null,
+    );
+
+    // The anchor was written at index 0; the chain has since advanced to index
+    // 1. That must validate because the anchored entry is still in the chain.
+    readContract.mockImplementation(async (call: { functionName: string }) => {
+      if (call.functionName === "getEvidenceByOwner") return [`0x${"aa".repeat(32)}`];
+      if (call.functionName === "getEvidence") {
+        return { evidenceRoot: `0x${first.integrityHash}`, entryCount: 0n };
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const app = await makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/evidence/verify",
+      payload: { ledger: second },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      valid: true,
+      chainLength: 2,
+      anchored_through_index: 0,
+      anchored_head_hash: first.integrityHash,
+      unanchored_entries: 1,
+      fully_anchored: false,
+      anchor_freshness: "unanchored_tail",
+    });
+    await app.close();
+  });
+
+  it("marks a rewritten and rehashed suffix after the latest anchor as unanchored", async () => {
+    const first = makeLedger();
+    const rewrittenSecondEntry = {
+      version: CURRENT_LEDGER_VERSION,
+      data: {
+        scanResultHash: "cd".repeat(32),
+        scanTarget: "rewritten-tail",
+        findingsCount: 3,
+        riskSummary: { totalFindings: 3, critical: 3 },
+        timestamp: "2026-01-02T00:00:00.000Z",
+      },
+      previousHash: first.integrityHash,
+      chainIndex: 1,
+    };
+    const rewrittenSecond = {
+      ...rewrittenSecondEntry,
+      integrityHash: computeIntegrityHash(rewrittenSecondEntry),
+    };
+    const thirdEntry = {
+      version: CURRENT_LEDGER_VERSION,
+      data: {
+        scanResultHash: "ef".repeat(32),
+        scanTarget: "rewritten-tail-2",
+        findingsCount: 4,
+        riskSummary: { totalFindings: 4, critical: 4 },
+        timestamp: "2026-01-03T00:00:00.000Z",
+      },
+      previousHash: rewrittenSecond.integrityHash,
+      chainIndex: 2,
+    };
+    const third = { ...thirdEntry, integrityHash: computeIntegrityHash(thirdEntry) };
+
+    // The attacker rewrote the suffix and recomputed every following hash.
+    // The local chain is internally consistent and the anchored prefix still
+    // matches, but two entries are outside the externally witnessed prefix.
+    stubStore.list.mockResolvedValue([first, rewrittenSecond, third]);
+    stubStore.find.mockImplementation(async (index: number) =>
+      index === 0 ? first : index === 1 ? rewrittenSecond : index === 2 ? third : null,
+    );
+    readContract.mockImplementation(async (call: { functionName: string }) => {
+      if (call.functionName === "getEvidenceByOwner") return [`0x${"aa".repeat(32)}`];
+      if (call.functionName === "getEvidence") {
+        return { evidenceRoot: `0x${first.integrityHash}`, entryCount: 0n };
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const app = await makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/evidence/verify",
+      payload: { ledger: third },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      valid: true,
+      chainLength: 3,
+      anchored_through_index: 0,
+      anchored_head_hash: first.integrityHash,
+      unanchored_entries: 2,
+      fully_anchored: false,
+      anchor_freshness: "unanchored_tail",
+    });
+    await app.close();
+  });
+
+  it("fails closed when the local chain has no head to compare with an anchor", async () => {
+    stubStore.list.mockResolvedValue([]);
+    stubStore.find.mockResolvedValue(null);
+    readContract.mockImplementation(async (call: { functionName: string }) => {
+      if (call.functionName === "getEvidenceByOwner") return [`0x${"aa".repeat(32)}`];
+      if (call.functionName === "getEvidence") {
+        return { evidenceRoot: `0x${"ef".repeat(32)}`, entryCount: 0n };
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const app = await makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/evidence/verify",
+      payload: { ledger: makeLedger() },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      valid: false,
+      reason: "chain_head_mismatch",
+      detail: "The local chain has no entries to verify against the published anchor",
+    });
+    await app.close();
+  });
+
+  it("rejects an anchor whose index is ahead of the local chain", async () => {
+    const ledger = makeLedger();
+    stubStore.list.mockResolvedValue([ledger]);
+    stubStore.find.mockResolvedValue(ledger);
+    readContract.mockImplementation(async (call: { functionName: string }) => {
+      if (call.functionName === "getEvidenceByOwner") return [`0x${"aa".repeat(32)}`];
+      if (call.functionName === "getEvidence") {
+        return { evidenceRoot: `0x${"ef".repeat(32)}`, entryCount: 1n };
+      }
+      throw new Error(`unexpected readContract: ${call.functionName}`);
+    });
+
+    const app = await makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/evidence/verify",
+      payload: { ledger },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      valid: false,
+      reason: "chain_head_mismatch",
+      detail: "The published anchor is ahead of the local chain",
+    });
+    await app.close();
+  });
+
   it("returns evidence_anchor_unavailable rather than reporting the chain as unanchored", async () => {
     const ledger = makeLedger();
     stubStore.list.mockResolvedValue([ledger]);
