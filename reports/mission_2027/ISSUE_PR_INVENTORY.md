@@ -67,3 +67,13 @@ All findings checked `[x]` in #227's checklist (QT-47, QT-49, QT-50, QT-51, QT-5
 | M27-001 | SDK/Verifier | P2 | `sdk/qtrust/__init__.py`, `sdk/tests/test_bundle.py` | `fix/sdk-offline-verifier` (`0447ce95`) | DONE | ruff clean; `sdk/tests/test_bundle.py` 13/13 passed; demo exit 0 | PR #428 (SDK) / #429 (QT-48) / #430 (reports) |
 | M27-002 | Backend/Tenancy | P0 (QT-48 #230) | `backend/src/services/tenant-normalized-store.ts`, `backend/src/services/tenant-store.ts`, `backend/tests/tenant-normalized-store.test.ts` | `fix/qt48-scoped-normalized-sync` (`24b0bf5c`) | DONE (local) | backend `tsc` 0, eslint 0, targeted 5 files 44 passed/2 skipped, 26/26 scoped+qt48 tests | PR #429 (open); closes remaining scope of #230 |
 | M27-003 | Backend/Tooling | P1 (QT-93 #274) | `backend/tests/qt56-webhook-outbox-review.test.ts`, `backend/tests/qt59-evidence-anchor-scheduler.test.ts`, `backend/src/services/relayer-guard.ts`, `backend/src/services/relayer-queue.ts` (on merged tree) | wt395 local merge of main | PARTIAL (typecheck+lint errors fixed; 11 new warnings to clean) | `tsc` (prod+test) 0; eslint 0 errors; 18/18 targeted tests | PR #395 repair pushed at 5df8bf6d |
+
+
+---
+
+## 5. Live PR status after this session (2027-01-02 ~15:35 UTC)
+
+- PR #428 (SDK offline verifier): **APPROVED**, merge=CLEAN, 41 checks green, 0 failures.
+- PR #395 (QT-93 repair, head 5df8bf6d): 43 checks green, 0 failures, 0 pending; awaiting reviewer re-review.
+- PR #430 (mission_2027 reports): 41 checks green, 0 failures.
+- PR #429 (QT-48 scoped sync): 3 files diff (server.ts identical to main); CodeQL gate still reports pre-existing main alert #267 (js/missing-rate-limiting at server.ts:289, created 2027-01-02T10:41Z on main after #378 merge); documented in PR comment; all other checks pass.
