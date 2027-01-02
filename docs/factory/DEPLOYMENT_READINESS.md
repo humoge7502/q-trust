@@ -75,6 +75,7 @@ Additional production settings to pin explicitly:
   Explicit short values (<16 chars) and known development placeholders are
   rejected outside explicit local development (`QTRUST_LOCAL_DEV=1`); local
   dev may use the deterministic fallback. For a compatible
+
   cutover, first set both dedicated values to the previous effective pepper
   (normally the current `QTRUST_JWT_SECRET`) in one release; do not generate
   fresh random values during rollout. After that, rotating the JWT secret no

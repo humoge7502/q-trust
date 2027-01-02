@@ -55,6 +55,7 @@ function scanTargetPepper(): string {
   throw new Error(
     `QTRUST_SCAN_TARGET_PEPPER (>= 16 chars) or QTRUST_JWT_SECRET must be configured outside explicit local development (set ${LOCAL_DEV_ENV}=1 for local runs)`,
   );
+
 }
 
 /**

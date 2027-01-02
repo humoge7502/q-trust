@@ -391,6 +391,7 @@ function legacyTenantKeyPeppers(): string[] {
   }
   add(process.env.QTRUST_JWT_SECRET);
   return candidates;
+
 }
 
 /**
@@ -1425,6 +1426,7 @@ export class TenantStore {
     const legacyPresented = legacyTenantKeyPeppers().map((pepper) => {
       // API keys are 256-bit random secrets, not user passwords; the legacy
       // lookup uses the same keyed HMAC-SHA256 digest, never a password hash.
+
       // codeql[js/insufficient-password-hash]
       return createHmac("sha256", pepper).update(plaintextKey).digest();
     });
@@ -1451,6 +1453,7 @@ export class TenantStore {
       // valid, so a crash before persistence cannot lock the key out.
       found.keyHash = presented.toString("hex");
       this.apiKeyIdByDigest.set(found.keyHash.toLowerCase(), found.id);
+
     }
     return found;
   }

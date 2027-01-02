@@ -65,6 +65,12 @@ regexes = [
   '''z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK''',
   # IANA TLS 1.3 hybrid cipher-suite name in an inspector recommendation string.
   '''X25519MLKEM768''',
+  # QT-90 pepper-recovery test fixtures: this synthetic, throwaway value is used
+  # only by backend/tests/qt90-separate-secrets.test.ts to exercise JWT/tenant
+  # pepper rotation; it is not a credential. It remains in earlier PR commit
+  # 1cf407f (line 122), so a branch-range scan needs the exact value allowlisted.
+  # Match by value, not by path, so real secrets in test files remain detectable.
+  '''qt90-rotated-jwt-secret-0123456789''',
   # QT-91 durable-security-events test fixtures: an in-process fake
   # QTRUST_API_KEYS value and a placeholder keyFingerprint value (the literal
   # also appears in the earlier commit of this PR, before it was composed).

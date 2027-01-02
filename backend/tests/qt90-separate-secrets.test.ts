@@ -119,6 +119,7 @@ describe("QT-90 pepper migration from the JWT fallback", () => {
     expect(stillLegacy?.keyHash).toBe(
       // API keys are 256-bit random secrets, not user passwords; the expected
       // digest is the same keyed HMAC-SHA256 used by the store.
+
       // codeql[js/insufficient-password-hash]
       createHmac("sha256", process.env.QTRUST_JWT_SECRET!)
         .update(minted.plaintextKey)
@@ -135,6 +136,7 @@ describe("QT-90 pepper migration from the JWT fallback", () => {
     expect(upgraded?.keyHash).toBe(
       // API keys are 256-bit random secrets, not user passwords; the expected
       // digest is the same keyed HMAC-SHA256 used by the store.
+
       // codeql[js/insufficient-password-hash]
       createHmac("sha256", process.env.QTRUST_TENANT_KEY_PEPPER!)
         .update(minted.plaintextKey)
@@ -153,6 +155,7 @@ describe("QT-90 pepper migration from the JWT fallback", () => {
     expect(rotated?.keyHash).toBe(
       // API keys are 256-bit random secrets, not user passwords; the expected
       // digest is the same keyed HMAC-SHA256 used by the store.
+
       // codeql[js/insufficient-password-hash]
       createHmac("sha256", process.env.QTRUST_TENANT_KEY_PEPPER!)
         .update(minted.plaintextKey)
