@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { pool as pgPool } from "./indexer.js";
 import type { EnterpriseRole } from "./enterprise-auth.js";
 import {
+  computeNormalizedSyncScope,
   hydrateNormalizedState,
   syncNormalizedState,
 } from "./tenant-normalized-store.js";
@@ -1146,10 +1147,14 @@ export class TenantStore {
                 [json],
               );
           snapshotVersion = Number(next.rows[0]?.version ?? this.persistedVersion + 1);
-          // F-06: keep normalized RLS tables consistent in the same transaction.
+          // F-06 + QT-48: keep normalized RLS tables consistent in the same
+          // transaction, but only rewrite the normalized rows for orgs that
+          // actually changed when global tables are unchanged.
+          const syncScope = computeNormalizedSyncScope(this.committedSnapshot, state);
           await syncNormalizedState(
             client as unknown as TenantPersistenceClient,
             state,
+            syncScope,
           );
         }
         await client.query("COMMIT");
