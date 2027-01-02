@@ -23,6 +23,7 @@ import {
   scanOperationPrincipal,
 } from "./services/scan-history-store.js";
 import { registerScannerRoutes } from "./routes/scanner.js";
+import { startEvidenceAnchorScheduler } from "./services/evidence-anchor.js";
 import { registerDependencyRoutes } from "./routes/dependencies.js";
 import { registerEngineRoutes } from "./routes/engine.js";
 import { registerAiMigrationRoutes } from "./routes/ai-migration.js";
@@ -284,7 +285,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   // False positive: global rate limiting is registered below; onClose is a
   // lifecycle hook, not a route handler.
   // codeql[js/missing-rate-limiting]
+  let stopEvidenceAnchorScheduler: (() => Promise<void>) | null = null;
   server.addHook("onClose", async () => {
+    await stopEvidenceAnchorScheduler?.();
     try {
       await tenantStore.flush();
     } catch {
@@ -561,6 +564,14 @@ export async function buildServer(): Promise<FastifyInstance> {
   await server.register(registerGPURoutes);
   await registerWebhookRoutes(server, redis);
   await registerAuthRoutes(server);
+
+  // Automatic anchoring is opt-in and a long-lived process background job;
+  // serverless invocations must never start a per-instance scheduler.
+  if (!IS_SERVERLESS) {
+    stopEvidenceAnchorScheduler = startEvidenceAnchorScheduler({
+      onError: (err) => server.log.warn({ err }, "scheduled evidence anchor failed"),
+    });
+  }
 
   return server;
 }

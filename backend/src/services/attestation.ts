@@ -481,6 +481,19 @@ export interface RelayerContractWriteOptions extends RelayerWriteOptions {
  * discipline and the spend guard. Reimplementing this path in another module
  * would create an unguarded second sender, so the seam is exported instead.
  */
+export interface RelayerContractWriteOptions {
+  /** Tenant/org bucket for the per-org relayer budget (forward-compatible with #386). */
+  budgetScope?: string;
+  /**
+   * Async ownership fence invoked after the relayer queue and financial
+   * preflight, and again inside the lease-fenced account signTransaction step
+   * after viem's async nonce/gas/fee preparation. Caller-owned distributed
+   * leases (e.g. the evidence anchor) re-prove ownership here so losing the
+   * lease while queued cannot broadcast from a stale worker.
+   */
+  beforeBroadcast?: () => Promise<void>;
+}
+
 export async function withRelayerContractWrite(
   address: Address,
   abi: readonly unknown[],
