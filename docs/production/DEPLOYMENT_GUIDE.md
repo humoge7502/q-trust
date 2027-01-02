@@ -129,6 +129,32 @@ its `version` column to existing volumes as the admin-owned migration path.
 The QT-98 `db-role` provisioning below makes the API runtime role DML-only and
 never grants schema DDL.
 
+The same rule applies to `015_webhook_outbox_leases.sql`: it is intentionally
+**not** mounted into initdb — the versioned migration runner (below) adopts the
+baseline schema + 001–004 and then applies migration 015 at boot, so a fresh
+Compose volume stays compatible with the frozen legacy baseline used for adoption.
+
+### Existing Databases (Migration 015 via the Versioned Runner)
+The webhook outbox (`backend/src/services/webhook.ts`) is DML-only at runtime and never
+issues DDL. Migration `015_webhook_outbox_leases.sql` adds the durable webhook outbox lease
+columns and due/lease indexes; like every other migration it is applied by the versioned
+migration runner (the Compose `migrate` service, or `npm --prefix backend run migrate` with
+`QTRUST_MIGRATION_DB_URL` set to a database-owner connection). A database created before
+migration 015 must run the migration runner before deploying this release — otherwise every
+outbox insert/claim fails closed (`column "lease_owner" ... does not exist`) and deliveries
+fall back to non-durable inline sends:
+
+```bash
+# Apply pending migrations (including 015) as the database owner.
+export QTRUST_MIGRATION_DB_URL='postgres://qtrust:***@localhost:5433/qtrust'
+npm --prefix backend run migrate
+```
+
+The file is idempotent (`ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`) and
+preserves existing `webhook_outbox` rows. Do not grant the application role DDL
+privileges to work around a missing migration — runtime DDL stays disabled.
+
+
 ### Versioned Migration Runner (QT-85)
 
 The migration runner uses immutable numbered files (`migrations/000_baseline.sql` plus the
